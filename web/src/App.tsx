@@ -22,7 +22,12 @@ import { ReaderView } from './components/ReaderView';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { UnlockView } from './components/UnlockView';
 import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/player';
-import { applyAiDecisions, rebuildSentences, restoreRuleRoles } from './core/pipeline';
+import {
+  applyAiDecisions,
+  restoreRuleRoles,
+  updateDocumentBlocks,
+  updateDocumentMixedLangMode,
+} from './core/pipeline';
 import {
   clearAudioCache,
   deleteDocument,
@@ -203,27 +208,15 @@ export function App() {
     void saveSettings(next);
 
     if (mixedChanged && activeDoc) {
-      const rebuilt = rebuildSentences(activeDoc.blocks, activeDoc.primaryLang, next.mixedLangMode);
-      const updated: DocumentRecord = {
-        ...activeDoc,
-        sentences: rebuilt.sentences,
-        totalEstimatedSeconds: rebuilt.totalEstimatedSeconds,
-        updatedAt: new Date().toISOString(),
-      };
+      const updated = updateDocumentMixedLangMode(activeDoc, next.mixedLangMode);
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       void saveDocument(updated);
     }
   };
 
   const handleImportComplete = async (doc: DocumentRecord) => {
-    const rebuilt = rebuildSentences(doc.blocks, doc.primaryLang, settings.mixedLangMode);
-    const normalized: DocumentRecord = {
-      ...doc,
-      sentences: rebuilt.sentences,
-      totalEstimatedSeconds: rebuilt.totalEstimatedSeconds,
-    };
-    await saveDocument(normalized);
-    setDocs((prev) => [normalized, ...prev.filter((d) => d.id !== normalized.id)]);
+    await saveDocument(doc);
+    setDocs((prev) => [doc, ...prev.filter((d) => d.id !== doc.id)]);
   };
 
   const handleDeleteDoc = async (id: string) => {
@@ -235,19 +228,7 @@ export function App() {
 
   const handleUpdateBlocks = async (blocks: TextBlock[]) => {
     if (!activeDoc) return;
-    const rebuilt = rebuildSentences(blocks, activeDoc.primaryLang, settings.mixedLangMode);
-    const clampedIndex = Math.min(
-      activeDoc.lastSentenceIndex,
-      Math.max(0, rebuilt.sentences.length - 1),
-    );
-    const updated: DocumentRecord = {
-      ...activeDoc,
-      blocks,
-      sentences: rebuilt.sentences,
-      totalEstimatedSeconds: rebuilt.totalEstimatedSeconds,
-      lastSentenceIndex: clampedIndex,
-      updatedAt: new Date().toISOString(),
-    };
+    const updated = updateDocumentBlocks(activeDoc, blocks, settings.mixedLangMode);
     setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
     await saveDocument(updated);
   };
@@ -257,18 +238,14 @@ export function App() {
     setAiBusy(true);
     setAiNotice(null);
     try {
-      const BATCH_SIZE = 80;
-      const allDecisions: Array<{ id: string; role: TextBlock['role'] }> = [];
-      for (let i = 0; i < activeDoc.blocks.length; i += BATCH_SIZE) {
-        const slice = activeDoc.blocks.slice(i, i + BATCH_SIZE).map((b) => ({
+      const allDecisions = await aiClean(
+        activeDoc.blocks.map((b) => ({
           id: b.id,
           currentRole: b.role,
-          preview: b.text.slice(0, 160),
+          preview: b.text,
           charCount: b.text.length,
-        }));
-        const decisions = await aiClean(slice);
-        allDecisions.push(...decisions);
-      }
+        }))
+      );
       const updated = applyAiDecisions(activeDoc, allDecisions, settings.mixedLangMode);
       await saveDocument(updated);
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
@@ -361,6 +338,7 @@ export function App() {
           theme={settings.theme}
           aiAssistEnabled={settings.aiAssistEnabled}
           perPageClassify={settings.perPageClassify}
+          mixedLangMode={settings.mixedLangMode}
           onToggleTheme={() =>
             handleSettingsChange({
               ...settings,

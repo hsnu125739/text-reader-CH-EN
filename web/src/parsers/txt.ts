@@ -1,6 +1,5 @@
 import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
 import {
-  applyRuleCleaner,
   isDecorativeSeparator,
   parseSimpleHeading,
 } from '../core/cleaner';
@@ -140,13 +139,12 @@ export function parsePlainText(
     flushBuffer();
   }
 
-  const blocks = applyRuleCleaner(rawBlocks);
   return {
-    title: inferTitle(blocks, title),
+    title: inferTitle(rawBlocks, title),
     sourceFormat,
     sourceRef,
     detectedLayout: 'horizontal',
-    blocks,
+    blocks: rawBlocks,
   };
 }
 

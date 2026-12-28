@@ -168,12 +168,22 @@ export async function synthesizeTts(
 }
 
 export async function aiClean(blocks: AiCleanBlockInput[]): Promise<AiCleanDecision[]> {
-  const res = await apiFetch('/api/ai-clean', {
-    method: 'POST',
-    body: JSON.stringify({ blocks }),
-  });
-  const data = (await res.json()) as { decisions: AiCleanDecision[] };
-  return data.decisions;
+  const BATCH_SIZE = 80;
+  const MAX_PREVIEW_CHARS = 160;
+  const allDecisions: AiCleanDecision[] = [];
+  for (let i = 0; i < blocks.length; i += BATCH_SIZE) {
+    const chunk = blocks.slice(i, i + BATCH_SIZE).map((b) => ({
+      ...b,
+      preview: b.preview.slice(0, MAX_PREVIEW_CHARS),
+    }));
+    const res = await apiFetch('/api/ai-clean', {
+      method: 'POST',
+      body: JSON.stringify({ blocks: chunk }),
+    });
+    const data = (await res.json()) as { decisions: AiCleanDecision[] };
+    allDecisions.push(...data.decisions);
+  }
+  return allDecisions;
 }
 
 export async function classifyDocument(sample: {

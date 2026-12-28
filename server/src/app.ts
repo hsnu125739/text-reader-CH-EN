@@ -10,6 +10,10 @@ import {
   classifyDocumentCategoryWithGemini,
   classifyPagesWithGemini,
   isValidBlockRole,
+  MAX_BLOCKS_PER_BATCH,
+  MAX_CLASSIFY_TEXT_CHARS,
+  MAX_PAGE_SAMPLE_CHARS,
+  MAX_PAGES_PER_BATCH,
   type AiClassifyPageInput,
   type AiCleanBlockInput,
 } from './gemini.js';
@@ -180,8 +184,8 @@ export function createApp(deps: AppDeps): Hono {
 
   app.post('/api/ai-clean', async (c) => {
     const body = await parseJsonObject(c.req.raw);
-    if (!Array.isArray(body.blocks)) {
-      throw new HttpError(400, 'INVALID_INPUT', 'blocks 必須為陣列。');
+    if (!Array.isArray(body.blocks) || body.blocks.length === 0 || body.blocks.length > MAX_BLOCKS_PER_BATCH) {
+      throw new HttpError(400, 'INVALID_INPUT', `blocks 必須為 1 至 ${MAX_BLOCKS_PER_BATCH} 筆的陣列。`);
     }
 
     const blocks: AiCleanBlockInput[] = body.blocks.map((item) => {
@@ -218,8 +222,12 @@ export function createApp(deps: AppDeps): Hono {
     if (typeof body.sampleText !== 'string' || body.sampleText.trim().length === 0) {
       throw new HttpError(400, 'INVALID_INPUT', 'sampleText 必須為非空字串。');
     }
-    if (body.sampleText.length > 4000) {
-      throw new HttpError(400, 'INVALID_INPUT', 'sampleText 長度不可超過 4000 字元。');
+    if (body.sampleText.length > MAX_CLASSIFY_TEXT_CHARS) {
+      throw new HttpError(
+        400,
+        'INVALID_INPUT',
+        `sampleText 長度不可超過 ${MAX_CLASSIFY_TEXT_CHARS} 字元。`
+      );
     }
 
     let imageBase64: string | undefined;
@@ -249,8 +257,8 @@ export function createApp(deps: AppDeps): Hono {
 
   app.post('/api/ai-classify-pages', async (c) => {
     const body = await parseJsonObject(c.req.raw);
-    if (!Array.isArray(body.pages) || body.pages.length === 0 || body.pages.length > 40) {
-      throw new HttpError(400, 'INVALID_INPUT', 'pages 必須為 1 至 40 筆的陣列。');
+    if (!Array.isArray(body.pages) || body.pages.length === 0 || body.pages.length > MAX_PAGES_PER_BATCH) {
+      throw new HttpError(400, 'INVALID_INPUT', `pages 必須為 1 至 ${MAX_PAGES_PER_BATCH} 筆的陣列。`);
     }
 
     const pages: AiClassifyPageInput[] = body.pages.map((item) => {
@@ -264,12 +272,12 @@ export function createApp(deps: AppDeps): Hono {
       if (
         typeof sampleText !== 'string' ||
         sampleText.trim().length === 0 ||
-        sampleText.length > 1000
+        sampleText.length > MAX_PAGE_SAMPLE_CHARS
       ) {
         throw new HttpError(
           400,
           'INVALID_INPUT',
-          `第 ${pageNumber} 頁的 sampleText 必須為非空字串且不超過 1000 字元。`
+          `第 ${pageNumber} 頁的 sampleText 必須為非空字串且不超過 ${MAX_PAGE_SAMPLE_CHARS} 字元。`
         );
       }
       return { pageNumber, sampleText };

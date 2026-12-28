@@ -1,6 +1,6 @@
 import { Readability } from '@mozilla/readability';
 import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
-import { applyRuleCleaner } from '../core/cleaner';
+import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
 
 const SKIP_TAGS = new Set([
   'SCRIPT',
@@ -155,6 +155,12 @@ function cleanGdocTitle(rawTitle: string, sourceRef: string): string {
   return cleaned || sourceRef;
 }
 
+function countEffectiveChars(blocks: TextBlock[]): number {
+  return blocks
+    .filter((b) => !b.skipped && !isDecorativeSeparator(b.text))
+    .reduce((acc, b) => acc + cleanTextForSpeech(b.text).replace(/\s+/g, '').length, 0);
+}
+
 /**
  * 解析由後端抓回的公開網頁或 Google Docs HTML：
  * - `gdoc`：直接依語意標籤提取，避免 Readability 誤刪短文件
@@ -170,10 +176,8 @@ export function parseHtmlString(
 
   if (sourceFormat === 'gdoc') {
     const root = doc.body ?? doc.documentElement;
-    const blocks = applyRuleCleaner(extractBlocksFromElement(root));
-    const effectiveChars = blocks
-      .filter((b) => !b.skipped)
-      .reduce((acc, b) => acc + b.text.replace(/\s+/g, '').length, 0);
+    const blocks = extractBlocksFromElement(root);
+    const effectiveChars = countEffectiveChars(blocks);
 
     if (effectiveChars === 0) {
       throw new Error(
@@ -214,11 +218,7 @@ export function parseHtmlString(
 
   // Readability 的 article.title 有時不在 article.content 內，若正文首段非標題則保留清楚開頭
   const titleText = normalizeWhitespace(article.title || doc.title || '') || sourceRef;
-  const blocks = applyRuleCleaner(extracted);
-
-  const effectiveChars = blocks
-    .filter((b) => !b.skipped)
-    .reduce((acc, b) => acc + b.text.replace(/\s+/g, '').length, 0);
+  const effectiveChars = countEffectiveChars(extracted);
 
   if (effectiveChars < 120) {
     throw new Error(
@@ -231,6 +231,6 @@ export function parseHtmlString(
     sourceFormat: 'url',
     sourceRef,
     detectedLayout: 'horizontal',
-    blocks,
+    blocks: extracted,
   };
 }

@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import type { ImportProgress, ParseResult, TextBlock } from '@reader/shared';
-import { applyRuleCleaner } from '../core/cleaner';
+import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
 import { extractBlocksFromElement } from './html';
 import { stripFileExtension } from './txt';
 
@@ -177,15 +177,19 @@ export async function parseEpubFile(
     allBlocks.push(...chapterBlocks);
   }
 
-  const cleaned = applyRuleCleaner(
-    allBlocks.map((b, idx) => ({
-      ...b,
-      id: `b-${String(idx + 1).padStart(3, '0')}`,
-      order: idx,
-    }))
-  );
+  const blocks: TextBlock[] = allBlocks.map((b, idx) => ({
+    ...b,
+    id: `b-${String(idx + 1).padStart(3, '0')}`,
+    order: idx,
+  }));
 
-  if (cleaned.filter((b) => !b.skipped).length === 0) {
+  const hasReadable = blocks.some(
+    (b) =>
+      !b.skipped &&
+      !isDecorativeSeparator(b.text) &&
+      cleanTextForSpeech(b.text).length > 0
+  );
+  if (!hasReadable) {
     throw new Error(
       hasRightsFile ? DRM_ERROR : '此 EPUB 檔案未包含可讀取的文字章節。'
     );
@@ -196,6 +200,6 @@ export async function parseEpubFile(
     sourceFormat: 'epub',
     sourceRef: fileName,
     detectedLayout: 'horizontal',
-    blocks: cleaned,
+    blocks,
   };
 }

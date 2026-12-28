@@ -1098,123 +1098,70 @@ function assembleBlocks(
   return applyRulesForBlocksByPage(blocks, fallbackCategory, pageCategories);
 }
 
-/**
- * 擷取 PDF 前 1–2 頁文字摘要與選用首頁低解析 JPEG 縮圖，供 Gemini Decision 2 自動分類。
- */
-export async function extractPdfSample(buffer: ArrayBuffer): Promise<{
+export interface PdfDocumentSample {
   sampleText: string;
   imageBase64?: string;
   imageMimeType?: 'image/jpeg';
-}> {
-  const pdfjs = await getPdfjs();
-  const data = new Uint8Array(buffer.slice(0));
-  const loadingTask = pdfjs.getDocument({
-    data,
-    disableFontFace: true,
-    useSystemFonts: false,
-    isEvalSupported: false,
-    verbosity: 0,
-  });
-  const pdfDoc = await loadingTask.promise;
+}
 
-  try {
-    const samplePages = Math.min(2, pdfDoc.numPages);
-    const parts: string[] = [];
-    for (let pageNum = 1; pageNum <= samplePages; pageNum++) {
-      const page = await pdfDoc.getPage(pageNum);
-      const tc = await page.getTextContent();
-      const pageText = tc.items
-        .map((it) => ('str' in it ? it.str : ''))
-        .join(' ')
-        .replace(/\s{2,}/g, ' ')
-        .trim();
-      if (pageText) parts.push(pageText);
-    }
-    const sampleText = parts.join('\n').slice(0, 1500);
+export interface PdfParseOptions {
+  /** 直接指定互斥類別（跳過 AI 分類） */
+  category?: DocCategory;
+  /** 直接指定各頁互斥類別（跳過 AI 分類） */
+  pageCategories?: Record<number, DocCategory>;
+  /** 單次解碼後以全書前 2 頁摘要（及選用首頁縮圖）判定類別 */
+  classify?: (sample: PdfDocumentSample) => Promise<DocCategory>;
+  /** 單次解碼後以每頁文字摘要批次判定各頁類別 */
+  classifyPages?: (
+    pages: { pageNumber: number; sampleText: string }[]
+  ) => Promise<Record<number, DocCategory>>;
+}
 
-    let imageBase64: string | undefined;
-    let imageMimeType: 'image/jpeg' | undefined;
-    if (
-      pdfDoc.numPages >= 1 &&
-      typeof document !== 'undefined' &&
-      import.meta.env.MODE !== 'test'
-    ) {
-      try {
-        const page = await pdfDoc.getPage(1);
-        const rawViewport = page.getViewport({ scale: 1 });
-        const scale = Math.min(1, 480 / Math.max(1, rawViewport.width));
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(viewport.width);
-        canvas.height = Math.round(viewport.height);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          await page.render({ canvasContext: ctx, viewport }).promise;
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
-          const b64 = dataUrl.split(',')[1];
-          if (b64 && b64.length <= 200_000) {
-            imageBase64 = b64;
-            imageMimeType = 'image/jpeg';
-          }
-        }
-      } catch {
-        // 無 canvas 或渲染失敗時自動降級為純文字分類
-      }
-    }
+function sampleTextFromPage(page: PageData, maxChars?: number): string {
+  const joined = page.items.map((it) => it.str).join(' ').replace(/\s{2,}/g, ' ').trim();
+  return maxChars !== undefined ? joined.slice(0, maxChars) : joined;
+}
 
-    return { sampleText, ...(imageBase64 ? { imageBase64, imageMimeType } : {}) };
-  } finally {
-    await pdfDoc.destroy();
+async function renderFirstPageThumbnail(
+  pdfDoc: PdfjsType.PDFDocumentProxy
+): Promise<{ imageBase64: string; imageMimeType: 'image/jpeg' } | null> {
+  if (
+    pdfDoc.numPages < 1 ||
+    typeof document === 'undefined' ||
+    import.meta.env.MODE === 'test'
+  ) {
+    return null;
   }
+  try {
+    const page = await pdfDoc.getPage(1);
+    const rawViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(1, 480 / Math.max(1, rawViewport.width));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+    const b64 = dataUrl.split(',')[1];
+    if (b64 && b64.length <= 200_000) {
+      return { imageBase64: b64, imageMimeType: 'image/jpeg' };
+    }
+  } catch {
+    // 無 canvas 或渲染失敗時自動降級為純文字分類
+  }
+  return null;
 }
 
 /**
- * 擷取 PDF 每頁前 500 字元文字摘要，供 Gemini Decision 2 逐頁判定類別。
- */
-export async function extractPdfPageSamples(
-  buffer: ArrayBuffer
-): Promise<{ pageNumber: number; sampleText: string }[]> {
-  const pdfjs = await getPdfjs();
-  const data = new Uint8Array(buffer.slice(0));
-  const loadingTask = pdfjs.getDocument({
-    data,
-    disableFontFace: true,
-    useSystemFonts: false,
-    isEvalSupported: false,
-    verbosity: 0,
-  });
-  const pdfDoc = await loadingTask.promise;
-
-  try {
-    const samples: { pageNumber: number; sampleText: string }[] = [];
-    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-      const page = await pdfDoc.getPage(pageNum);
-      const tc = await page.getTextContent();
-      const pageText = tc.items
-        .map((it) => ('str' in it ? it.str : ''))
-        .join(' ')
-        .replace(/\s{2,}/g, ' ')
-        .trim()
-        .slice(0, 500);
-      if (pageText) {
-        samples.push({ pageNumber: pageNum, sampleText: pageText });
-      }
-    }
-    return samples;
-  } finally {
-    await pdfDoc.destroy();
-  }
-}
-
-/**
- * 解析本機 PDF 檔案（依互斥文件類別或逐頁類別套用通用規則與對應專屬排版／除噪政策）。
+ * 解析本機 PDF 檔案（單次解碼提取文字層，並按需執行單類別或逐頁 AI 分類與對應專屬規則）。
  */
 export async function parsePdfFile(
   buffer: ArrayBuffer,
   fileName: string,
   onProgress?: (p: ImportProgress) => void,
-  category: DocCategory = 'prose',
-  pageCategories?: Record<number, DocCategory>
+  options?: PdfParseOptions
 ): Promise<ParseResult> {
   const pdfjs = await getPdfjs();
   const data = new Uint8Array(buffer.slice(0));
@@ -1296,24 +1243,57 @@ export async function parsePdfFile(
       });
     }
 
-    // §4.3.1 掃描版 PDF 偵測
+    // §4.3.1 掃描版 PDF 偵測（先擋下再呼叫任何 AI 分類）
     const avgCharsPerPage = totalEffectiveChars / Math.max(1, numPages);
     if (totalEffectiveChars < 30 || avgCharsPerPage < 15) {
       throw new Error(SCANNED_PDF_ERROR);
     }
 
-    // §4.3.2 ~ §4.3.4 逐頁方向判定與閱讀順序還原（同時記錄純圖片空白頁）
+    const nonEmptyPages = pages.filter((p) => p.items.length > 0);
+    const skippedImagePages = pages.filter((p) => p.items.length === 0).map((p) => p.pageNumber);
+
+    // 單次解碼後直接自已提取的 PageData[] 產出摘要並按需呼叫分類 adapter
+    let category: DocCategory = options?.category ?? 'prose';
+    let pageCategories: Record<number, DocCategory> | undefined = options?.pageCategories;
+
+    if (!options?.category && !pageCategories && options?.classifyPages) {
+      onProgress?.({ stage: 'analyzing', message: '正在逐頁辨識文件類別…' });
+      const samples = nonEmptyPages
+        .map((p) => ({ pageNumber: p.pageNumber, sampleText: sampleTextFromPage(p, 500) }))
+        .filter((s) => s.sampleText.length > 0);
+      if (samples.length > 0) {
+        try {
+          pageCategories = await options.classifyPages(samples);
+        } catch {
+          pageCategories = undefined;
+        }
+      }
+    } else if (!options?.category && !pageCategories && options?.classify) {
+      onProgress?.({ stage: 'analyzing', message: '正在辨識文件類別…' });
+      const sampleText = nonEmptyPages
+        .slice(0, 2)
+        .map((p) => sampleTextFromPage(p))
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 1500);
+      if (sampleText) {
+        try {
+          const thumb = await renderFirstPageThumbnail(pdfDoc);
+          category = await options.classify({
+            sampleText,
+            ...(thumb ?? {}),
+          });
+        } catch {
+          category = 'prose';
+        }
+      }
+    }
+
+    // §4.3.2 ~ §4.3.4 逐頁方向判定與閱讀順序還原
     const pageLayouts: ('horizontal' | 'vertical')[] = [];
     const allLines: PageLine[] = [];
-    const skippedImagePages: number[] = [];
-    const nonEmptyPages: PageData[] = [];
 
-    for (const page of pages) {
-      if (page.items.length === 0) {
-        skippedImagePages.push(page.pageNumber);
-        continue;
-      }
-      nonEmptyPages.push(page);
+    for (const page of nonEmptyPages) {
       const pageCat = pageCategories?.[page.pageNumber] ?? category;
       const pagePolicy = getPdfLayoutPolicy(pageCat);
       const layout = detectPageLayout(page);

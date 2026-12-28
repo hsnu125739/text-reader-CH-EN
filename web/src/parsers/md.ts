@@ -1,5 +1,5 @@
 import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
-import { applyRuleCleaner, isDecorativeSeparator } from '../core/cleaner';
+import { isDecorativeSeparator } from '../core/cleaner';
 import { MAX_TEXT_CHARS, stripFileExtension } from './txt';
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
@@ -162,8 +162,7 @@ export function parseMarkdown(
   flushPara();
   flushQuote();
 
-  const blocks = applyRuleCleaner(rawBlocks);
-  const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
+  const firstH1 = rawBlocks.find((b) => !b.skipped && b.role === 'h1');
   const defaultTitle = fileNameOrTitle
     ? stripFileExtension(fileNameOrTitle)
     : firstH1?.text.slice(0, 60) || '未命名 Markdown';
@@ -173,6 +172,6 @@ export function parseMarkdown(
     sourceFormat: 'md',
     sourceRef,
     detectedLayout: 'horizontal',
-    blocks,
+    blocks: rawBlocks,
   };
 }

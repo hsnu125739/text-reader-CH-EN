@@ -1,6 +1,5 @@
 import mammoth from 'mammoth';
 import type { ParseResult } from '@reader/shared';
-import { applyRuleCleaner } from '../core/cleaner';
 import { extractBlocksFromElement } from './html';
 import { stripFileExtension } from './txt';
 
@@ -51,7 +50,7 @@ export async function parseDocxFile(
     ],
   });
   const doc = new DOMParser().parseFromString(result.value, 'text/html');
-  const blocks = applyRuleCleaner(extractBlocksFromElement(doc.body));
+  const blocks = extractBlocksFromElement(doc.body);
 
   if (blocks.length === 0) {
     throw new Error('此 .docx 檔案未包含可讀取的文字內容。');

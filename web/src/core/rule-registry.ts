@@ -1,4 +1,4 @@
-import type { BlockRole, DocCategory, TextBlock } from '@reader/shared';
+import type { BlockRole, DocCategory, DocumentRecord, TextBlock } from '@reader/shared';
 import {
   cleanTextForSpeech,
   collapseCjkSpaces,
@@ -214,4 +214,35 @@ export function applyRulesForBlocksByPage(
     order: index,
     skipped: block.role === 'noise' ? true : block.skipped,
   }));
+}
+
+/** 取得文件（或指定區塊所屬頁碼）的有效互斥類別 */
+export function getEffectiveCategory(
+  doc: Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks'>,
+  blockId?: string
+): DocCategory {
+  const fallback = doc.category ?? 'prose';
+  if (!doc.pageCategories || !blockId) return fallback;
+  const pageNumber = doc.blocks.find((b) => b.id === blockId)?.pageNumber;
+  if (pageNumber === undefined) return fallback;
+  return doc.pageCategories[pageNumber] ?? fallback;
+}
+
+/** 取得文件涵蓋的所有不重複類別（若有逐頁分類則依 pageCategories 彙整） */
+export function getDistinctDocCategories(
+  doc: Pick<DocumentRecord, 'category' | 'pageCategories'>
+): DocCategory[] {
+  const values = doc.pageCategories ? Object.values(doc.pageCategories) : [];
+  if (values.length > 0) {
+    return Array.from(new Set(values));
+  }
+  return [doc.category ?? 'prose'];
+}
+
+/** 判斷文件（任一頁）是否屬於指定類別 */
+export function docHasCategory(
+  doc: Pick<DocumentRecord, 'category' | 'pageCategories'>,
+  target: DocCategory
+): boolean {
+  return doc.category === target || getDistinctDocCategories(doc).includes(target);
 }

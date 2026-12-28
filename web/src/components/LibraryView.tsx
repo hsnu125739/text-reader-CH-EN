@@ -3,6 +3,7 @@ import {
   DOC_CATEGORY_LABELS,
   type DocumentRecord,
   type ImportProgress,
+  type MixedLangMode,
   type SourceFormat,
 } from '@reader/shared';
 import { classifyDocument, classifyDocumentPages, fetchUrl } from '../api/client';
@@ -13,6 +14,7 @@ import {
   type DocumentClassifier,
   type DocumentPagesClassifier,
 } from '../core/pipeline';
+import { getDistinctDocCategories } from '../core/rule-registry';
 import { Dialog } from './Dialog';
 import { IconMoon, IconPlus, IconSettings, IconSun, IconTrash } from './icons';
 
@@ -41,6 +43,7 @@ interface LibraryViewProps {
   theme: 'paper' | 'dark';
   aiAssistEnabled: boolean;
   perPageClassify: boolean;
+  mixedLangMode: MixedLangMode;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenDoc: (doc: DocumentRecord) => void;
@@ -67,6 +70,7 @@ export function LibraryView({
   theme,
   aiAssistEnabled,
   perPageClassify,
+  mixedLangMode,
   onToggleTheme,
   onOpenSettings,
   onOpenDoc,
@@ -127,6 +131,7 @@ export function LibraryView({
     try {
       const doc = await parsePastedTextAsync(pasteText, pasteTitle.trim() || undefined, {
         classify: classifier,
+        mixedLangMode,
       });
       await finalizeImport(doc);
     } catch (err) {
@@ -144,6 +149,7 @@ export function LibraryView({
       const doc = await parseLocalFile(file, (p) => setProgress(p), {
         classify: classifier,
         classifyPages: pageClassifier,
+        mixedLangMode,
       });
       await finalizeImport(doc);
     } catch (err) {
@@ -178,6 +184,7 @@ export function LibraryView({
       });
       const doc = await parseFetchedHtmlAsync(res.html, res.sourceFormat, res.finalUrl, {
         classify: classifier,
+        mixedLangMode,
       });
       await finalizeImport(doc);
     } catch (err) {
@@ -254,7 +261,7 @@ export function LibraryView({
                     <span className="badge">{FORMAT_LABELS[doc.sourceFormat]}</span>
                     {doc.category && (
                       <span className="badge">
-                        {new Set(Object.values(doc.pageCategories ?? {})).size > 1
+                        {getDistinctDocCategories(doc).length > 1
                           ? '多類別混排'
                           : DOC_CATEGORY_LABELS[doc.category]}
                       </span>

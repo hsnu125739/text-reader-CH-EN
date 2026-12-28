@@ -6,19 +6,13 @@ import {
   type ImportProgress,
   type MixedLangMode,
   type ParseResult,
-  type SentenceItem,
-  type SentenceLang,
   type TextBlock,
 } from '@reader/shared';
 import { parseDocxFile } from '../parsers/docx';
 import { parseEpubFile } from '../parsers/epub';
 import { parseHtmlString } from '../parsers/html';
 import { parseMarkdown } from '../parsers/md';
-import {
-  extractPdfPageSamples,
-  extractPdfSample,
-  parsePdfFile,
-} from '../parsers/pdf';
+import { parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import { applyRulesForBlocksByPage } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
@@ -44,6 +38,8 @@ export interface ParseOptions {
   classify?: DocumentClassifier;
   /** 開啟「每一頁獨立判定類別」時傳入：針對 PDF 各頁批次呼叫 Decision 2 */
   classifyPages?: DocumentPagesClassifier;
+  /** 分句與混讀模式（預設 DEFAULT_SETTINGS.mixedLangMode） */
+  mixedLangMode?: MixedLangMode;
 }
 
 async function resolveCategory(
@@ -89,11 +85,11 @@ function finalizeDocument(
   category: DocCategory = parsed.category ?? 'prose',
   mixedLangMode: MixedLangMode = DEFAULT_SETTINGS.mixedLangMode
 ): DocumentRecord {
-  const blocks = applyRulesForBlocksByPage(
-    parsed.blocks,
-    category,
-    parsed.pageCategories
-  );
+  // PDF 解析器內部已完成 applyRulesForBlocksByPage，避免重複清理
+  const blocks =
+    parsed.sourceFormat === 'pdf'
+      ? parsed.blocks
+      : applyRulesForBlocksByPage(parsed.blocks, category, parsed.pageCategories);
   const primaryLang = detectPrimaryLang(blocks);
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
     blocks,
@@ -128,10 +124,10 @@ function finalizeDocument(
 export function parsePastedText(
   text: string,
   title?: string,
-  options?: Pick<ParseOptions, 'category'>
+  options?: Pick<ParseOptions, 'category' | 'mixedLangMode'>
 ): DocumentRecord {
   const parsed = parsePlainText(text, title, 'paste');
-  return finalizeDocument(parsed, options?.category ?? 'prose');
+  return finalizeDocument(parsed, options?.category ?? 'prose', options?.mixedLangMode);
 }
 
 /**
@@ -144,7 +140,7 @@ export async function parsePastedTextAsync(
 ): Promise<DocumentRecord> {
   const parsed = parsePlainText(text, title, 'paste');
   const category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
-  return finalizeDocument(parsed, category);
+  return finalizeDocument(parsed, category, options?.mixedLangMode);
 }
 
 async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
@@ -183,28 +179,8 @@ export async function parseLocalFile(
   let category: DocCategory = options?.category ?? 'prose';
 
   if (ext === 'pdf') {
-    let pageCategories = options?.pageCategories;
-    if (!options?.category && !pageCategories && options?.classifyPages) {
-      onProgress?.({ stage: 'analyzing', message: '正在逐頁辨識文件類別…' });
-      try {
-        const pageSamples = await extractPdfPageSamples(buffer);
-        if (pageSamples.length > 0) {
-          pageCategories = await options.classifyPages(pageSamples);
-        }
-      } catch {
-        pageCategories = undefined;
-      }
-    } else if (!options?.category && !pageCategories && options?.classify) {
-      onProgress?.({ stage: 'analyzing', message: '正在辨識文件類別…' });
-      try {
-        const sample = await extractPdfSample(buffer);
-        category = await resolveCategory(sample, options);
-      } catch {
-        category = 'prose';
-      }
-    }
     onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
-    parsed = await parsePdfFile(buffer, fileName, onProgress, category, pageCategories);
+    parsed = await parsePdfFile(buffer, fileName, onProgress, options);
     category = parsed.category ?? category;
   } else {
     onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
@@ -231,7 +207,7 @@ export async function parseLocalFile(
   }
 
   onProgress?.({ stage: 'analyzing', message: '正在進行分句與語系分析…' });
-  const record = finalizeDocument(parsed, category);
+  const record = finalizeDocument(parsed, category, options?.mixedLangMode);
   onProgress?.({ stage: 'done', message: '匯入完成' });
   return record;
 }
@@ -243,10 +219,10 @@ export function parseFetchedHtml(
   html: string,
   sourceFormat: 'url' | 'gdoc',
   sourceRef: string,
-  options?: Pick<ParseOptions, 'category'>
+  options?: Pick<ParseOptions, 'category' | 'mixedLangMode'>
 ): DocumentRecord {
   const parsed = parseHtmlString(html, sourceFormat, sourceRef);
-  return finalizeDocument(parsed, options?.category ?? 'prose');
+  return finalizeDocument(parsed, options?.category ?? 'prose', options?.mixedLangMode);
 }
 
 /**
@@ -260,18 +236,56 @@ export async function parseFetchedHtmlAsync(
 ): Promise<DocumentRecord> {
   const parsed = parseHtmlString(html, sourceFormat, sourceRef);
   const category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
-  return finalizeDocument(parsed, category);
+  return finalizeDocument(parsed, category, options?.mixedLangMode);
 }
 
 /**
- * 依現有區塊、主語言與混讀模式重建句子清單與總預估朗讀秒數。
+ * 統一文件異動核心：重算句子與秒數、夾限 lastSentenceIndex、更新 updatedAt。
  */
-export function rebuildSentences(
+function rebuildDocument(
+  doc: DocumentRecord,
   blocks: TextBlock[],
-  primaryLang: SentenceLang,
+  mixedLangMode: MixedLangMode,
+  patch?: Partial<Pick<DocumentRecord, 'aiCleaned'>>
+): DocumentRecord {
+  const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
+    blocks,
+    doc.primaryLang,
+    mixedLangMode
+  );
+  return {
+    ...doc,
+    ...patch,
+    blocks,
+    sentences,
+    totalEstimatedSeconds,
+    lastSentenceIndex: Math.min(
+      doc.lastSentenceIndex,
+      Math.max(0, sentences.length - 1)
+    ),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * 更新文件區塊並重建句子清單（維持 lastSentenceIndex 有效範圍）。
+ */
+export function updateDocumentBlocks(
+  doc: DocumentRecord,
+  blocks: TextBlock[],
   mixedLangMode: MixedLangMode
-): { sentences: SentenceItem[]; totalEstimatedSeconds: number } {
-  return buildSentencesFromBlocks(blocks, primaryLang, mixedLangMode);
+): DocumentRecord {
+  return rebuildDocument(doc, blocks, mixedLangMode);
+}
+
+/**
+ * 切換中英混讀模式並重建句子清單（維持 lastSentenceIndex 有效範圍）。
+ */
+export function updateDocumentMixedLangMode(
+  doc: DocumentRecord,
+  mixedLangMode: MixedLangMode
+): DocumentRecord {
+  return rebuildDocument(doc, doc.blocks, mixedLangMode);
 }
 
 /**
@@ -301,24 +315,7 @@ export function applyAiDecisions(
     };
   });
 
-  const { sentences, totalEstimatedSeconds } = rebuildSentences(
-    updatedBlocks,
-    doc.primaryLang,
-    mixedLangMode
-  );
-
-  return {
-    ...doc,
-    blocks: updatedBlocks,
-    sentences,
-    totalEstimatedSeconds,
-    lastSentenceIndex: Math.min(
-      doc.lastSentenceIndex,
-      Math.max(0, sentences.length - 1)
-    ),
-    aiCleaned: true,
-    updatedAt: new Date().toISOString(),
-  };
+  return rebuildDocument(doc, updatedBlocks, mixedLangMode, { aiCleaned: true });
 }
 
 /**
@@ -334,22 +331,5 @@ export function restoreRuleRoles(
     skipped: block.ruleRole === 'noise',
   }));
 
-  const { sentences, totalEstimatedSeconds } = rebuildSentences(
-    restoredBlocks,
-    doc.primaryLang,
-    mixedLangMode
-  );
-
-  return {
-    ...doc,
-    blocks: restoredBlocks,
-    sentences,
-    totalEstimatedSeconds,
-    lastSentenceIndex: Math.min(
-      doc.lastSentenceIndex,
-      Math.max(0, sentences.length - 1)
-    ),
-    aiCleaned: false,
-    updatedAt: new Date().toISOString(),
-  };
+  return rebuildDocument(doc, restoredBlocks, mixedLangMode, { aiCleaned: false });
 }

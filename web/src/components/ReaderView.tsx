@@ -7,6 +7,7 @@ import {
   type TextBlock,
 } from '@reader/shared';
 import type { PlayerState, SleepTimerMode } from '../core/player';
+import { docHasCategory, getDistinctDocCategories } from '../core/rule-registry';
 import { IconBack, IconEdit, IconList, IconSettings, IconSparkle } from './icons';
 import { MiniPlayer } from './MiniPlayer';
 import { TocDrawer } from './TocDrawer';
@@ -217,14 +218,13 @@ export function ReaderView({
           <span className="badge">AI 整理已關閉（僅通用規則）</span>
         )}
         {(() => {
-          const distinctCategories = new Set(Object.values(doc.pageCategories ?? {}));
-          const hasBibleOutline =
-            doc.category === 'bible_outline' || distinctCategories.has('bible_outline');
+          const distinctCategories = getDistinctDocCategories(doc);
+          const hasBibleOutline = docHasCategory(doc, 'bible_outline');
           return (
             <>
               <span className="badge">
-                {distinctCategories.size > 1
-                  ? `逐頁分類（${distinctCategories.size} 類）`
+                {distinctCategories.length > 1
+                  ? `逐頁分類（${distinctCategories.length} 類）`
                   : DOC_CATEGORY_LABELS[doc.category ?? 'prose']}
               </span>
               {aiAssistEnabled && hasBibleOutline && (

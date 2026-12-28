@@ -1,13 +1,17 @@
 import type {
+  AudioCacheEntry,
   DocumentRecord,
   SentenceItem,
   UserSettings,
-  VoiceTier,
 } from '@reader/shared';
-import { ApiClientError, synthesizeTts } from '../api/client';
+import {
+  ApiClientError,
+  synthesizeTts,
+  type TtsRequest,
+  type TtsResponse,
+} from '../api/client';
 import { getAudio, putAudio } from '../db/storage';
-import { cleanTextForSpeech, hasSpeakableContent, stripBibleCitationsForSpeech } from './cleaner';
-import { buildSpeakingPayload } from './ssml';
+import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './ssml';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';
 
@@ -22,22 +26,58 @@ export interface PlayerState {
   sleepRemainingSec: number | null;
 }
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === 'AbortError';
+export interface PlayerAudioElement {
+  preload: string;
+  playbackRate: number;
+  src: string;
+  readonly ended: boolean;
+  play(): Promise<void>;
+  pause(): void;
+  addEventListener(type: 'ended' | 'error' | 'pause' | 'play', listener: () => void): void;
+  removeEventListener(type: 'ended' | 'error' | 'pause' | 'play', listener: () => void): void;
 }
 
-function inferTier(voiceName: string, fallback: VoiceTier): VoiceTier {
-  const lower = voiceName.toLowerCase();
-  if (lower.includes('chirp')) return 'chirp3_hd';
-  if (lower.includes('neural2')) return 'neural2';
-  if (lower.includes('wavenet')) return 'wavenet';
-  return fallback;
+export interface PlayerAdapters {
+  synthesizeTts: (req: TtsRequest, signal?: AbortSignal) => Promise<TtsResponse>;
+  getAudio: (key: string) => Promise<AudioCacheEntry | undefined>;
+  putAudio: (entry: AudioCacheEntry, limitBytes: number) => Promise<void>;
+  createAudio: () => PlayerAudioElement;
+  createObjectURL: (blob: Blob) => string;
+  revokeObjectURL: (url: string) => void;
+  hashKey: (input: string) => Promise<string>;
+  now: () => number;
+  setInterval: (fn: () => void, ms: number) => number;
+  clearInterval: (id: number) => void;
+  mediaSession: MediaSession | null;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
 }
 
 async function sha256Hex(text: string): Promise<string> {
   const data = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function createDefaultPlayerAdapters(): PlayerAdapters {
+  return {
+    synthesizeTts,
+    getAudio,
+    putAudio,
+    createAudio: () => new Audio(),
+    createObjectURL: (blob) => URL.createObjectURL(blob),
+    revokeObjectURL: (url) => URL.revokeObjectURL(url),
+    hashKey: sha256Hex,
+    now: () => Date.now(),
+    setInterval: (fn, ms) => window.setInterval(fn, ms),
+    clearInterval: (id) => window.clearInterval(id),
+    mediaSession:
+      typeof navigator !== 'undefined' && 'mediaSession' in navigator
+        ? navigator.mediaSession
+        : null,
+  };
 }
 
 function formatError(err: unknown): string {
@@ -52,7 +92,8 @@ function formatError(err: unknown): string {
 }
 
 export class ReaderPlayer {
-  private audio: HTMLAudioElement;
+  private adapters: PlayerAdapters;
+  private audio: PlayerAudioElement;
   private doc: DocumentRecord | null = null;
   private settings: UserSettings;
   private state: PlayerState;
@@ -72,12 +113,14 @@ export class ReaderPlayer {
     onState: (state: PlayerState) => void,
     onProgress: (documentId: string, index: number) => void,
     onCacheChange?: (documentId: string) => void,
+    adapters?: Partial<PlayerAdapters>
   ) {
+    this.adapters = { ...createDefaultPlayerAdapters(), ...adapters };
     this.settings = settings;
     this.onState = onState;
     this.onProgress = onProgress;
     this.onCacheChange = onCacheChange ?? null;
-    this.audio = new Audio();
+    this.audio = this.adapters.createAudio();
     this.audio.preload = 'auto';
     this.audio.playbackRate = settings.playbackRate;
 
@@ -94,19 +137,23 @@ export class ReaderPlayer {
 
     this.audio.addEventListener('ended', this.handleEnded);
     this.audio.addEventListener('error', this.handleAudioError);
-    this.audio.addEventListener('pause', () => {
-      if (this.state.isPlaying && !this.state.isLoading && !this.audio.ended) {
-        this.patchState({ isPlaying: false });
-        this.updateMediaSessionState('paused');
-      }
-    });
-    this.audio.addEventListener('play', () => {
-      this.patchState({ isPlaying: true });
-      this.updateMediaSessionState('playing');
-    });
+    this.audio.addEventListener('pause', this.handlePause);
+    this.audio.addEventListener('play', this.handlePlay);
 
     this.registerMediaSessionHandlers();
   }
+
+  private handlePause = (): void => {
+    if (this.state.isPlaying && !this.state.isLoading && !this.audio.ended) {
+      this.patchState({ isPlaying: false });
+      this.updateMediaSessionState('paused');
+    }
+  };
+
+  private handlePlay = (): void => {
+    this.patchState({ isPlaying: true });
+    this.updateMediaSessionState('playing');
+  };
 
   private patchState(partial: Partial<PlayerState>): void {
     this.state = { ...this.state, ...partial };
@@ -115,7 +162,7 @@ export class ReaderPlayer {
 
   private revokeBlobUrl(): void {
     if (this.activeBlobUrl) {
-      URL.revokeObjectURL(this.activeBlobUrl);
+      this.adapters.revokeObjectURL(this.activeBlobUrl);
       this.activeBlobUrl = null;
     }
   }
@@ -172,38 +219,22 @@ export class ReaderPlayer {
     }
   }
 
-  private shouldSkipBibleCitations(doc: DocumentRecord, sentence: SentenceItem): boolean {
-    if (!this.settings.aiAssistEnabled || !this.settings.skipBibleCitations) return false;
-    if (doc.pageCategories) {
-      const pageNumber = doc.blocks.find((b) => b.id === sentence.blockId)?.pageNumber;
-      if (pageNumber !== undefined) {
-        return (doc.pageCategories[pageNumber] ?? doc.category) === 'bible_outline';
-      }
-    }
-    return doc.category === 'bible_outline';
-  }
-
-  private isSentenceSpeakable(doc: DocumentRecord, sentence: SentenceItem): boolean {
-    if (!this.shouldSkipBibleCitations(doc, sentence)) return true;
-    const stripped = cleanTextForSpeech(stripBibleCitationsForSpeech(sentence.text));
-    return hasSpeakableContent(stripped);
-  }
-
   async playFrom(index: number): Promise<void> {
     if (!this.doc || this.doc.sentences.length === 0) return;
     let clamped = Math.max(0, Math.min(index, this.doc.sentences.length - 1));
-    // 若勾選「略過引用經文」導致該句為純出處無可唸內容，自動跳到下一句
-    while (
-      clamped < this.doc.sentences.length &&
-      !this.isSentenceSpeakable(this.doc, this.doc.sentences[clamped])
-    ) {
+    let prepared: PreparedSentenceSpeech | null = null;
+    // 若勾選「略過引用經文」或清理後無可唸內容，自動跳到下一句
+    while (clamped < this.doc.sentences.length) {
+      prepared = prepareSentenceSpeech(this.doc, this.doc.sentences[clamped], this.settings);
+      if (prepared) break;
       clamped++;
     }
-    if (clamped >= this.doc.sentences.length) {
+    if (clamped >= this.doc.sentences.length || !prepared) {
       this.patchState({ isPlaying: false, isLoading: false });
       this.updateMediaSessionState('paused');
       return;
     }
+
     const gen = ++this.generation;
     this.abortAllInFlight();
     this.audio.pause();
@@ -223,10 +254,14 @@ export class ReaderPlayer {
     this.updateMediaSessionMetadata();
 
     try {
-      const blob = await this.fetchSentenceAudio(this.doc, this.doc.sentences[clamped]);
+      const blob = await this.fetchSentenceAudio(
+        this.doc,
+        this.doc.sentences[clamped],
+        prepared
+      );
       if (gen !== this.generation) return;
 
-      const url = URL.createObjectURL(blob);
+      const url = this.adapters.createObjectURL(blob);
       this.activeBlobUrl = url;
       this.audio.src = url;
       this.audio.playbackRate = this.settings.playbackRate;
@@ -315,11 +350,11 @@ export class ReaderPlayer {
       return;
     }
     const minutes = Number(mode);
-    this.sleepEndAt = Date.now() + minutes * 60_000;
+    this.sleepEndAt = this.adapters.now() + minutes * 60_000;
     this.patchState({ sleepTimer: mode, sleepRemainingSec: minutes * 60 });
-    this.sleepInterval = window.setInterval(() => {
+    this.sleepInterval = this.adapters.setInterval(() => {
       if (!this.sleepEndAt) return;
-      const remaining = Math.max(0, Math.ceil((this.sleepEndAt - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.ceil((this.sleepEndAt - this.adapters.now()) / 1000));
       if (remaining <= 0) {
         this.clearSleepTimer();
         this.pause();
@@ -332,7 +367,7 @@ export class ReaderPlayer {
 
   private clearSleepTimer(): void {
     if (this.sleepInterval !== null) {
-      window.clearInterval(this.sleepInterval);
+      this.adapters.clearInterval(this.sleepInterval);
       this.sleepInterval = null;
     }
     this.sleepEndAt = null;
@@ -379,30 +414,14 @@ export class ReaderPlayer {
     });
   };
 
-  private resolveVoice(sentence: SentenceItem): { voiceName: string; tier: VoiceTier } {
-    const voiceName =
-      sentence.lang === 'en' ? this.settings.enVoiceName : this.settings.zhVoiceName;
-    return {
-      voiceName,
-      tier: inferTier(voiceName, this.settings.defaultTier),
-    };
-  }
+  private async fetchSentenceAudio(
+    doc: DocumentRecord,
+    sentence: SentenceItem,
+    prepared: PreparedSentenceSpeech
+  ): Promise<Blob> {
+    const cacheKey = await this.adapters.hashKey(prepared.cacheKeyInput);
 
-  private async fetchSentenceAudio(doc: DocumentRecord, sentence: SentenceItem): Promise<Blob> {
-    const { voiceName, tier } = this.resolveVoice(sentence);
-    const skipBibleCitations = this.shouldSkipBibleCitations(doc, sentence);
-    const payload = buildSpeakingPayload(
-      sentence,
-      voiceName,
-      tier,
-      this.settings.ssmlEnabled,
-      { skipBibleCitations },
-    );
-    const cacheKey = await sha256Hex(
-      `${voiceName}|${this.settings.ssmlEnabled}|${payload.content}`,
-    );
-
-    const cached = await getAudio(cacheKey);
+    const cached = await this.adapters.getAudio(cacheKey);
     if (cached) return cached.blob;
 
     const existing = this.inFlight.get(cacheKey);
@@ -411,30 +430,30 @@ export class ReaderPlayer {
     const controller = new AbortController();
     const promise = (async () => {
       try {
-        const res = await synthesizeTts(
+        const res = await this.adapters.synthesizeTts(
           {
-            inputType: payload.inputType,
-            content: payload.content,
-            voiceName,
-            languageCode: payload.languageCode,
-            tier,
+            inputType: prepared.inputType,
+            content: prepared.content,
+            voiceName: prepared.voiceName,
+            languageCode: prepared.languageCode,
+            tier: prepared.tier,
           },
-          controller.signal,
+          controller.signal
         );
-        const now = Date.now();
-        await putAudio(
+        const now = this.adapters.now();
+        await this.adapters.putAudio(
           {
             key: cacheKey,
             documentId: doc.id,
             sentenceId: sentence.id,
-            voiceName,
+            voiceName: prepared.voiceName,
             mimeType: res.mimeType,
             blob: res.blob,
             byteLength: res.blob.size,
             createdAt: now,
             lastAccessedAt: now,
           },
-          this.settings.cacheLimitBytes,
+          this.settings.cacheLimitBytes
         );
         this.onCacheChange?.(doc.id);
         return res.blob;
@@ -453,17 +472,19 @@ export class ReaderPlayer {
       const idx = currentIndex + offset;
       if (idx >= doc.sentences.length) break;
       const sentence = doc.sentences[idx];
-      if (!this.isSentenceSpeakable(doc, sentence)) continue;
+      const prepared = prepareSentenceSpeech(doc, sentence, this.settings);
+      if (!prepared) continue;
       // Silently swallow abort/prefetch errors; actual play will surface error if needed
-      this.fetchSentenceAudio(doc, sentence).catch(() => {
+      this.fetchSentenceAudio(doc, sentence, prepared).catch(() => {
         if (gen !== this.generation) return;
       });
     }
   }
 
   private updateMediaSessionMetadata(): void {
-    if (!('mediaSession' in navigator) || !this.doc) return;
-    navigator.mediaSession.metadata = new MediaMetadata({
+    const session = this.adapters.mediaSession;
+    if (!session || !this.doc) return;
+    session.metadata = new MediaMetadata({
       title: this.doc.title,
       artist: '文字朗讀器',
       album: this.doc.sourceFormat.toUpperCase(),
@@ -471,12 +492,14 @@ export class ReaderPlayer {
   }
 
   private updateMediaSessionState(state: MediaSessionPlaybackState): void {
-    if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.playbackState = state;
+    const session = this.adapters.mediaSession;
+    if (!session) return;
+    session.playbackState = state;
   }
 
   private registerMediaSessionHandlers(): void {
-    if (!('mediaSession' in navigator)) return;
+    const session = this.adapters.mediaSession;
+    if (!session) return;
     const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
       ['play', () => void this.play()],
       ['pause', () => this.pause()],
@@ -485,7 +508,7 @@ export class ReaderPlayer {
     ];
     for (const [action, handler] of handlers) {
       try {
-        navigator.mediaSession.setActionHandler(action, handler);
+        session.setActionHandler(action, handler);
       } catch {
         // Unsupported action on current browser
       }
@@ -498,6 +521,8 @@ export class ReaderPlayer {
     this.clearSleepTimer();
     this.audio.removeEventListener('ended', this.handleEnded);
     this.audio.removeEventListener('error', this.handleAudioError);
+    this.audio.removeEventListener('pause', this.handlePause);
+    this.audio.removeEventListener('play', this.handlePlay);
     this.audio.pause();
     this.revokeBlobUrl();
   }

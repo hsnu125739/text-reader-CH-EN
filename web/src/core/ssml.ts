@@ -1,5 +1,15 @@
-import type { SentenceItem, VoiceTier } from '@reader/shared';
-import { cleanTextForSpeech, stripBibleCitationsForSpeech } from './cleaner';
+import type {
+  DocumentRecord,
+  SentenceItem,
+  UserSettings,
+  VoiceTier,
+} from '@reader/shared';
+import {
+  cleanTextForSpeech,
+  hasSpeakableContent,
+  stripBibleCitationsForSpeech,
+} from './cleaner';
+import { getEffectiveCategory } from './rule-registry';
 
 export interface SpeakingPayload {
   inputType: 'ssml' | 'text';
@@ -9,6 +19,25 @@ export interface SpeakingPayload {
 
 export interface SpeakingPayloadOptions {
   skipBibleCitations?: boolean;
+}
+
+export interface PreparedSentenceSpeech extends SpeakingPayload {
+  voiceName: string;
+  tier: VoiceTier;
+  cacheKeyInput: string;
+}
+
+/**
+ * 依聲線名稱推斷語音層級（與 server/src/gcp-tts.ts detectVoiceTier 對齊）。
+ */
+export function inferVoiceTier(voiceName: string, fallback: VoiceTier): VoiceTier {
+  const lower = voiceName.toLowerCase();
+  if (lower.includes('chirp3-hd') || lower.includes('chirp3_hd') || lower.includes('chirp')) {
+    return 'chirp3_hd';
+  }
+  if (lower.includes('neural2')) return 'neural2';
+  if (lower.includes('wavenet')) return 'wavenet';
+  return fallback;
 }
 
 /**
@@ -49,7 +78,7 @@ export function buildSpeakingPayload(
     ? stripBibleCitationsForSpeech(sentence.text)
     : sentence.text;
   const cleaned = cleanTextForSpeech(baseText);
-  if (!cleaned) {
+  if (!hasSpeakableContent(cleaned)) {
     return {
       inputType: 'text',
       content: '',
@@ -101,5 +130,41 @@ export function buildSpeakingPayload(
     inputType: 'ssml',
     content,
     languageCode,
+  };
+}
+
+/**
+ * 單一朗讀準備入口：判定有效類別、決定是否略過經文出處、清理文字、檢查可唸性、
+ * 組裝 SSML／純文字與快取鍵輸入。不可朗讀時回傳 null。
+ */
+export function prepareSentenceSpeech(
+  doc: Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks'>,
+  sentence: SentenceItem,
+  settings: Pick<
+    UserSettings,
+    | 'aiAssistEnabled'
+    | 'skipBibleCitations'
+    | 'ssmlEnabled'
+    | 'zhVoiceName'
+    | 'enVoiceName'
+    | 'defaultTier'
+  >
+): PreparedSentenceSpeech | null {
+  const skipBibleCitations =
+    settings.aiAssistEnabled &&
+    settings.skipBibleCitations &&
+    getEffectiveCategory(doc, sentence.blockId) === 'bible_outline';
+  const voiceName = sentence.lang === 'en' ? settings.enVoiceName : settings.zhVoiceName;
+  const tier = inferVoiceTier(voiceName, settings.defaultTier);
+  const payload = buildSpeakingPayload(sentence, voiceName, tier, settings.ssmlEnabled, {
+    skipBibleCitations,
+  });
+  if (!payload.content) return null;
+
+  return {
+    ...payload,
+    voiceName,
+    tier,
+    cacheKeyInput: `${voiceName}|${settings.ssmlEnabled}|${payload.content}`,
   };
 }

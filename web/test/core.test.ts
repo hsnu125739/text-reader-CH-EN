@@ -11,11 +11,15 @@ import { applyRulesForCategory } from '../src/core/rule-registry';
 import {
   applyAiDecisions,
   parsePastedText,
-  rebuildSentences,
   restoreRuleRoles,
+  updateDocumentMixedLangMode,
 } from '../src/core/pipeline';
 import { splitTextIntoSentences } from '../src/core/sentences';
-import { buildSpeakingPayload, escapeXml } from '../src/core/ssml';
+import {
+  buildSpeakingPayload,
+  escapeXml,
+  prepareSentenceSpeech,
+} from '../src/core/ssml';
 
 describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）', () => {
   it('cleanTextForSpeech 移除長裸網址（>30 字）與註腳標記', () => {
@@ -73,8 +77,12 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(doc.primaryLang).toBe('zh');
     expect(doc.sentences.map((s) => s.lang)).toEqual(['zh', 'en']);
 
-    const primaryOnly = rebuildSentences(doc.blocks, doc.primaryLang, 'document_primary');
+    const primaryOnly = updateDocumentMixedLangMode(
+      { ...doc, lastSentenceIndex: 99 },
+      'document_primary'
+    );
     expect(primaryOnly.sentences.map((s) => s.lang)).toEqual(['zh', 'zh']);
+    expect(primaryOnly.lastSentenceIndex).toBe(primaryOnly.sentences.length - 1);
     expect(primaryOnly.totalEstimatedSeconds).toBeGreaterThan(0);
 
     // 英文為主的文章（CJK < 20%）主語言判為 en
@@ -273,5 +281,33 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     });
     expect(keep.content).toContain('約六 57');
     expect(skip.content).toBe('主耶穌是榜樣。');
+
+    // prepareSentenceSpeech：多類別文件僅於 bible_outline 頁省略引用經文，純出處句回傳 null
+    const multiDoc = {
+      category: 'prose' as const,
+      pageCategories: { 1: 'prose' as const, 2: 'bible_outline' as const },
+      blocks: [
+        { id: 'b-p1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '一般頁。', pageNumber: 1, skipped: false },
+        { id: 'b-p2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '綱目頁。', pageNumber: 2, skipped: false },
+      ],
+    };
+    const baseSettings = {
+      aiAssistEnabled: true,
+      skipBibleCitations: true,
+      ssmlEnabled: false,
+      zhVoiceName: 'cmn-TW-Wavenet-A',
+      enVoiceName: 'en-US-Wavenet-D',
+      defaultTier: 'wavenet' as const,
+    };
+    const proseRes = prepareSentenceSpeech(multiDoc, { ...s, blockId: 'b-p1' }, baseSettings);
+    const outlineRes = prepareSentenceSpeech(multiDoc, { ...s, blockId: 'b-p2' }, baseSettings);
+    const emptyCiteRes = prepareSentenceSpeech(
+      multiDoc,
+      { ...s, blockId: 'b-p2', text: '（約六 57，林後一 9。）' },
+      baseSettings
+    );
+    expect(proseRes?.content).toContain('約六 57');
+    expect(outlineRes?.content).toBe('主耶穌是榜樣。');
+    expect(emptyCiteRes).toBeNull();
   });
 });

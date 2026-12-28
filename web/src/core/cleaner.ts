@@ -1,4 +1,4 @@
-import type { BlockRole, TextBlock } from '@reader/shared';
+import type { BlockRole } from '@reader/shared';
 
 /** 純裝飾分隔線（= - * _ ~ ─ ━ • · 等符號組成） */
 const DECORATIVE_LINE_RE = /^[\s=\-*_~─━•·—–＝－＊＿～・]{3,}$/;
@@ -237,33 +237,4 @@ export function isAcademicMetadataNoise(text: string): boolean {
  */
 export function stripBulletPrefix(text: string): string {
   return text.replace(BULLET_PREFIX_RE, '').trim();
-}
-
-/**
- * 套用預設通用規則除噪器（僅 common 規則，不含類別專屬規則）：
- * - 裝飾分隔線 → role: 'noise', skipped: true
- * - 清理後無可朗讀文字的純長網址或純符號區塊 → role: 'noise', skipped: true
- */
-export function applyRuleCleaner(blocks: TextBlock[]): TextBlock[] {
-  return blocks
-    .filter((b) => b.text.trim().length > 0)
-    .map((block, index) => {
-      const trimmed = block.text.trim();
-      const isNoise =
-        block.role === 'noise' ||
-        isDecorativeSeparator(trimmed) ||
-        cleanTextForSpeech(trimmed).length === 0;
-
-      const role: BlockRole = isNoise ? 'noise' : block.role;
-      const ruleRole: BlockRole = isNoise ? 'noise' : block.ruleRole;
-
-      return {
-        ...block,
-        id: block.id || `b-${String(index + 1).padStart(3, '0')}`,
-        order: index,
-        role,
-        ruleRole,
-        skipped: role === 'noise' ? true : block.skipped,
-      };
-    });
 }
