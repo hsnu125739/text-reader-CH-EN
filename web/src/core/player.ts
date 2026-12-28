@@ -6,6 +6,7 @@ import type {
 } from '@reader/shared';
 import { ApiClientError, synthesizeTts } from '../api/client';
 import { getAudio, putAudio } from '../db/storage';
+import { cleanTextForSpeech, hasSpeakableContent, stripBibleCitationsForSpeech } from './cleaner';
 import { buildSpeakingPayload } from './ssml';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';
@@ -158,16 +159,51 @@ export class ReaderPlayer {
   }
 
   updateSettings(settings: UserSettings): void {
+    const speechOptionsChanged =
+      settings.skipBibleCitations !== this.settings.skipBibleCitations ||
+      settings.aiAssistEnabled !== this.settings.aiAssistEnabled;
     this.settings = settings;
     this.audio.playbackRate = settings.playbackRate;
+    if (speechOptionsChanged) {
+      this.abortAllInFlight();
+    }
     if (this.state.playbackRate !== settings.playbackRate) {
       this.patchState({ playbackRate: settings.playbackRate });
     }
   }
 
+  private shouldSkipBibleCitations(doc: DocumentRecord, sentence: SentenceItem): boolean {
+    if (!this.settings.aiAssistEnabled || !this.settings.skipBibleCitations) return false;
+    if (doc.pageCategories) {
+      const pageNumber = doc.blocks.find((b) => b.id === sentence.blockId)?.pageNumber;
+      if (pageNumber !== undefined) {
+        return (doc.pageCategories[pageNumber] ?? doc.category) === 'bible_outline';
+      }
+    }
+    return doc.category === 'bible_outline';
+  }
+
+  private isSentenceSpeakable(doc: DocumentRecord, sentence: SentenceItem): boolean {
+    if (!this.shouldSkipBibleCitations(doc, sentence)) return true;
+    const stripped = cleanTextForSpeech(stripBibleCitationsForSpeech(sentence.text));
+    return hasSpeakableContent(stripped);
+  }
+
   async playFrom(index: number): Promise<void> {
     if (!this.doc || this.doc.sentences.length === 0) return;
-    const clamped = Math.max(0, Math.min(index, this.doc.sentences.length - 1));
+    let clamped = Math.max(0, Math.min(index, this.doc.sentences.length - 1));
+    // 若勾選「略過引用經文」導致該句為純出處無可唸內容，自動跳到下一句
+    while (
+      clamped < this.doc.sentences.length &&
+      !this.isSentenceSpeakable(this.doc, this.doc.sentences[clamped])
+    ) {
+      clamped++;
+    }
+    if (clamped >= this.doc.sentences.length) {
+      this.patchState({ isPlaying: false, isLoading: false });
+      this.updateMediaSessionState('paused');
+      return;
+    }
     const gen = ++this.generation;
     this.abortAllInFlight();
     this.audio.pause();
@@ -354,11 +390,13 @@ export class ReaderPlayer {
 
   private async fetchSentenceAudio(doc: DocumentRecord, sentence: SentenceItem): Promise<Blob> {
     const { voiceName, tier } = this.resolveVoice(sentence);
+    const skipBibleCitations = this.shouldSkipBibleCitations(doc, sentence);
     const payload = buildSpeakingPayload(
       sentence,
       voiceName,
       tier,
       this.settings.ssmlEnabled,
+      { skipBibleCitations },
     );
     const cacheKey = await sha256Hex(
       `${voiceName}|${this.settings.ssmlEnabled}|${payload.content}`,
@@ -415,6 +453,7 @@ export class ReaderPlayer {
       const idx = currentIndex + offset;
       if (idx >= doc.sentences.length) break;
       const sentence = doc.sentences[idx];
+      if (!this.isSentenceSpeakable(doc, sentence)) continue;
       // Silently swallow abort/prefetch errors; actual play will surface error if needed
       this.fetchSentenceAudio(doc, sentence).catch(() => {
         if (gen !== this.generation) return;

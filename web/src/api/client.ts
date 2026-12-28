@@ -1,6 +1,7 @@
 import type {
   ApiError,
   BlockRole,
+  DocCategory,
   QuotaStatus,
   VoiceTier,
 } from '@reader/shared';
@@ -173,4 +174,37 @@ export async function aiClean(blocks: AiCleanBlockInput[]): Promise<AiCleanDecis
   });
   const data = (await res.json()) as { decisions: AiCleanDecision[] };
   return data.decisions;
+}
+
+export async function classifyDocument(sample: {
+  sampleText: string;
+  imageBase64?: string;
+  imageMimeType?: 'image/jpeg' | 'image/png';
+}): Promise<{ category: DocCategory; confidence: number }> {
+  const res = await apiFetch('/api/ai-classify', {
+    method: 'POST',
+    body: JSON.stringify(sample),
+  });
+  return (await res.json()) as { category: DocCategory; confidence: number };
+}
+
+export async function classifyDocumentPages(
+  pages: { pageNumber: number; sampleText: string }[]
+): Promise<Record<number, DocCategory>> {
+  const BATCH_SIZE = 40;
+  const result: Record<number, DocCategory> = {};
+  for (let i = 0; i < pages.length; i += BATCH_SIZE) {
+    const chunk = pages.slice(i, i + BATCH_SIZE);
+    const res = await apiFetch('/api/ai-classify-pages', {
+      method: 'POST',
+      body: JSON.stringify({ pages: chunk }),
+    });
+    const data = (await res.json()) as {
+      pages: { pageNumber: number; category: DocCategory; confidence: number }[];
+    };
+    for (const item of data.pages) {
+      result[item.pageNumber] = item.category;
+    }
+  }
+  return result;
 }

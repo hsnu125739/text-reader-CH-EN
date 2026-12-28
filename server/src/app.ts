@@ -5,7 +5,14 @@ import { assertPasscode, verifyPasscode } from './auth.js';
 import { HttpError } from './errors.js';
 import { fetchPublicUrl, type HostResolver } from './fetch-url.js';
 import { GcpTtsClient, sanitizeSsmlForTier } from './gcp-tts.js';
-import { classifyBlocksWithGemini, isValidBlockRole, type AiCleanBlockInput } from './gemini.js';
+import {
+  classifyBlocksWithGemini,
+  classifyDocumentCategoryWithGemini,
+  classifyPagesWithGemini,
+  isValidBlockRole,
+  type AiClassifyPageInput,
+  type AiCleanBlockInput,
+} from './gemini.js';
 import { VOICE_TIERS, type QuotaStore } from './quota-store.js';
 
 export interface AppDeps {
@@ -204,6 +211,77 @@ export function createApp(deps: AppDeps): Hono {
     });
     await deps.quotaStore.incrementAiRequests(nowFn());
     return c.json({ decisions });
+  });
+
+  app.post('/api/ai-classify', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    if (typeof body.sampleText !== 'string' || body.sampleText.trim().length === 0) {
+      throw new HttpError(400, 'INVALID_INPUT', 'sampleText 必須為非空字串。');
+    }
+    if (body.sampleText.length > 4000) {
+      throw new HttpError(400, 'INVALID_INPUT', 'sampleText 長度不可超過 4000 字元。');
+    }
+
+    let imageBase64: string | undefined;
+    let imageMimeType: 'image/jpeg' | 'image/png' | undefined;
+    if (body.imageBase64 !== undefined) {
+      if (typeof body.imageBase64 !== 'string' || body.imageBase64.length > 300_000) {
+        throw new HttpError(400, 'INVALID_INPUT', 'imageBase64 格式無效或超過大小上限。');
+      }
+      if (body.imageMimeType !== 'image/jpeg' && body.imageMimeType !== 'image/png') {
+        throw new HttpError(400, 'INVALID_INPUT', 'imageMimeType 必須為 image/jpeg 或 image/png。');
+      }
+      imageBase64 = body.imageBase64;
+      imageMimeType = body.imageMimeType;
+    }
+
+    const result = await classifyDocumentCategoryWithGemini(
+      { sampleText: body.sampleText, imageBase64, imageMimeType },
+      {
+        apiKey: deps.geminiApiKey,
+        model: deps.geminiModel,
+        fetchFn: deps.fetchFn,
+      }
+    );
+    await deps.quotaStore.incrementAiRequests(nowFn());
+    return c.json(result);
+  });
+
+  app.post('/api/ai-classify-pages', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    if (!Array.isArray(body.pages) || body.pages.length === 0 || body.pages.length > 40) {
+      throw new HttpError(400, 'INVALID_INPUT', 'pages 必須為 1 至 40 筆的陣列。');
+    }
+
+    const pages: AiClassifyPageInput[] = body.pages.map((item) => {
+      if (!item || typeof item !== 'object') {
+        throw new HttpError(400, 'INVALID_INPUT', 'pages 元素格式錯誤。');
+      }
+      const { pageNumber, sampleText } = item as Record<string, unknown>;
+      if (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1) {
+        throw new HttpError(400, 'INVALID_INPUT', 'pageNumber 必須為正整數。');
+      }
+      if (
+        typeof sampleText !== 'string' ||
+        sampleText.trim().length === 0 ||
+        sampleText.length > 1000
+      ) {
+        throw new HttpError(
+          400,
+          'INVALID_INPUT',
+          `第 ${pageNumber} 頁的 sampleText 必須為非空字串且不超過 1000 字元。`
+        );
+      }
+      return { pageNumber, sampleText };
+    });
+
+    const results = await classifyPagesWithGemini(pages, {
+      apiKey: deps.geminiApiKey,
+      model: deps.geminiModel,
+      fetchFn: deps.fetchFn,
+    });
+    await deps.quotaStore.incrementAiRequests(nowFn());
+    return c.json({ pages: results });
   });
 
   return app;

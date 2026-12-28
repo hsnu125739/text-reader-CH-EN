@@ -1,10 +1,14 @@
 import type { SentenceItem, VoiceTier } from '@reader/shared';
-import { cleanTextForSpeech } from './cleaner';
+import { cleanTextForSpeech, stripBibleCitationsForSpeech } from './cleaner';
 
 export interface SpeakingPayload {
   inputType: 'ssml' | 'text';
   content: string;
   languageCode: 'cmn-TW' | 'en-US';
+}
+
+export interface SpeakingPayloadOptions {
+  skipBibleCitations?: boolean;
 }
 
 /**
@@ -37,10 +41,21 @@ export function buildSpeakingPayload(
   sentence: SentenceItem,
   voiceName: string,
   tier: VoiceTier,
-  ssmlEnabled: boolean
+  ssmlEnabled: boolean,
+  options?: SpeakingPayloadOptions
 ): SpeakingPayload {
   const languageCode = resolveLanguageCode(sentence, voiceName);
-  const cleaned = cleanTextForSpeech(sentence.text) || sentence.text.trim();
+  const baseText = options?.skipBibleCitations
+    ? stripBibleCitationsForSpeech(sentence.text)
+    : sentence.text;
+  const cleaned = cleanTextForSpeech(baseText);
+  if (!cleaned) {
+    return {
+      inputType: 'text',
+      content: '',
+      languageCode,
+    };
+  }
 
   if (!ssmlEnabled) {
     return {

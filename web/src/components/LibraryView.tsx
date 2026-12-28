@@ -1,7 +1,18 @@
 import { useRef, useState, type DragEvent, type FormEvent } from 'react';
-import type { DocumentRecord, ImportProgress, SourceFormat } from '@reader/shared';
-import { fetchUrl } from '../api/client';
-import { parseFetchedHtml, parseLocalFile, parsePastedText } from '../core/pipeline';
+import {
+  DOC_CATEGORY_LABELS,
+  type DocumentRecord,
+  type ImportProgress,
+  type SourceFormat,
+} from '@reader/shared';
+import { classifyDocument, classifyDocumentPages, fetchUrl } from '../api/client';
+import {
+  parseFetchedHtmlAsync,
+  parseLocalFile,
+  parsePastedTextAsync,
+  type DocumentClassifier,
+  type DocumentPagesClassifier,
+} from '../core/pipeline';
 import { Dialog } from './Dialog';
 import { IconMoon, IconPlus, IconSettings, IconSun, IconTrash } from './icons';
 
@@ -28,6 +39,8 @@ interface LibraryViewProps {
   docs: DocumentRecord[];
   cachedDocIds: Set<string>;
   theme: 'paper' | 'dark';
+  aiAssistEnabled: boolean;
+  perPageClassify: boolean;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenDoc: (doc: DocumentRecord) => void;
@@ -52,6 +65,8 @@ export function LibraryView({
   docs,
   cachedDocIds,
   theme,
+  aiAssistEnabled,
+  perPageClassify,
   onToggleTheme,
   onOpenSettings,
   onOpenDoc,
@@ -91,6 +106,13 @@ export function LibraryView({
     onOpenDoc(doc);
   }
 
+  const classifier: DocumentClassifier | undefined = aiAssistEnabled
+    ? async (sample) => (await classifyDocument(sample)).category
+    : undefined;
+
+  const pageClassifier: DocumentPagesClassifier | undefined =
+    aiAssistEnabled && perPageClassify ? classifyDocumentPages : undefined;
+
   async function handlePasteSubmit(e: FormEvent) {
     e.preventDefault();
     if (!pasteText.trim()) {
@@ -99,12 +121,18 @@ export function LibraryView({
     }
     setBusy(true);
     setError(null);
+    if (aiAssistEnabled) {
+      setProgress({ stage: 'analyzing', message: '正在辨識文件類別…' });
+    }
     try {
-      const doc = parsePastedText(pasteText, pasteTitle.trim() || undefined);
+      const doc = await parsePastedTextAsync(pasteText, pasteTitle.trim() || undefined, {
+        classify: classifier,
+      });
       await finalizeImport(doc);
     } catch (err) {
       setError(err instanceof Error ? err.message : '文字解析失敗');
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -113,7 +141,10 @@ export function LibraryView({
     setError(null);
     setProgress({ stage: 'reading', message: `正在讀取 ${file.name}…` });
     try {
-      const doc = await parseLocalFile(file, (p) => setProgress(p));
+      const doc = await parseLocalFile(file, (p) => setProgress(p), {
+        classify: classifier,
+        classifyPages: pageClassifier,
+      });
       await finalizeImport(doc);
     } catch (err) {
       setError(err instanceof Error ? err.message : '檔案解析失敗');
@@ -141,8 +172,13 @@ export function LibraryView({
     setProgress({ stage: 'reading', message: '正在擷取網頁內容…' });
     try {
       const res = await fetchUrl(url);
-      setProgress({ stage: 'parsing', message: '正在抽取正文並去噪…' });
-      const doc = parseFetchedHtml(res.html, res.sourceFormat, res.finalUrl);
+      setProgress({
+        stage: 'parsing',
+        message: aiAssistEnabled ? '正在辨識類別並抽取正文…' : '正在抽取正文並去噪…',
+      });
+      const doc = await parseFetchedHtmlAsync(res.html, res.sourceFormat, res.finalUrl, {
+        classify: classifier,
+      });
       await finalizeImport(doc);
     } catch (err) {
       setError(err instanceof Error ? err.message : '連結匯入失敗');
@@ -216,6 +252,13 @@ export function LibraryView({
 
                   <div className="badge-row">
                     <span className="badge">{FORMAT_LABELS[doc.sourceFormat]}</span>
+                    {doc.category && (
+                      <span className="badge">
+                        {new Set(Object.values(doc.pageCategories ?? {})).size > 1
+                          ? '多類別混排'
+                          : DOC_CATEGORY_LABELS[doc.category]}
+                      </span>
+                    )}
                     {doc.sourceFormat === 'pdf' && (
                       <span className="badge badge-accent">{LAYOUT_LABELS[doc.detectedLayout]}</span>
                     )}

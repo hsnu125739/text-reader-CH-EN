@@ -225,6 +225,37 @@ export function SettingsDrawer({
         </div>
 
         <div className="field">
+          <label className="switch-row" htmlFor="ai-assist-toggle">
+            <span className="field-label">AI 智慧整理（Gemini Decision 2）</span>
+            <input
+              id="ai-assist-toggle"
+              type="checkbox"
+              checked={settings.aiAssistEnabled}
+              onChange={(e) => onChange({ ...settings, aiAssistEnabled: e.target.checked })}
+            />
+          </label>
+          <p className="field-hint">
+            開啟時：匯入會自動辨識文件類別並套用專屬規則，且閱讀頁可使用「AI 智慧整理」。關閉後僅套用通用規則，不會呼叫 AI。
+          </p>
+        </div>
+
+        <div className="field">
+          <label className="switch-row" htmlFor="per-page-classify-toggle">
+            <span className="field-label">每一頁獨立判定類別</span>
+            <input
+              id="per-page-classify-toggle"
+              type="checkbox"
+              checked={settings.perPageClassify}
+              disabled={!settings.aiAssistEnabled}
+              onChange={(e) => onChange({ ...settings, perPageClassify: e.target.checked })}
+            />
+          </label>
+          <p className="field-hint">
+            適用於多類別合在一起的複雜 PDF（例如簡報＋歌譜＋經文綱目）。勾選後匯入時會逐頁批次呼叫 Decision 2，並各自套用專屬規則。
+          </p>
+        </div>
+
+        <div className="field">
           <label htmlFor="prefetch-select" className="field-label">預載句數</label>
           <select
             id="prefetch-select"

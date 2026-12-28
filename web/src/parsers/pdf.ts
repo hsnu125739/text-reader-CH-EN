@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import type {
   BlockRole,
+  DocCategory,
   ImportProgress,
   LayoutDirection,
   ParseResult,
@@ -8,15 +9,27 @@ import type {
 } from '@reader/shared';
 import type * as PdfjsType from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { applyRuleCleaner, CHAPTER_HEADING_RE } from '../core/cleaner';
+import { BIBLE_VERSE_LINE_RE, CHAPTER_HEADING_RE } from '../core/cleaner';
+import {
+  applyRulesForBlocksByPage,
+  getPdfLayoutPolicy,
+} from '../core/rule-registry';
 import { stripFileExtension } from './txt';
 
 const SCANNED_PDF_ERROR =
   '此 PDF 疑似為掃描圖片檔（無內嵌文字層），目前不支援 OCR，請改用可選取文字的 PDF 或其他格式。';
 
 const CJK_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
-const SENTENCE_END_RE = /[。！？…!?.;:]$/;
+const SENTENCE_END_RE = /[。！？…!?.;:：]$/;
 const HEADING_DISALLOWED_END_RE = /[。！？!?.]$/;
+const HEADING_DISALLOWED_END_ALLOW_Q_RE = /[。！!.]$/;
+const SECTION_MARKER_RE = /^[（(][一二三四五六七八九十副\d]+[）)]/;
+const OUTLINE_MAJOR_RE = /^[壹貳參肆伍陸柒捌玖拾]+\s*\S/;
+const OUTLINE_MID_RE = /^[一二三四五六七八九十]+(?:\s+(?!\d)|(?=[\u4E00-\u9FFF]))/;
+const OUTLINE_SMALL_RE = /^\d+\s+\S/;
+const OUTLINE_SUB_RE = /^[a-zａ-ｚ]\s+\S/;
+const BAD_META_TITLE_RE =
+  /^(?:<[0-9A-Fa-f\s]+>|(?:Microsoft Word|PowerPoint)\b.*|.*\.(?:docx?|pptx?|rtf|pdf|txt))$/i;
 
 interface RawGlyph {
   str: string;
@@ -48,6 +61,7 @@ interface PageLine {
   colId: number;
   layout: 'horizontal' | 'vertical';
   band: 'top' | 'bottom' | 'middle';
+  category: DocCategory;
   isParagraphBreak: boolean;
   isNoise: boolean;
 }
@@ -228,7 +242,8 @@ function buildHorizontalLines(
   pageNumber: number,
   pageHeight: number,
   colId: number,
-  medianFontSize: number
+  medianFontSize: number,
+  category: DocCategory
 ): PageLine[] {
   if (items.length === 0) return [];
   const yTol = 0.45 * medianFontSize;
@@ -298,6 +313,7 @@ function buildHorizontalLines(
       colId,
       layout: 'horizontal',
       band: getBand(row.y, pageHeight),
+      category,
       isParagraphBreak: false,
       isNoise: false,
     });
@@ -317,11 +333,18 @@ function buildHorizontalLines(
 /**
  * §4.3.4 橫排文字順序還原（偵測垂直空白溝以區分單欄／雙欄）。
  */
-function restoreHorizontalPage(page: PageData): PageLine[] {
+function restoreHorizontalPage(
+  page: PageData,
+  enableTwoColumnSplit: boolean,
+  category: DocCategory
+): PageLine[] {
   const { items, pageNumber, height: pageHeight } = page;
   if (items.length === 0) return [];
 
   const medianFontSize = median(items.map((i) => i.fontSize)) || 12;
+  if (!enableTwoColumnSplit) {
+    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
+  }
   const minX = Math.min(...items.map((i) => i.x));
   const maxX = Math.max(...items.map((i) => i.x + i.width));
   const minY = Math.min(...items.map((i) => i.y));
@@ -401,22 +424,64 @@ function restoreHorizontalPage(page: PageData): PageLine[] {
   }
 
   if (!bestGutter) {
-    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize);
+    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
   }
 
-  // 雙欄順序：跨欄頂標優先 → 左欄由上至下 → 右欄由上至下 → 跨欄底標
-  const { x: gutterX, yLow, yHigh } = bestGutter;
-  const topSpan = items.filter((it) => it.y > yHigh);
-  const bottomSpan = items.filter((it) => it.y < yLow);
+  // 防誤判：寬字距表格／歌譜排版可能產生貫穿空白溝，透過同列欄內字距與中文延續標點驗證
+  const { x: gutterX, yLow, yHigh, clearance } = bestGutter;
   const bandItems = items.filter((it) => it.y >= yLow && it.y <= yHigh);
   const leftCol = bandItems.filter((it) => it.x + it.width / 2 < gutterX);
   const rightCol = bandItems.filter((it) => it.x + it.width / 2 >= gutterX);
 
+  const yTol = 0.45 * medianFontSize;
+  const intraGaps: number[] = [];
+  for (const colItems of [leftCol, rightCol]) {
+    const rows: { y: number; items: RawGlyph[] }[] = [];
+    for (const item of colItems) {
+      let target = rows.find((r) => Math.abs(r.y - item.y) <= yTol);
+      if (!target) {
+        target = { y: item.y, items: [] };
+        rows.push(target);
+      }
+      target.items.push(item);
+    }
+    for (const row of rows) {
+      row.items.sort((a, b) => a.x - b.x);
+      for (let i = 1; i < row.items.length; i++) {
+        const gap = row.items[i].x - (row.items[i - 1].x + row.items[i - 1].width);
+        if (gap > 0) intraGaps.push(gap);
+      }
+    }
+  }
+  const medianIntraGap = median(intraGaps);
+  if (medianIntraGap > clearance * 0.45) {
+    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
+  }
+
+  const leftPreviewRows = buildHorizontalLines(leftCol, pageNumber, pageHeight, 1, medianFontSize, category);
+  const rightPreviewRows = buildHorizontalLines(rightCol, pageNumber, pageHeight, 2, medianFontSize, category);
+  const pairedLeftRows = leftPreviewRows.filter((lRow) =>
+    rightPreviewRows.some((rRow) => Math.abs(rRow.y - lRow.y) <= yTol)
+  );
+  const alignedContinuationRows = pairedLeftRows.filter((lRow) =>
+    /[，、]$/.test(lRow.text.trimEnd())
+  ).length;
+  if (
+    pairedLeftRows.length > 0 &&
+    alignedContinuationRows / pairedLeftRows.length >= 0.4
+  ) {
+    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
+  }
+
+  // 雙欄順序：跨欄頂標優先 → 左欄由上至下 → 右欄由上至下 → 跨欄底標
+  const topSpan = items.filter((it) => it.y > yHigh);
+  const bottomSpan = items.filter((it) => it.y < yLow);
+
   return [
-    ...buildHorizontalLines(topSpan, pageNumber, pageHeight, 0, medianFontSize),
-    ...buildHorizontalLines(leftCol, pageNumber, pageHeight, 1, medianFontSize),
-    ...buildHorizontalLines(rightCol, pageNumber, pageHeight, 2, medianFontSize),
-    ...buildHorizontalLines(bottomSpan, pageNumber, pageHeight, 3, medianFontSize),
+    ...buildHorizontalLines(topSpan, pageNumber, pageHeight, 0, medianFontSize, category),
+    ...leftPreviewRows,
+    ...rightPreviewRows,
+    ...buildHorizontalLines(bottomSpan, pageNumber, pageHeight, 3, medianFontSize, category),
   ];
 }
 
@@ -424,7 +489,7 @@ function restoreHorizontalPage(page: PageData): PageLine[] {
  * §4.3.3 直排文字順序還原：
  * 依 X 座標分欄（容差 0.6 * medianFontSize），欄序由右至左（降冪），欄內由上至下（PDF Y 降冪）。
  */
-function restoreVerticalPage(page: PageData): PageLine[] {
+function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] {
   const { items, pageNumber, height: pageHeight } = page;
   if (items.length === 0) return [];
 
@@ -508,6 +573,7 @@ function restoreVerticalPage(page: PageData): PageLine[] {
       colId: 0,
       layout: 'vertical',
       band: 'middle',
+      category,
       isParagraphBreak: false,
       isNoise: false,
     });
@@ -531,7 +597,8 @@ function restoreVerticalPage(page: PageData): PageLine[] {
     pageNumber,
     pageHeight,
     99,
-    medianFontSize
+    medianFontSize,
+    category
   );
 
   return [...colLines, ...noiseLines];
@@ -540,11 +607,15 @@ function restoreVerticalPage(page: PageData): PageLine[] {
 /**
  * §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪標記。
  */
-function markHeaderFooterAndPageNumbers(lines: PageLine[], totalPages: number): void {
+function markHeaderFooterAndPageNumbers(
+  lines: PageLine[],
+  totalPages: number
+): void {
   const bandPageSets = new Map<string, Set<number>>();
 
   for (const line of lines) {
-    if (isStandalonePageNumber(line.text, line.band)) {
+    const extraNoise = getPdfLayoutPolicy(line.category).isExtraNoiseLine;
+    if (isStandalonePageNumber(line.text, line.band) || extraNoise?.(line.text)) {
       line.isNoise = true;
       continue;
     }
@@ -603,17 +674,75 @@ function computeBodyFontSize(lines: PageLine[]): number {
 }
 
 /**
+ * 修正表格左欄垂直置中短標籤（如聖經節數 2:7、2:10）夾在右欄折行之間的問題：
+ * 將短標籤歸回行首，並將右欄兩行合併成完整一句。
+ */
+function normalizeCenteredTableRows(lines: PageLine[]): PageLine[] {
+  const result: PageLine[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (i + 2 < lines.length) {
+      const prev = lines[i];
+      const mid = lines[i + 1];
+      const next = lines[i + 2];
+      const samePageH =
+        prev.pageNumber === mid.pageNumber &&
+        mid.pageNumber === next.pageNumber &&
+        prev.category === mid.category &&
+        mid.category === next.category &&
+        Boolean(getPdfLayoutPolicy(prev.category).fixCenteredTableLabels) &&
+        prev.layout === 'horizontal' &&
+        mid.layout === 'horizontal' &&
+        next.layout === 'horizontal' &&
+        !prev.isNoise &&
+        !mid.isNoise &&
+        !next.isNoise;
+
+      const isCenteredLabel =
+        samePageH &&
+        mid.text.trim().length <= 12 &&
+        mid.x + mid.width < prev.x - prev.fontSize * 0.5 &&
+        Math.abs(prev.x - next.x) <= prev.fontSize * 0.8 &&
+        prev.y > mid.y &&
+        mid.y > next.y &&
+        prev.y - next.y <= prev.fontSize * 2.4 &&
+        !SENTENCE_END_RE.test(prev.text.trimEnd()) &&
+        Math.abs(prev.fontSize - next.fontSize) <= 1.5;
+
+      if (isCenteredLabel) {
+        result.push({
+          ...prev,
+          text: `${mid.text.trim()} ${joinLinesSmart(prev.text, next.text)}`,
+          x: mid.x,
+          y: prev.y,
+          width: Math.max(prev.x + prev.width, next.x + next.width) - mid.x,
+        });
+        i += 3;
+        continue;
+      }
+    }
+    result.push(lines[i]);
+    i++;
+  }
+  return result;
+}
+
+/**
  * §4.3.7 依字級眾數判定標題層級。
  */
 function classifyPdfHeadingRole(
   text: string,
   fontSize: number,
   isBold: boolean,
-  bodySize: number
+  bodySize: number,
+  allowQuestionHeading = false
 ): BlockRole {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 60) return 'body';
-  if (HEADING_DISALLOWED_END_RE.test(trimmed)) return 'body';
+  const endRe = allowQuestionHeading
+    ? HEADING_DISALLOWED_END_ALLOW_Q_RE
+    : HEADING_DISALLOWED_END_RE;
+  if (endRe.test(trimmed)) return 'body';
 
   if (fontSize >= bodySize * 1.45) return 'h1';
   if (fontSize >= bodySize * 1.2) return 'h2';
@@ -623,10 +752,76 @@ function classifyPdfHeadingRole(
   return 'body';
 }
 
+function computeDominantCategory(
+  nonEmptyPages: PageData[],
+  fallback: DocCategory,
+  pageCategories?: Record<number, DocCategory>
+): DocCategory {
+  if (!pageCategories) return fallback;
+  const counts = new Map<DocCategory, number>();
+  for (const page of nonEmptyPages) {
+    const cat = pageCategories[page.pageNumber] ?? fallback;
+    counts.set(cat, (counts.get(cat) ?? 0) + 1);
+  }
+  let best: DocCategory = fallback;
+  let bestCount = -1;
+  for (const [cat, count] of counts) {
+    if (count > bestCount) {
+      bestCount = count;
+      best = cat;
+    }
+  }
+  return best;
+}
+
 /**
  * §4.3.6 智慧斷行合併、英文行尾連字號修復與標題區塊輸出。
  */
-function assembleBlocks(lines: PageLine[], bodySize: number): TextBlock[] {
+function assembleBlocks(
+  lines: PageLine[],
+  bodySize: number,
+  fallbackCategory: DocCategory,
+  pageCategories?: Record<number, DocCategory>
+): TextBlock[] {
+  const pageBodySizes = new Map<number, number>();
+  const categoryBodySizes = new Map<DocCategory, number>();
+  const byPage = new Map<number, PageLine[]>();
+  const byCategory = new Map<DocCategory, PageLine[]>();
+
+  for (const line of lines) {
+    if (line.isNoise) continue;
+    let pArr = byPage.get(line.pageNumber);
+    if (!pArr) {
+      pArr = [];
+      byPage.set(line.pageNumber, pArr);
+    }
+    pArr.push(line);
+
+    if (pageCategories) {
+      let cArr = byCategory.get(line.category);
+      if (!cArr) {
+        cArr = [];
+        byCategory.set(line.category, cArr);
+      }
+      cArr.push(line);
+    }
+  }
+
+  for (const [pageNum, pageLines] of byPage) {
+    if (getPdfLayoutPolicy(pageLines[0].category).perPageHeadingScale) {
+      pageBodySizes.set(pageNum, computeBodyFontSize(pageLines));
+    }
+  }
+  if (pageCategories) {
+    for (const [cat, catLines] of byCategory) {
+      categoryBodySizes.set(cat, computeBodyFontSize(catLines));
+    }
+  }
+
+  const firstOutlinePage = lines.find(
+    (l) => !l.isNoise && l.category === 'bible_outline'
+  )?.pageNumber;
+
   // 計算每種 (page, colId) 的眾數行長（取前 75% 百分位以代表滿行長度）
   const colLengths = new Map<string, number[]>();
   for (const line of lines) {
@@ -655,54 +850,168 @@ function assembleBlocks(lines: PageLine[], bodySize: number): TextBlock[] {
     lastLine: PageLine;
     role: BlockRole;
     pageNumber: number;
+    isCover?: boolean;
   }
 
   let current: DraftBlock | null = null;
+  let pendingNoise: PageLine[] = [];
+  let inOutlineCover = false;
+  let outlineCoverInitialized = false;
+
+  const emitNoise = (noiseLine: PageLine) => {
+    const text = noiseLine.text.trim();
+    if (!text) return;
+    seq++;
+    blocks.push({
+      id: `b-${String(seq).padStart(3, '0')}`,
+      order: seq - 1,
+      role: 'noise',
+      ruleRole: 'noise',
+      text,
+      pageNumber: noiseLine.pageNumber,
+      skipped: true,
+    });
+  };
 
   const flush = () => {
-    if (!current) return;
-    const text = current.text.trim();
-    if (text) {
-      seq++;
-      // 若為合併後的多行短標題，再確認一次字數上限（≤ 60 字）
-      const finalRole: BlockRole =
-        current.role !== 'body' && current.role !== 'noise' && text.length > 60
-          ? 'body'
-          : current.role;
-      blocks.push({
-        id: `b-${String(seq).padStart(3, '0')}`,
-        order: seq - 1,
-        role: finalRole,
-        ruleRole: finalRole,
-        text,
-        pageNumber: current.pageNumber,
-        skipped: finalRole === 'noise',
-      });
+    if (current) {
+      const text = current.text.trim();
+      if (text) {
+        seq++;
+        const currentPolicy = getPdfLayoutPolicy(current.lastLine.category);
+        // 若為合併後的多行短標題，再確認一次字數上限（經文綱目模式保留大點／中點／小點層級）
+        const finalRole: BlockRole =
+          !currentPolicy.bibleOutlineMode &&
+          current.role !== 'body' &&
+          current.role !== 'noise' &&
+          text.length > 60
+            ? 'body'
+            : current.role;
+        blocks.push({
+          id: `b-${String(seq).padStart(3, '0')}`,
+          order: seq - 1,
+          role: finalRole,
+          ruleRole: finalRole,
+          text,
+          pageNumber: current.pageNumber,
+          skipped: finalRole === 'noise',
+        });
+      }
+      current = null;
     }
-    current = null;
+    if (pendingNoise.length > 0) {
+      for (const n of pendingNoise) emitNoise(n);
+      pendingNoise = [];
+    }
   };
 
   for (const line of lines) {
+    const policy = getPdfLayoutPolicy(line.category);
+
     if (line.isNoise) {
-      flush();
-      seq++;
-      blocks.push({
-        id: `b-${String(seq).padStart(3, '0')}`,
-        order: seq - 1,
-        role: 'noise',
-        ruleRole: 'noise',
-        text: line.text.trim(),
-        pageNumber: line.pageNumber,
-        skipped: true,
-      });
+      if (
+        policy.mergeAcrossNoise &&
+        current &&
+        current.lastLine.category === line.category &&
+        (current.role === 'body' || (policy.bibleOutlineMode && !current.isCover)) &&
+        !SENTENCE_END_RE.test(current.text.trimEnd())
+      ) {
+        pendingNoise.push(line);
+      } else {
+        flush();
+        emitNoise(line);
+      }
       continue;
     }
 
+    const categoryBaseSize: number = categoryBodySizes.get(line.category) ?? bodySize;
+
+    // 禁止跨類別合併區塊，確保各頁專屬規則完全獨立
+    if (current && current.lastLine.category !== line.category) {
+      flush();
+    }
+
+    if (policy.bibleOutlineMode) {
+      if (!outlineCoverInitialized) {
+        inOutlineCover = line.pageNumber === firstOutlinePage;
+        outlineCoverInitialized = true;
+      }
+      const trimmed = line.text.trim();
+      const isVerseStart = BIBLE_VERSE_LINE_RE.test(trimmed);
+      const isOutlineSize = !isVerseStart && line.fontSize >= categoryBaseSize * 0.98;
+      const isContinuingSameFont = Boolean(
+        current &&
+          !SENTENCE_END_RE.test(current.text.trimEnd()) &&
+          Math.abs(line.fontSize - current.lastLine.fontSize) <= 1.0
+      );
+      const isMajorStart = isOutlineSize && OUTLINE_MAJOR_RE.test(trimmed);
+      const isMidStart = isOutlineSize && !isContinuingSameFont && OUTLINE_MID_RE.test(trimmed);
+      const isSmallStart = isOutlineSize && OUTLINE_SMALL_RE.test(trimmed);
+      const isSubStart = isOutlineSize && OUTLINE_SUB_RE.test(trimmed);
+
+      if (isVerseStart || isMajorStart) {
+        inOutlineCover = false;
+      }
+
+      const isCoverLine: boolean =
+        inOutlineCover &&
+        line.pageNumber === firstOutlinePage &&
+        line.fontSize >= categoryBaseSize * 1.15;
+      const isItemStart = isCoverLine || isVerseStart || isMajorStart || isMidStart || isSmallStart || isSubStart;
+
+      let lineRole: BlockRole = 'body';
+      if (isCoverLine || isMajorStart) lineRole = 'h1';
+      else if (isMidStart) lineRole = 'h2';
+      else if (isSmallStart) lineRole = 'h3';
+
+      if (!current) {
+        current = {
+          text: line.text,
+          lastLine: line,
+          role: lineRole,
+          pageNumber: line.pageNumber,
+          isCover: isCoverLine,
+        };
+        continue;
+      }
+
+      const prevLine = current.lastLine;
+      const sameFont =
+        Math.abs(line.fontSize - prevLine.fontSize) <= Math.max(1.2, categoryBaseSize * 0.12);
+      const prevEndsSentence = SENTENCE_END_RE.test(current.text.trimEnd());
+      const canContinue =
+        !isItemStart &&
+        !current.isCover &&
+        sameFont &&
+        !prevEndsSentence &&
+        current.text.length + line.text.length <= 320;
+
+      if (canContinue) {
+        current.text = joinLinesSmart(current.text, line.text);
+        current.lastLine = line;
+      } else {
+        flush();
+        current = {
+          text: line.text,
+          lastLine: line,
+          role: lineRole,
+          pageNumber: line.pageNumber,
+          isCover: isCoverLine,
+        };
+      }
+      continue;
+    }
+
+    const effectiveBodySize =
+      policy.perPageHeadingScale
+        ? (pageBodySizes.get(line.pageNumber) ?? categoryBaseSize)
+        : categoryBaseSize;
     const lineRole = classifyPdfHeadingRole(
       line.text,
       line.fontSize,
       line.isBold,
-      bodySize
+      effectiveBodySize,
+      Boolean(policy.allowQuestionHeading)
     );
 
     if (!current) {
@@ -716,8 +1025,11 @@ function assembleBlocks(lines: PageLine[], bodySize: number): TextBlock[] {
     }
 
     const prevLine = current.lastLine;
+    const isSectionStart =
+      policy.splitOnSectionMarkers && SECTION_MARKER_RE.test(line.text.trim());
+    const hadPendingNoise = pendingNoise.length > 0;
     const sameFont =
-      Math.abs(line.fontSize - prevLine.fontSize) <= Math.max(1.5, bodySize * 0.12);
+      Math.abs(line.fontSize - prevLine.fontSize) <= Math.max(1.5, categoryBaseSize * 0.12);
     const sameFlow =
       line.layout === prevLine.layout &&
       (line.pageNumber === prevLine.pageNumber
@@ -725,9 +1037,11 @@ function assembleBlocks(lines: PageLine[], bodySize: number): TextBlock[] {
           (line.layout === 'horizontal' && prevLine.colId === 1 && line.colId === 2)
         : true);
 
-    // 標題與正文不合併；同層級短標題若折行則可合併
-    if (current.role !== 'body' || lineRole !== 'body') {
+    // 標題、段首標記（（一）、（副）、(二)...）與正文不合併
+    if (current.role !== 'body' || lineRole !== 'body' || isSectionStart) {
       if (
+        !isSectionStart &&
+        !hadPendingNoise &&
         current.role === lineRole &&
         sameFont &&
         !line.isParagraphBreak &&
@@ -748,7 +1062,7 @@ function assembleBlocks(lines: PageLine[], bodySize: number): TextBlock[] {
       continue;
     }
 
-    // 正文智慧斷行合併
+    // 正文智慧斷行合併（支援跨雜訊行接續未結束句子）
     const isHyphenWrap =
       /[A-Za-z]-$/.test(prevLine.text.trimEnd()) && /^[a-z]/.test(line.text.trimStart());
     const prevEndsSentence = SENTENCE_END_RE.test(prevLine.text.trimEnd());
@@ -759,10 +1073,12 @@ function assembleBlocks(lines: PageLine[], bodySize: number): TextBlock[] {
         : refLen === 0 || prevLine.text.length >= refLen * 0.75;
 
     const shouldMerge =
+      !policy.preserveShortLines &&
       sameFlow &&
       sameFont &&
-      !line.isParagraphBreak &&
-      (isHyphenWrap || (!prevEndsSentence && prevNearFullLine));
+      (hadPendingNoise
+        ? !prevEndsSentence
+        : !line.isParagraphBreak && (isHyphenWrap || (!prevEndsSentence && prevNearFullLine)));
 
     if (shouldMerge) {
       current.text = joinLinesSmart(current.text, line.text);
@@ -779,16 +1095,126 @@ function assembleBlocks(lines: PageLine[], bodySize: number): TextBlock[] {
   }
 
   flush();
-  return applyRuleCleaner(blocks);
+  return applyRulesForBlocksByPage(blocks, fallbackCategory, pageCategories);
 }
 
 /**
- * 解析本機 PDF 檔案（含掃描版偵測、直／橫排判定與還原、雙欄、頁首頁尾除噪、連字號修復與字級標題偵測）。
+ * 擷取 PDF 前 1–2 頁文字摘要與選用首頁低解析 JPEG 縮圖，供 Gemini Decision 2 自動分類。
+ */
+export async function extractPdfSample(buffer: ArrayBuffer): Promise<{
+  sampleText: string;
+  imageBase64?: string;
+  imageMimeType?: 'image/jpeg';
+}> {
+  const pdfjs = await getPdfjs();
+  const data = new Uint8Array(buffer.slice(0));
+  const loadingTask = pdfjs.getDocument({
+    data,
+    disableFontFace: true,
+    useSystemFonts: false,
+    isEvalSupported: false,
+    verbosity: 0,
+  });
+  const pdfDoc = await loadingTask.promise;
+
+  try {
+    const samplePages = Math.min(2, pdfDoc.numPages);
+    const parts: string[] = [];
+    for (let pageNum = 1; pageNum <= samplePages; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum);
+      const tc = await page.getTextContent();
+      const pageText = tc.items
+        .map((it) => ('str' in it ? it.str : ''))
+        .join(' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (pageText) parts.push(pageText);
+    }
+    const sampleText = parts.join('\n').slice(0, 1500);
+
+    let imageBase64: string | undefined;
+    let imageMimeType: 'image/jpeg' | undefined;
+    if (
+      pdfDoc.numPages >= 1 &&
+      typeof document !== 'undefined' &&
+      import.meta.env.MODE !== 'test'
+    ) {
+      try {
+        const page = await pdfDoc.getPage(1);
+        const rawViewport = page.getViewport({ scale: 1 });
+        const scale = Math.min(1, 480 / Math.max(1, rawViewport.width));
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+          const b64 = dataUrl.split(',')[1];
+          if (b64 && b64.length <= 200_000) {
+            imageBase64 = b64;
+            imageMimeType = 'image/jpeg';
+          }
+        }
+      } catch {
+        // 無 canvas 或渲染失敗時自動降級為純文字分類
+      }
+    }
+
+    return { sampleText, ...(imageBase64 ? { imageBase64, imageMimeType } : {}) };
+  } finally {
+    await pdfDoc.destroy();
+  }
+}
+
+/**
+ * 擷取 PDF 每頁前 500 字元文字摘要，供 Gemini Decision 2 逐頁判定類別。
+ */
+export async function extractPdfPageSamples(
+  buffer: ArrayBuffer
+): Promise<{ pageNumber: number; sampleText: string }[]> {
+  const pdfjs = await getPdfjs();
+  const data = new Uint8Array(buffer.slice(0));
+  const loadingTask = pdfjs.getDocument({
+    data,
+    disableFontFace: true,
+    useSystemFonts: false,
+    isEvalSupported: false,
+    verbosity: 0,
+  });
+  const pdfDoc = await loadingTask.promise;
+
+  try {
+    const samples: { pageNumber: number; sampleText: string }[] = [];
+    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum);
+      const tc = await page.getTextContent();
+      const pageText = tc.items
+        .map((it) => ('str' in it ? it.str : ''))
+        .join(' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+        .slice(0, 500);
+      if (pageText) {
+        samples.push({ pageNumber: pageNum, sampleText: pageText });
+      }
+    }
+    return samples;
+  } finally {
+    await pdfDoc.destroy();
+  }
+}
+
+/**
+ * 解析本機 PDF 檔案（依互斥文件類別或逐頁類別套用通用規則與對應專屬排版／除噪政策）。
  */
 export async function parsePdfFile(
   buffer: ArrayBuffer,
   fileName: string,
-  onProgress?: (p: ImportProgress) => void
+  onProgress?: (p: ImportProgress) => void,
+  category: DocCategory = 'prose',
+  pageCategories?: Record<number, DocCategory>
 ): Promise<ParseResult> {
   const pdfjs = await getPdfjs();
   const data = new Uint8Array(buffer.slice(0));
@@ -876,20 +1302,30 @@ export async function parsePdfFile(
       throw new Error(SCANNED_PDF_ERROR);
     }
 
-    // §4.3.2 ~ §4.3.4 逐頁方向判定與閱讀順序還原
+    // §4.3.2 ~ §4.3.4 逐頁方向判定與閱讀順序還原（同時記錄純圖片空白頁）
     const pageLayouts: ('horizontal' | 'vertical')[] = [];
     const allLines: PageLine[] = [];
+    const skippedImagePages: number[] = [];
+    const nonEmptyPages: PageData[] = [];
 
     for (const page of pages) {
-      if (page.items.length === 0) continue;
+      if (page.items.length === 0) {
+        skippedImagePages.push(page.pageNumber);
+        continue;
+      }
+      nonEmptyPages.push(page);
+      const pageCat = pageCategories?.[page.pageNumber] ?? category;
+      const pagePolicy = getPdfLayoutPolicy(pageCat);
       const layout = detectPageLayout(page);
       pageLayouts.push(layout);
       const restored =
         layout === 'vertical'
-          ? restoreVerticalPage(page)
-          : restoreHorizontalPage(page);
+          ? restoreVerticalPage(page, pageCat)
+          : restoreHorizontalPage(page, pagePolicy.enableTwoColumnSplit, pageCat);
       allLines.push(...restored);
     }
+
+    const dominantCategory = computeDominantCategory(nonEmptyPages, category, pageCategories);
 
     const hasVertical = pageLayouts.includes('vertical');
     const hasHorizontal = pageLayouts.includes('horizontal');
@@ -900,33 +1336,46 @@ export async function parsePdfFile(
           ? 'vertical'
           : 'horizontal';
 
-    // §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪
+    // §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪 + 類別專屬行級雜訊
     markHeaderFooterAndPageNumbers(allLines, numPages);
 
-    // §4.3.6 ~ §4.3.7 字級眾數、斷行合併、連字號修復與標題偵測
-    const bodySize = computeBodyFontSize(allLines);
-    const blocks = assembleBlocks(allLines, bodySize);
+    const normalizedLines = normalizeCenteredTableRows(allLines);
 
-    // 優先使用 PDF 元資料標題，其次首個 H1，最後檔名
+    // §4.3.6 ~ §4.3.7 字級眾數、斷行合併、連字號修復與標題偵測 + 區塊專屬規則
+    const bodySize = computeBodyFontSize(normalizedLines);
+    const blocks = assembleBlocks(normalizedLines, bodySize, dominantCategory, pageCategories);
+
+    // 優先使用 PDF 元資料標題，其次首個 H1，最後檔名（簡報類別優先採用首個 H1 以免沿用舊範本屬性）
     let metaTitle = '';
     try {
       const meta = await pdfDoc.getMetadata();
       const info = meta?.info as { Title?: unknown } | undefined;
-      if (typeof info?.Title === 'string' && info.Title.trim()) {
-        metaTitle = info.Title.trim();
+      if (typeof info?.Title === 'string') {
+        const candidate = info.Title.trim();
+        if (candidate && !BAD_META_TITLE_RE.test(candidate)) {
+          metaTitle = candidate;
+        }
       }
     } catch {
       // 忽略缺少 metadata 的 PDF
     }
 
     const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
-    const title = metaTitle || firstH1?.text.slice(0, 60) || stripFileExtension(fileName);
+    const title =
+      dominantCategory === 'slides'
+        ? firstH1?.text.slice(0, 60) || metaTitle || stripFileExtension(fileName)
+        : dominantCategory === 'bible_outline' && firstH1 && !CJK_CHAR_RE.test(metaTitle)
+          ? firstH1.text.slice(0, 60)
+          : metaTitle || firstH1?.text.slice(0, 60) || stripFileExtension(fileName);
 
     return {
       title,
       sourceFormat: 'pdf',
       sourceRef: fileName,
       detectedLayout,
+      category: dominantCategory,
+      ...(pageCategories ? { pageCategories } : {}),
+      ...(skippedImagePages.length > 0 ? { skippedImagePages } : {}),
       blocks,
     };
   } finally {

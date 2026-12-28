@@ -301,9 +301,19 @@ export interface ApiError {
 
 ---
 
-## 5. 自動除噪與手動觸發 Gemini AI 智慧整理
+## 5. 通用規則 ＋ 互斥類別專屬規則 ＋ Gemini AI 智慧整理
 
-### 5.1 預設規則除噪（匯入時自動執行，零成本）
+### 5.1 規則分層架構（`web/src/core/rule-registry.ts`）
+規則拆分為**通用規則（`common`）**與**互斥類別專屬規則（`DocCategory`）**，避免不同文件類型彼此誤傷：
+- `prose`（預設／一般文章）：僅套用通用規則（裝飾線、長網址與註腳清理、頁首頁尾／頁碼除噪、智慧斷行合併）。
+- `academic`（雙欄論文）：雙欄空白溝切分、行尾連字號修復、濾除獨立 DOI / arXiv / 收稿日期 / 通訊作者資訊。
+- `sheet_music`（歌譜／歌詞）：停用雙欄切分、濾除和弦／調號／簡譜行、壓縮中文字間對齊空白、跨和弦接回斷詞、段首標記 `（一）（副）(二)` 分段。
+- `slides`（簡報講義）：停用雙欄切分、保留短條列行不硬合併、移除行首孤立項目符號、逐頁字級標題、允許問句標題、表格左欄垂直置中標籤歸位。
+- `bible_outline`（經文綱目）：停用雙欄切分、封面主標獨立成行、階層大/中/小/次小點（`壹/一/1/a`）與縮排附經文獨立分塊、版權行除噪、中文 `h1` 優先為書名；開啟 AI 整理且判定為 `bible_outline` 時，閱讀頁提供「閱讀時略過引用經文」勾選框（僅於朗讀時省略破折號出處串與括號出處，畫面保留原文且附經文節號照唸）。
+
+**擴充方式**：新增類別或規則時，僅需在 `shared/types.ts` 的 `DOC_CATEGORIES` 與 `web/src/core/rule-registry.ts` 的 `PDF_LAYOUT_POLICIES`／`BLOCK_RULES` 各補一筆，後端 Decisions API 會自動同步新選項。
+
+### 5.2 預設通用規則除噪（零成本）
 1. **網頁正文抽取**：`@mozilla/readability` 濾除 `<nav>`、`<footer>`、`<aside>`、廣告容器與重複推薦欄。
 2. **長網址過濾**：將長度 > 30 字元的裸網址（`https://...`）自朗讀文字清理為可跳過雜訊或省略標記（保留原區塊可檢視）。
 3. **裝飾分隔線**：純由 `= - * _ ~ ─ ━ • ·` 構成的分隔行直接標記為 `noise`（`skipped: true`）。
@@ -407,6 +417,8 @@ export interface ApiError {
 | `GET /api/voices` | 需通行碼 | 取得並快取（24 小時）GCP `cmn-TW` 與 `en-US` 可用聲線清單 |
 | `POST /api/fetch-url` | 需通行碼 | 抓取公開網頁或 Google Docs 公開匯出 HTML |
 | `POST /api/tts` | 需通行碼 | 執行配額檢查後代理呼叫 GCP Cloud TTS 並回傳音訊位元組 |
+| `POST /api/ai-classify` | 需通行碼 | 呼叫 Gemini Decision 2 判定文件互斥類別（`prose / academic / sheet_music / slides / bible_outline`，支援首頁縮圖） |
+| `POST /api/ai-classify-pages` | 需通行碼 | 批次逐頁呼叫 Gemini Decision 2（每批最多 40 頁），供「每一頁獨立判定類別」使用 |
 | `POST /api/ai-clean` | 需通行碼 | 呼叫 Gemini 免費層回傳段落分類決策 JSON |
 
 ### 8.2 關鍵端點請求／回應規格

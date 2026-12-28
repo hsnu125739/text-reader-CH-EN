@@ -1,6 +1,7 @@
 import {
   DEFAULT_SETTINGS,
   type BlockRole,
+  type DocCategory,
   type DocumentRecord,
   type ImportProgress,
   type MixedLangMode,
@@ -13,9 +14,59 @@ import { parseDocxFile } from '../parsers/docx';
 import { parseEpubFile } from '../parsers/epub';
 import { parseHtmlString } from '../parsers/html';
 import { parseMarkdown } from '../parsers/md';
-import { parsePdfFile } from '../parsers/pdf';
+import {
+  extractPdfPageSamples,
+  extractPdfSample,
+  parsePdfFile,
+} from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
+import { applyRulesForBlocksByPage } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
+
+export interface DocumentSample {
+  sampleText: string;
+  imageBase64?: string;
+  imageMimeType?: 'image/jpeg';
+}
+
+export type DocumentClassifier = (sample: DocumentSample) => Promise<DocCategory>;
+
+export type DocumentPagesClassifier = (
+  pages: { pageNumber: number; sampleText: string }[]
+) => Promise<Record<number, DocCategory>>;
+
+export interface ParseOptions {
+  /** 直接指定互斥類別（跳過 AI 分類） */
+  category?: DocCategory;
+  /** 直接指定各頁互斥類別（跳過 AI 分類） */
+  pageCategories?: Record<number, DocCategory>;
+  /** 開啟 AI 整理時傳入：先呼叫 Gemini Decision 2 判定類別，失敗則安全退回 'prose' */
+  classify?: DocumentClassifier;
+  /** 開啟「每一頁獨立判定類別」時傳入：針對 PDF 各頁批次呼叫 Decision 2 */
+  classifyPages?: DocumentPagesClassifier;
+}
+
+async function resolveCategory(
+  sample: DocumentSample,
+  options?: ParseOptions
+): Promise<DocCategory> {
+  if (options?.category) return options.category;
+  if (!options?.classify || !sample.sampleText.trim()) return 'prose';
+  try {
+    return await options.classify(sample);
+  } catch {
+    return 'prose';
+  }
+}
+
+function sampleFromBlocks(blocks: TextBlock[]): DocumentSample {
+  const sampleText = blocks
+    .slice(0, 20)
+    .map((b) => b.text)
+    .join('\n')
+    .slice(0, 1500);
+  return { sampleText };
+}
 
 const VALID_ROLES = new Set<BlockRole>([
   'h1',
@@ -35,11 +86,17 @@ function generateDocumentId(): string {
 
 function finalizeDocument(
   parsed: ParseResult,
+  category: DocCategory = parsed.category ?? 'prose',
   mixedLangMode: MixedLangMode = DEFAULT_SETTINGS.mixedLangMode
 ): DocumentRecord {
-  const primaryLang = detectPrimaryLang(parsed.blocks);
-  const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
+  const blocks = applyRulesForBlocksByPage(
     parsed.blocks,
+    category,
+    parsed.pageCategories
+  );
+  const primaryLang = detectPrimaryLang(blocks);
+  const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
+    blocks,
     primaryLang,
     mixedLangMode
   );
@@ -51,8 +108,11 @@ function finalizeDocument(
     sourceFormat: parsed.sourceFormat,
     ...(parsed.sourceRef ? { sourceRef: parsed.sourceRef } : {}),
     detectedLayout: parsed.detectedLayout,
+    category,
+    ...(parsed.pageCategories ? { pageCategories: parsed.pageCategories } : {}),
+    ...(parsed.skippedImagePages?.length ? { skippedImagePages: parsed.skippedImagePages } : {}),
     primaryLang,
-    blocks: parsed.blocks,
+    blocks,
     sentences,
     lastSentenceIndex: 0,
     totalEstimatedSeconds,
@@ -63,11 +123,28 @@ function finalizeDocument(
 }
 
 /**
- * 解析直接貼上的純文字，產生完整 DocumentRecord。
+ * 解析直接貼上的純文字（同步，僅套用通用規則或指定 category）。
  */
-export function parsePastedText(text: string, title?: string): DocumentRecord {
+export function parsePastedText(
+  text: string,
+  title?: string,
+  options?: Pick<ParseOptions, 'category'>
+): DocumentRecord {
   const parsed = parsePlainText(text, title, 'paste');
-  return finalizeDocument(parsed);
+  return finalizeDocument(parsed, options?.category ?? 'prose');
+}
+
+/**
+ * 解析直接貼上的純文字（非同步，若提供 classify 則先以 Gemini Decision 2 判定類別）。
+ */
+export async function parsePastedTextAsync(
+  text: string,
+  title?: string,
+  options?: ParseOptions
+): Promise<DocumentRecord> {
+  const parsed = parsePlainText(text, title, 'paste');
+  const category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
+  return finalizeDocument(parsed, category);
 }
 
 async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
@@ -87,7 +164,8 @@ async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
  */
 export async function parseLocalFile(
   file: File,
-  onProgress?: (p: ImportProgress) => void
+  onProgress?: (p: ImportProgress) => void,
+  options?: ParseOptions
 ): Promise<DocumentRecord> {
   const fileName = file.name || '未命名檔案';
   const ext = fileName.includes('.')
@@ -101,48 +179,88 @@ export async function parseLocalFile(
   onProgress?.({ stage: 'reading', message: `正在讀取 ${fileName}…` });
   const buffer = await readFileAsArrayBuffer(file);
 
-  onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
   let parsed: ParseResult;
+  let category: DocCategory = options?.category ?? 'prose';
 
-  switch (ext) {
-    case 'txt':
-      parsed = parseTxtFile(buffer, fileName);
-      break;
-    case 'md':
-    case 'markdown':
-      parsed = parseMarkdown(decodeTextBuffer(buffer), fileName, fileName);
-      break;
-    case 'docx':
-      parsed = await parseDocxFile(buffer, fileName);
-      break;
-    case 'epub':
-      parsed = await parseEpubFile(buffer, fileName, onProgress);
-      break;
-    case 'pdf':
-      parsed = await parsePdfFile(buffer, fileName, onProgress);
-      break;
-    default:
-      throw new Error(
-        `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
-      );
+  if (ext === 'pdf') {
+    let pageCategories = options?.pageCategories;
+    if (!options?.category && !pageCategories && options?.classifyPages) {
+      onProgress?.({ stage: 'analyzing', message: '正在逐頁辨識文件類別…' });
+      try {
+        const pageSamples = await extractPdfPageSamples(buffer);
+        if (pageSamples.length > 0) {
+          pageCategories = await options.classifyPages(pageSamples);
+        }
+      } catch {
+        pageCategories = undefined;
+      }
+    } else if (!options?.category && !pageCategories && options?.classify) {
+      onProgress?.({ stage: 'analyzing', message: '正在辨識文件類別…' });
+      try {
+        const sample = await extractPdfSample(buffer);
+        category = await resolveCategory(sample, options);
+      } catch {
+        category = 'prose';
+      }
+    }
+    onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
+    parsed = await parsePdfFile(buffer, fileName, onProgress, category, pageCategories);
+    category = parsed.category ?? category;
+  } else {
+    onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
+    switch (ext) {
+      case 'txt':
+        parsed = parseTxtFile(buffer, fileName);
+        break;
+      case 'md':
+      case 'markdown':
+        parsed = parseMarkdown(decodeTextBuffer(buffer), fileName, fileName);
+        break;
+      case 'docx':
+        parsed = await parseDocxFile(buffer, fileName);
+        break;
+      case 'epub':
+        parsed = await parseEpubFile(buffer, fileName, onProgress);
+        break;
+      default:
+        throw new Error(
+          `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
+        );
+    }
+    category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
   }
 
   onProgress?.({ stage: 'analyzing', message: '正在進行分句與語系分析…' });
-  const record = finalizeDocument(parsed);
+  const record = finalizeDocument(parsed, category);
   onProgress?.({ stage: 'done', message: '匯入完成' });
   return record;
 }
 
 /**
- * 解析由後端 /api/fetch-url 抓回的公開網頁或 Google Docs HTML。
+ * 解析由後端 /api/fetch-url 抓回的公開網頁或 Google Docs HTML（同步，僅套用通用規則或指定 category）。
  */
 export function parseFetchedHtml(
   html: string,
   sourceFormat: 'url' | 'gdoc',
-  sourceRef: string
+  sourceRef: string,
+  options?: Pick<ParseOptions, 'category'>
 ): DocumentRecord {
   const parsed = parseHtmlString(html, sourceFormat, sourceRef);
-  return finalizeDocument(parsed);
+  return finalizeDocument(parsed, options?.category ?? 'prose');
+}
+
+/**
+ * 解析公開網頁或 Google Docs HTML（非同步，若提供 classify 則先以 Gemini Decision 2 判定類別）。
+ */
+export async function parseFetchedHtmlAsync(
+  html: string,
+  sourceFormat: 'url' | 'gdoc',
+  sourceRef: string,
+  options?: ParseOptions
+): Promise<DocumentRecord> {
+  const parsed = parseHtmlString(html, sourceFormat, sourceRef);
+  const category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
+  return finalizeDocument(parsed, category);
 }
 
 /**

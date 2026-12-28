@@ -216,4 +216,236 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(rolesByText.get('Section Overview')).toBe('h2');
     expect(rolesByText.get('1.1 Core Architecture')).toBe('h3');
   });
+
+  it('歌譜 PDF：寬字距不誤判雙欄、濾除和弦與調號、跨和弦接回斷詞且段首標記分段', async () => {
+    const ops: PdfTextDrawOp[] = [
+      { text: 'Song Title', x: 180, y: 780, fontSize: 20, font: 'bold' },
+      { text: 'G 大調 3/4', x: 46, y: 748, fontSize: 12, font: 'cjk' },
+      // 第一行和弦 + 歌詞（刻意在兩側留空白並加中文延續逗號）
+      { text: 'G', x: 61, y: 720, fontSize: 11 },
+      { text: 'D', x: 181, y: 720, fontSize: 11 },
+      { text: 'Em', x: 301, y: 720, fontSize: 11 },
+      { text: 'Bm', x: 421, y: 720, fontSize: 11 },
+      { text: '（一）神 渴 望，', x: 40, y: 695, fontSize: 12, font: 'cjk' },
+      { text: '神 人 聯 結 豐 無', x: 300, y: 695, fontSize: 12, font: 'cjk' },
+      // 第二行和弦 + 延續歌詞
+      { text: 'C', x: 61, y: 665, fontSize: 11 },
+      { text: 'Am', x: 301, y: 665, fontSize: 11 },
+      { text: '比。', x: 40, y: 640, fontSize: 12, font: 'cjk' },
+      // 第二段段首標記強制分段
+      { text: '（副）脫世界，', x: 40, y: 590, fontSize: 12, font: 'cjk' },
+      { text: '進美地。', x: 300, y: 590, fontSize: 12, font: 'cjk' },
+    ];
+
+    const pdfBytes = buildPdfBytes([{ ops }]);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'song.pdf'), undefined, {
+      category: 'sheet_music',
+    });
+
+    expect(doc.category).toBe('sheet_music');
+    expect(doc.detectedLayout).toBe('horizontal');
+    const active = doc.blocks.filter((b) => !b.skipped).map((b) => b.text);
+    const noise = doc.blocks.filter((b) => b.skipped && b.role === 'noise').map((b) => b.text);
+
+    expect(active).toEqual([
+      'Song Title',
+      '（一）神渴望，神人聯結豐無比。',
+      '（副）脫世界，進美地。',
+    ]);
+    expect(noise.some((t) => t.includes('G 大調'))).toBe(true);
+    expect(noise.some((t) => t === 'G D Em Bm')).toBe(true);
+    expect(noise.some((t) => t === 'C Am')).toBe(true);
+
+    // 關閉 AI（prose 通用規則）時不套用樂譜專屬規則，不濾除和弦、不壓縮字間空白
+    const proseDoc = await parseLocalFile(makeFile(pdfBytes, 'song.pdf'), undefined, {
+      category: 'prose',
+    });
+    expect(proseDoc.category).toBe('prose');
+    expect(proseDoc.blocks.some((b) => !b.skipped && b.text.includes('G 大調'))).toBe(true);
+  });
+
+  it('簡報講義（slides）：保留短條列行不硬合併，並移除行首孤立符號', async () => {
+    const ops: PdfTextDrawOp[] = [
+      { text: 'Project Roadmap', x: 72, y: 740, fontSize: 20, font: 'bold' },
+      { text: '• Milestone one core setup', x: 72, y: 690, fontSize: 12, font: 'cjk' },
+      { text: '• Milestone two PDF parser', x: 72, y: 670, fontSize: 12, font: 'cjk' },
+      { text: '• Milestone three PWA release', x: 72, y: 650, fontSize: 12, font: 'cjk' },
+    ];
+    const pdfBytes = buildPdfBytes([{ ops }]);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'slides.pdf'), undefined, {
+      category: 'slides',
+    });
+    expect(doc.category).toBe('slides');
+    const active = doc.blocks.filter((b) => !b.skipped).map((b) => b.text);
+    expect(active).toEqual([
+      'Project Roadmap',
+      'Milestone one core setup',
+      'Milestone two PDF parser',
+      'Milestone three PWA release',
+    ]);
+  });
+
+  it('簡報講義（slides）：逐頁字級標題、問句標題、表格置中標籤歸位與純圖片頁紀錄', async () => {
+    const pdfBytes = buildPdfBytes([
+      {
+        ops: [
+          { text: 'Slide One Title', x: 72, y: 740, fontSize: 30, font: 'bold' },
+          { text: 'Why is this heading a question?', x: 72, y: 690, fontSize: 22, font: 'bold' },
+          { text: 'Body row one explains context without', x: 160, y: 620, fontSize: 14 },
+          { text: '2:7', x: 60, y: 608, fontSize: 14 },
+          { text: 'ending yet on the first wrapped line.', x: 160, y: 596, fontSize: 14 },
+          { text: '2:8 Next row stays intact on one line.', x: 60, y: 560, fontSize: 14 },
+        ],
+      },
+      // 第 2 頁為純圖片空白頁（無文字層）
+      { ops: [] },
+      // 第 3 頁全頁超大字體（不得稀釋第 1 頁標題字級）
+      {
+        ops: [
+          { text: 'Huge hymn text line one dominates global mode', x: 72, y: 700, fontSize: 48 },
+          { text: 'Huge hymn text line two dominates global mode', x: 72, y: 630, fontSize: 48 },
+          { text: 'Huge hymn text line three dominates global mode', x: 72, y: 560, fontSize: 48 },
+        ],
+      },
+    ]);
+
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'deck.pdf'), undefined, {
+      category: 'slides',
+    });
+
+    expect(doc.title).toBe('Slide One Title');
+    expect(doc.skippedImagePages).toEqual([2]);
+    const rolesByText = new Map(doc.blocks.map((b) => [b.text, b.role]));
+    expect(rolesByText.get('Slide One Title')).toBe('h1');
+    expect(rolesByText.get('Why is this heading a question?')).toBe('h1');
+    expect(
+      doc.blocks.some(
+        (b) => b.text === '2:7 Body row one explains context without ending yet on the first wrapped line.'
+      )
+    ).toBe(true);
+  });
+
+  it('經文綱目（bible_outline）：封面獨立、階層大中點合併、附經文獨立分塊且過濾版權行', async () => {
+    const pdfBytes = buildPdfBytes([
+      {
+        ops: [
+          { text: '二○二六年訓練信息綱目', x: 180, y: 720, fontSize: 16, font: 'cjk' },
+          { text: '第七篇', x: 260, y: 695, fontSize: 16, font: 'cjk' },
+          { text: '讀經：帖前二 1～12', x: 65, y: 660, fontSize: 11, font: 'cjk' },
+          { text: '帖前 2:1 第一節經文內容。', x: 90, y: 640, fontSize: 11, font: 'cjk' },
+          { text: '帖前 2:2 第二節經文前半；', x: 90, y: 620, fontSize: 11, font: 'cjk' },
+          { text: '帖前 2:3 第三節經文內容。', x: 90, y: 600, fontSize: 11, font: 'cjk' },
+          { text: '壹 牧養人第一行內容很長，我們需要將自己', x: 65, y: 570, fontSize: 13, font: 'cjk' },
+          { text: '奉獻給主作信徒榜樣—帖後三 9：', x: 90, y: 550, fontSize: 13, font: 'cjk' },
+          { text: '一 主耶穌是榜樣，祂享受父最豐富的恩典，', x: 90, y: 520, fontSize: 13, font: 'cjk' },
+          { text: '而因父活著使父得榮耀─約六 57。', x: 115, y: 500, fontSize: 13, font: 'cjk' },
+          { text: '1 使徒一面爭戰一面放膽講說—2 節。', x: 115, y: 470, fontSize: 13, font: 'cjk' },
+          { text: '© 2026 Living Stream Ministry', x: 200, y: 120, fontSize: 10, font: 'cjk' },
+        ],
+      },
+    ]);
+
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'outline.pdf'), undefined, {
+      category: 'bible_outline',
+    });
+
+    expect(doc.category).toBe('bible_outline');
+    expect(doc.title).toBe('二○二六年訓練信息綱目');
+
+    const active = doc.blocks.filter((b) => !b.skipped);
+    const noise = doc.blocks.filter((b) => b.skipped && b.role === 'noise');
+    expect(noise.some((b) => b.text.includes('Living Stream Ministry'))).toBe(true);
+
+    // 封面獨立不黏成一行
+    expect(active[0].role).toBe('h1');
+    expect(active[0].text).toBe('二○二六年訓練信息綱目');
+    expect(active[1].role).toBe('h1');
+    expect(active[1].text).toBe('第七篇');
+
+    // 附經文各自獨立分塊（即使前一節以分號結尾也不併入）
+    expect(active.some((b) => b.role === 'body' && b.text === '帖前 2:2 第二節經文前半；')).toBe(true);
+    expect(active.some((b) => b.role === 'body' && b.text === '帖前 2:3 第三節經文內容。')).toBe(true);
+
+    // 大點／中點／小點正確分級且多行完整合併
+    expect(
+      active.some((b) => b.role === 'h1' && b.text.includes('奉獻給主作信徒榜樣—帖後三 9：'))
+    ).toBe(true);
+    expect(
+      active.some((b) => b.role === 'h2' && b.text.includes('而因父活著使父得榮耀─約六 57。'))
+    ).toBe(true);
+    expect(
+      active.some((b) => b.role === 'h3' && b.text === '1 使徒一面爭戰一面放膽講說—2 節。')
+    ).toBe(true);
+  });
+
+  it('多類別合併 PDF（逐頁判定）：sheet_music / slides / bible_outline 各自套用規則且不跨頁污染', async () => {
+    const pdfBytes = buildPdfBytes([
+      // 第 1 頁：歌譜
+      {
+        ops: [
+          { text: 'G 大調 3/4', x: 46, y: 748, fontSize: 12, font: 'cjk' },
+          { text: 'G', x: 61, y: 720, fontSize: 11 },
+          { text: 'D', x: 181, y: 720, fontSize: 11 },
+          { text: 'Em', x: 301, y: 720, fontSize: 11 },
+          { text: '（一）神 渴 望 進 美 地。', x: 40, y: 695, fontSize: 12, font: 'cjk' },
+        ],
+      },
+      // 第 2 頁：簡報（含超大字級，不應稀釋第 3 頁 bible_outline）
+      {
+        ops: [
+          { text: 'Workshop Slides', x: 72, y: 720, fontSize: 36, font: 'bold' },
+          { text: '• First bullet point', x: 72, y: 650, fontSize: 14, font: 'cjk' },
+          { text: '• Second bullet point', x: 72, y: 620, fontSize: 14, font: 'cjk' },
+        ],
+      },
+      // 第 3 頁：經文綱目
+      {
+        ops: [
+          { text: '讀經：帖前二 1～12', x: 65, y: 700, fontSize: 11, font: 'cjk' },
+          { text: '帖前 2:1 弟兄們親自曉得。', x: 90, y: 675, fontSize: 11, font: 'cjk' },
+          { text: '壹 牧養人作榜樣—帖後三 9：', x: 65, y: 645, fontSize: 13, font: 'cjk' },
+          { text: '© 2026 Living Stream Ministry', x: 200, y: 120, fontSize: 10, font: 'cjk' },
+        ],
+      },
+    ]);
+
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'combined.pdf'), undefined, {
+      classifyPages: async (samples) => {
+        expect(samples.map((s) => s.pageNumber)).toEqual([1, 2, 3]);
+        return {
+          1: 'sheet_music',
+          2: 'slides',
+          3: 'bible_outline',
+        };
+      },
+    });
+
+    expect(doc.pageCategories).toEqual({
+      1: 'sheet_music',
+      2: 'slides',
+      3: 'bible_outline',
+    });
+
+    const p1 = doc.blocks.filter((b) => b.pageNumber === 1);
+    const p2 = doc.blocks.filter((b) => b.pageNumber === 2);
+    const p3 = doc.blocks.filter((b) => b.pageNumber === 3);
+
+    // 第 1 頁：和弦與調號濾除、空白壓縮
+    expect(p1.some((b) => b.skipped && b.role === 'noise' && b.text.includes('G 大調'))).toBe(true);
+    expect(p1.some((b) => b.skipped && b.role === 'noise' && b.text === 'G D Em')).toBe(true);
+    expect(p1.some((b) => !b.skipped && b.text === '（一）神渴望進美地。')).toBe(true);
+
+    // 第 2 頁：保留短條列並移除 bullet 前綴、標題辨識不受影響
+    expect(p2.filter((b) => !b.skipped).map((b) => b.text)).toEqual([
+      'Workshop Slides',
+      'First bullet point',
+      'Second bullet point',
+    ]);
+    expect(p2.find((b) => b.text === 'Workshop Slides')?.role).toBe('h1');
+
+    // 第 3 頁：版權行濾除、附經文與大點 h1 獨立保留
+    expect(p3.some((b) => b.skipped && b.role === 'noise' && b.text.includes('Living Stream Ministry'))).toBe(true);
+    expect(p3.some((b) => !b.skipped && b.role === 'body' && b.text === '帖前 2:1 弟兄們親自曉得。')).toBe(true);
+    expect(p3.some((b) => !b.skipped && b.role === 'h1' && b.text === '壹 牧養人作榜樣—帖後三 9：')).toBe(true);
+  });
 });

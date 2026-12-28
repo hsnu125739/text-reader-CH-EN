@@ -63,8 +63,10 @@
 - **SPA 空殼提示**：若抽取後有效文字長度 **< 120 字元**，提示網頁可能需登入或動態載入，建議手動複製內文貼上。
 - **Google Docs 分享連結**：將 `/document/d/{id}` 轉為 `https://docs.google.com/document/d/{id}/export?format=html` 匯入並保留標題層級；遇 HTTP 401/403 或轉址至 Google 登入頁時，回傳清楚的公開檢視權限提示（「請將分享權限設為『知道連結的任何人可檢視』後重試」）。
 
-## AC-07：手動觸發 Gemini 免費版 AI 智慧整理
-- **僅手動觸發**：匯入任何文件皆**不會**自動呼叫 `/api/ai-clean`；只有使用者在閱讀頁手動點擊「AI 智慧整理」按鈕時才發送請求。
+## AC-07：Gemini Decision 2 統合 AI 智慧整理（自動類別判定＋手動區塊分類）
+- **單一統合開關（`aiAssistEnabled`，預設開啟）**：
+  - 開啟時：匯入會先呼叫 `POST /api/ai-classify`（前 1–2 頁摘要，PDF 可附首頁縮圖）判定互斥類別（`prose` / `academic` / `sheet_music` / `slides` / `bible_outline`），再套用「通用規則＋該類別專屬規則」；若設定同時勾選「每一頁獨立判定類別」（`perPageClassify`），匯入 PDF 時改為呼叫 `POST /api/ai-classify-pages`（每批最多 40 頁）逐頁判定並套用各頁專屬規則（禁止跨類別合併區塊）。離線／未設金鑰／429 時自動降級為 `prose` 不阻斷匯入；閱讀頁並提供手動「AI 智慧整理」鈕。當文件判定為或包含 `bible_outline` 頁面時，閱讀頁額外顯示「閱讀時略過引用經文」勾選框（打勾於朗讀時省略經文綱目頁的出處串、未打勾照唸；縮排附經文維持正文且行首經節照唸）。
+  - 關閉時：匯入與閱讀皆不呼叫 AI，僅套用通用規則（`prose`），不得誤殺一般文章內文（例如單字 `G` / `Em` 或中文字間空白）。
 - **嚴格不改寫原文**：後端呼叫 **Gemini Decisions API**（`POST /v1beta/decisions`，模型 `gemini-decision-2`，0 output tokens），以共享 `input` + 每區塊 `type: "choice"` 問題（`h1 / h2 / h3 / body / quote / noise`）取得分類結果，不生成文字；套用後所有 `TextBlock.text` 與整理前 **100% 一字不差**，僅更新 `role` 與 `skipped`（`noise` 自動設 `skipped: true`）。
 - **省 Token 分批**：每段僅傳 `id`、`currentRole`、`preview`（≤ 160 字元）與 `charCount`，長文件每批最多 80 個區塊。
 - **一鍵還原**：保留每個區塊的 `ruleRole`，提供「還原規則判斷」按鈕可完整回復 AI 整理前的角色與跳過狀態。

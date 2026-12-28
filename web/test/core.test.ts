@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { cleanTextForSpeech } from '../src/core/cleaner';
+import {
+  cleanTextForSpeech,
+  collapseCjkSpaces,
+  isAcademicMetadataNoise,
+  isCopyrightLineNoise,
+  isMusicalNotationNoise,
+  stripBibleCitationsForSpeech,
+} from '../src/core/cleaner';
+import { applyRulesForCategory } from '../src/core/rule-registry';
 import {
   applyAiDecisions,
   parsePastedText,
@@ -160,5 +168,110 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(restored.blocks.map((b) => b.role)).toEqual(originalRuleRoles);
     expect(restored.blocks[0].skipped).toBe(false);
     expect(restored.sentences.some((s) => s.text.includes('導覽列雜訊文字'))).toBe(true);
+  });
+
+  it('isMusicalNotationNoise 辨識和弦／調號／簡譜雜訊且不誤殺英文單字 A', () => {
+    expect(isMusicalNotationNoise('G D Em Bm')).toBe(true);
+    expect(isMusicalNotationNoise('G7 C D Bm')).toBe(true);
+    expect(isMusicalNotationNoise('Em')).toBe(true);
+    expect(isMusicalNotationNoise('G 大調 3/4')).toBe(true);
+    expect(isMusicalNotationNoise('1=G 4/4')).toBe(true);
+    expect(isMusicalNotationNoise('| 5 1 1 | 2. 2 1 |')).toBe(true);
+    expect(isMusicalNotationNoise('A')).toBe(false);
+    expect(isMusicalNotationNoise('A D E')).toBe(true);
+    expect(isMusicalNotationNoise('（一）神渴望，進人裏，')).toBe(false);
+    expect(isMusicalNotationNoise('G major scale tutorial')).toBe(false);
+  });
+
+  it('collapseCjkSpaces 僅壓縮中文字與中文標點間空白，保留英文空白', () => {
+    expect(collapseCjkSpaces('（一）神 渴 望， 進 人 裏，')).toBe('（一）神渴望，進人裏，');
+    expect(collapseCjkSpaces('這個 API 支援 JSON 格式。')).toBe('這個 API 支援 JSON 格式。');
+    expect(collapseCjkSpaces('Hello world from TypeScript.')).toBe('Hello world from TypeScript.');
+  });
+
+  it('通用規則 vs 互斥類別專屬規則彼此隔離不誤傷', () => {
+    const blocks = [
+      { id: 'b-1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '---', skipped: false },
+      { id: 'b-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: 'G D Em Bm', skipped: false },
+      { id: 'b-3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '神 渴 望', skipped: false },
+      { id: 'b-4', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: 'doi:10.1234/abc.2026', skipped: false },
+      { id: 'b-5', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '• 第一項重點', skipped: false },
+    ];
+
+    // prose：僅通用規則，只有裝飾分隔線被跳過，其他保留原樣
+    const proseOut = applyRulesForCategory(blocks, 'prose');
+    expect(proseOut[0].skipped).toBe(true);
+    expect(proseOut[1].skipped).toBe(false);
+    expect(proseOut[2].text).toBe('神 渴 望');
+    expect(proseOut[3].skipped).toBe(false);
+    expect(proseOut[4].text).toBe('• 第一項重點');
+
+    // sheet_music：濾和弦 + 壓縮中文字間空白，不動 academic / slides
+    const musicOut = applyRulesForCategory(blocks, 'sheet_music');
+    expect(musicOut[1].skipped).toBe(true);
+    expect(musicOut[2].text).toBe('神渴望');
+    expect(musicOut[3].skipped).toBe(false);
+    expect(musicOut[4].text).toBe('• 第一項重點');
+
+    // academic：濾 DOI，不動和弦 / 中文字間空白 / bullet
+    expect(isAcademicMetadataNoise('doi:10.1234/abc.2026')).toBe(true);
+    const acadOut = applyRulesForCategory(blocks, 'academic');
+    expect(acadOut[1].skipped).toBe(false);
+    expect(acadOut[2].text).toBe('神 渴 望');
+    expect(acadOut[3].skipped).toBe(true);
+
+    // slides：清除行首孤立符號，不動和弦 / DOI
+    const slidesOut = applyRulesForCategory(blocks, 'slides');
+    expect(slidesOut[1].skipped).toBe(false);
+    expect(slidesOut[3].skipped).toBe(false);
+    expect(slidesOut[4].text).toBe('第一項重點');
+  });
+
+  it('stripBibleCitationsForSpeech 精準省略引用出處並保留內文破折號與附經文行首節號', () => {
+    // 保留非出處破折號，只移除句尾破折號引出的純出處
+    expect(
+      stripBibleCitationsForSpeech('壹 牧養人—顧惜並餧養人最好的路，把我們作成信徒的榜樣—帖後三 9：')
+    ).toBe('壹 牧養人—顧惜並餧養人最好的路，把我們作成信徒的榜樣：');
+
+    expect(
+      stripBibleCitationsForSpeech(
+        '一 主耶穌是榜樣，使父得著榮耀─約六 57，賽七 14～15，約五 19，四 34，十七 4。'
+      )
+    ).toBe('一 主耶穌是榜樣，使父得著榮耀。');
+
+    // 移除括號內純出處並保留標點
+    expect(
+      stripBibleCitationsForSpeech(
+        '保羅不信靠自己，只信靠那叫死人復活的神，（林後一 9，）乃靠神的恩典，（12，）以及與神是一。（18～20。）'
+      )
+    ).toBe('保羅不信靠自己，只信靠那叫死人復活的神，乃靠神的恩典，以及與神是一。');
+
+    // 縮排附經文行首節號必須完整保留照唸
+    expect(
+      stripBibleCitationsForSpeech('帖前 2:1 弟兄們，你們自己原曉得，並不是徒然的。')
+    ).toBe('帖前 2:1 弟兄們，你們自己原曉得，並不是徒然的。');
+
+    // 確認版權行偵測
+    expect(isCopyrightLineNoise('© 2026 Living Stream Ministry')).toBe(true);
+
+    // SSML 整合驗證：skipBibleCitations false 照唸 vs true 略過
+    const s = {
+      id: 'b-1-s0',
+      blockId: 'b-1',
+      index: 0,
+      text: '主耶穌是榜樣─約六 57，賽七 14～15。',
+      lang: 'zh' as const,
+      role: 'h2' as const,
+      isBlockEnd: true,
+      estimatedSeconds: 3,
+    };
+    const keep = buildSpeakingPayload(s, 'cmn-TW-Wavenet-A', 'wavenet', false, {
+      skipBibleCitations: false,
+    });
+    const skip = buildSpeakingPayload(s, 'cmn-TW-Wavenet-A', 'wavenet', false, {
+      skipBibleCitations: true,
+    });
+    expect(keep.content).toContain('約六 57');
+    expect(skip.content).toBe('主耶穌是榜樣。');
   });
 });

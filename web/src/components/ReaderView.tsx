@@ -1,9 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { BlockRole, DocumentRecord, SentenceItem, TextBlock } from '@reader/shared';
+import {
+  DOC_CATEGORY_LABELS,
+  type BlockRole,
+  type DocumentRecord,
+  type SentenceItem,
+  type TextBlock,
+} from '@reader/shared';
 import type { PlayerState, SleepTimerMode } from '../core/player';
 import { IconBack, IconEdit, IconList, IconSettings, IconSparkle } from './icons';
 import { MiniPlayer } from './MiniPlayer';
 import { TocDrawer } from './TocDrawer';
+
+function formatPageRanges(pages: number[]): string {
+  const sorted = [...new Set(pages)].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  let i = 0;
+  while (i < sorted.length) {
+    const start = sorted[i];
+    let end = start;
+    while (i + 1 < sorted.length && sorted[i + 1] === end + 1) {
+      i++;
+      end = sorted[i];
+    }
+    ranges.push(start === end ? `${start}` : `${start}–${end}`);
+    i++;
+  }
+  return ranges.join('、');
+}
 
 const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
   { value: 'h1', label: '主標題 H1' },
@@ -17,6 +40,9 @@ const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
 interface ReaderViewProps {
   doc: DocumentRecord;
   playerState: PlayerState;
+  aiAssistEnabled: boolean;
+  skipBibleCitations: boolean;
+  onToggleSkipBibleCitations: (next: boolean) => void;
   aiBusy: boolean;
   aiNotice: { type: 'info' | 'error'; message: string } | null;
   onDismissAiNotice: () => void;
@@ -37,6 +63,9 @@ interface ReaderViewProps {
 export function ReaderView({
   doc,
   playerState,
+  aiAssistEnabled,
+  skipBibleCitations,
+  onToggleSkipBibleCitations,
   aiBusy,
   aiNotice,
   onDismissAiNotice,
@@ -174,7 +203,7 @@ export function ReaderView({
           <button type="button" className="btn btn-sm" onClick={onRestoreRules}>
             還原規則判斷
           </button>
-        ) : (
+        ) : aiAssistEnabled ? (
           <button
             type="button"
             className="btn btn-sm"
@@ -184,13 +213,50 @@ export function ReaderView({
             <IconSparkle width={15} height={15} />
             {aiBusy ? 'AI 整理中…' : 'AI 智慧整理'}
           </button>
+        ) : (
+          <span className="badge">AI 整理已關閉（僅通用規則）</span>
         )}
+        {(() => {
+          const distinctCategories = new Set(Object.values(doc.pageCategories ?? {}));
+          const hasBibleOutline =
+            doc.category === 'bible_outline' || distinctCategories.has('bible_outline');
+          return (
+            <>
+              <span className="badge">
+                {distinctCategories.size > 1
+                  ? `逐頁分類（${distinctCategories.size} 類）`
+                  : DOC_CATEGORY_LABELS[doc.category ?? 'prose']}
+              </span>
+              {aiAssistEnabled && hasBibleOutline && (
+                <label
+                  className="badge"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={skipBibleCitations}
+                    onChange={(e) => onToggleSkipBibleCitations(e.target.checked)}
+                  />
+                  閱讀時略過引用經文
+                </label>
+              )}
+            </>
+          );
+        })()}
         {doc.sourceFormat === 'pdf' && doc.detectedLayout !== 'horizontal' && (
           <span className="badge badge-accent">
             {doc.detectedLayout === 'vertical' ? '已還原直排順序' : '直橫混排已還原'}
           </span>
         )}
       </div>
+
+      {doc.skippedImagePages && doc.skippedImagePages.length > 0 && (
+        <div className="reader-toolbar-sub">
+          <div className="alert alert-info" style={{ width: '100%', marginBottom: 0 }} role="status">
+            此 PDF 有 {doc.skippedImagePages.length} 頁為純圖片（第 {formatPageRanges(doc.skippedImagePages)} 頁），因不支援 OCR 已自動略過。
+          </div>
+        </div>
+      )}
 
       {aiNotice && (
         <div className="reader-toolbar-sub">

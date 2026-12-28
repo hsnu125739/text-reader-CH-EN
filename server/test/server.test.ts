@@ -542,6 +542,110 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(missingRes.status, 500);
     assert.equal(((await missingRes.json()) as { error: { code: string } }).error.code, 'CONFIG_MISSING');
   });
+
+  it('classifies document category via POST /api/ai-classify with multimodal input and DOC_CATEGORIES criteria', async () => {
+    let capturedBody: {
+      model?: string;
+      input?: unknown;
+      questions?: { doc_category?: { type?: string; criteria?: Record<string, string> } };
+    } | null = null;
+    const quotaStore = new MemoryQuotaStore();
+    const app = createApp({
+      passcode: PASSCODE,
+      quotaStore,
+      ttsClient: new GcpTtsClient(undefined),
+      geminiApiKey: 'test-gemini-key',
+      fetchFn: async (_input, init) => {
+        capturedBody = JSON.parse(String(init?.body)) as typeof capturedBody;
+        return jsonResponse({
+          answers: {
+            doc_category: { type: 'choice', choice: 'sheet_music', confidence: 0.96 },
+          },
+        });
+      },
+    });
+
+    const res = await app.request('/api/ai-classify', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sampleText: '合一進美地 G 大調 3/4 G D Em Bm',
+        imageBase64: 'ZmFrZS1qcGVn',
+        imageMimeType: 'image/jpeg',
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { category: 'sheet_music', confidence: 0.96 });
+    assert.equal(capturedBody?.model, 'gemini-decision-2');
+    assert.ok(Array.isArray(capturedBody?.input));
+    assert.equal(capturedBody?.questions?.doc_category?.type, 'choice');
+    assert.deepEqual(
+      Object.keys(capturedBody?.questions?.doc_category?.criteria ?? {}).sort(),
+      ['academic', 'bible_outline', 'prose', 'sheet_music', 'slides']
+    );
+    assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
+  });
+
+  it('batch-classifies pages via POST /api/ai-classify-pages with parallel choice questions', async () => {
+    let capturedBody: {
+      model?: string;
+      input?: string;
+      questions?: Record<string, { type?: string; criteria?: Record<string, string> }>;
+    } | null = null;
+    const quotaStore = new MemoryQuotaStore();
+    const app = createApp({
+      passcode: PASSCODE,
+      quotaStore,
+      ttsClient: new GcpTtsClient(undefined),
+      geminiApiKey: 'test-gemini-key',
+      fetchFn: async (_input, init) => {
+        capturedBody = JSON.parse(String(init?.body)) as typeof capturedBody;
+        return jsonResponse({
+          answers: {
+            page_1: { type: 'choice', choice: 'sheet_music', confidence: 0.98 },
+            page_2: { type: 'choice', choice: 'slides', confidence: 0.85 },
+            page_3: { type: 'choice', choice: 'bible_outline', confidence: 0.97 },
+          },
+        });
+      },
+    });
+
+    const res = await app.request('/api/ai-classify-pages', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pages: [
+          { pageNumber: 1, sampleText: 'G 大調 3/4 G D Em Bm' },
+          { pageNumber: 2, sampleText: '• Milestone one • Milestone two' },
+          { pageNumber: 3, sampleText: '讀經：帖前二 1 壹 牧養人' },
+        ],
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      pages: [
+        { pageNumber: 1, category: 'sheet_music', confidence: 0.98 },
+        { pageNumber: 2, category: 'slides', confidence: 0.85 },
+        { pageNumber: 3, category: 'bible_outline', confidence: 0.97 },
+      ],
+    });
+    assert.equal(capturedBody?.model, 'gemini-decision-2');
+    assert.deepEqual(Object.keys(capturedBody?.questions ?? {}).sort(), [
+      'page_1',
+      'page_2',
+      'page_3',
+    ]);
+    assert.equal(capturedBody?.questions?.page_2?.type, 'choice');
+    assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
+
+    const invalidRes = await app.request('/api/ai-classify-pages', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pages: [] }),
+    });
+    assert.equal(invalidRes.status, 400);
+  });
 });
 
 describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () => {

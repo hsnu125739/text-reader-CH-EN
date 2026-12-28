@@ -325,6 +325,11 @@ export function App() {
         <ReaderView
           doc={activeDoc}
           playerState={playerState}
+          aiAssistEnabled={settings.aiAssistEnabled}
+          skipBibleCitations={settings.skipBibleCitations}
+          onToggleSkipBibleCitations={(next) =>
+            handleSettingsChange({ ...settings, skipBibleCitations: next })
+          }
           aiBusy={aiBusy}
           aiNotice={aiNotice}
           onDismissAiNotice={() => setAiNotice(null)}
@@ -354,6 +359,8 @@ export function App() {
           docs={docs}
           cachedDocIds={cachedDocIds}
           theme={settings.theme}
+          aiAssistEnabled={settings.aiAssistEnabled}
+          perPageClassify={settings.perPageClassify}
           onToggleTheme={() =>
             handleSettingsChange({
               ...settings,
