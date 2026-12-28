@@ -1,0 +1,374 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { BlockRole, DocumentRecord, SentenceItem, TextBlock } from '@reader/shared';
+import type { PlayerState, SleepTimerMode } from '../core/player';
+import { IconBack, IconEdit, IconList, IconSettings, IconSparkle } from './icons';
+import { MiniPlayer } from './MiniPlayer';
+import { TocDrawer } from './TocDrawer';
+
+const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
+  { value: 'h1', label: '主標題 H1' },
+  { value: 'h2', label: '副標題 H2' },
+  { value: 'h3', label: '小標題 H3' },
+  { value: 'body', label: '正文' },
+  { value: 'quote', label: '引言' },
+  { value: 'noise', label: '雜訊／略過' },
+];
+
+interface ReaderViewProps {
+  doc: DocumentRecord;
+  playerState: PlayerState;
+  aiBusy: boolean;
+  aiNotice: { type: 'info' | 'error'; message: string } | null;
+  onDismissAiNotice: () => void;
+  onBack: () => void;
+  onOpenSettings: () => void;
+  onAiClean: () => void;
+  onRestoreRules: () => void;
+  onUpdateBlocks: (blocks: TextBlock[]) => void;
+  onPlaySentence: (sentenceIndex: number) => void;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onRateChange: (rate: number) => void;
+  onSleepTimerChange: (mode: SleepTimerMode) => void;
+  onDismissPlayerError: () => void;
+}
+
+export function ReaderView({
+  doc,
+  playerState,
+  aiBusy,
+  aiNotice,
+  onDismissAiNotice,
+  onBack,
+  onOpenSettings,
+  onAiClean,
+  onRestoreRules,
+  onUpdateBlocks,
+  onPlaySentence,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onRateChange,
+  onSleepTimerChange,
+  onDismissPlayerError,
+}: ReaderViewProps) {
+  const [tocOpen, setTocOpen] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [expandedSkipped, setExpandedSkipped] = useState<Set<string>>(() => new Set());
+  const [autoFollow, setAutoFollow] = useState(true);
+
+  const sentenceRefs = useRef(new Map<number, HTMLSpanElement>());
+  const blockRefs = useRef(new Map<string, HTMLElement>());
+  const programmaticScrollUntil = useRef(0);
+
+  const sentencesByBlock = useMemo(() => {
+    const map = new Map<string, Array<{ item: SentenceItem; pos: number }>>();
+    doc.sentences.forEach((item, pos) => {
+      const list = map.get(item.blockId);
+      if (list) list.push({ item, pos });
+      else map.set(item.blockId, [{ item, pos }]);
+    });
+    return map;
+  }, [doc.sentences]);
+
+  const currentSentence = doc.sentences[playerState.currentIndex] ?? null;
+
+  function scrollToElement(el: HTMLElement | undefined): void {
+    if (!el) return;
+    programmaticScrollUntil.current = Date.now() + 900;
+    const rect = el.getBoundingClientRect();
+    const targetTop = Math.max(0, window.scrollY + rect.top - window.innerHeight * 0.3);
+    window.scrollTo({ top: targetTop, behavior: 'smooth' });
+  }
+
+  // Auto-follow active sentence when playing or index changes
+  useEffect(() => {
+    if (!autoFollow || editMode) return;
+    const el = sentenceRefs.current.get(playerState.currentIndex);
+    if (el) scrollToElement(el);
+  }, [playerState.currentIndex, autoFollow, editMode]);
+
+  // Detect manual user scroll to pause auto-follow
+  useEffect(() => {
+    const pauseFollow = () => {
+      if (Date.now() > programmaticScrollUntil.current && autoFollow) {
+        setAutoFollow(false);
+      }
+    };
+    window.addEventListener('wheel', pauseFollow, { passive: true });
+    window.addEventListener('touchmove', pauseFollow, { passive: true });
+    return () => {
+      window.removeEventListener('wheel', pauseFollow);
+      window.removeEventListener('touchmove', pauseFollow);
+    };
+  }, [autoFollow]);
+
+  function handleJumpToBlock(blockId: string) {
+    const first = sentencesByBlock.get(blockId)?.[0];
+    if (first) {
+      setAutoFollow(true);
+      onPlaySentence(first.pos);
+    }
+    requestAnimationFrame(() => scrollToElement(blockRefs.current.get(blockId)));
+  }
+
+  function updateBlock(blockId: string, patch: Partial<TextBlock>) {
+    const nextBlocks = doc.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b));
+    onUpdateBlocks(nextBlocks);
+  }
+
+  function toggleSkippedPeek(blockId: string) {
+    setExpandedSkipped((prev) => {
+      const next = new Set(prev);
+      if (next.has(blockId)) next.delete(blockId);
+      else next.add(blockId);
+      return next;
+    });
+  }
+
+  return (
+    <div className="reader-shell">
+      <header className="topbar">
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          onClick={onBack}
+          aria-label="返回書架"
+        >
+          <IconBack />
+        </button>
+        <h1 className="topbar-title">{doc.title}</h1>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={() => setTocOpen(true)}
+            aria-label="章節目錄"
+          >
+            <IconList />
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm${editMode ? ' btn-active' : ' btn-ghost'}`}
+            onClick={() => setEditMode((v) => !v)}
+            aria-pressed={editMode}
+            title="編輯／跳過模式"
+          >
+            <IconEdit width={16} height={16} />
+            <span className="hide-xs">{editMode ? '完成編輯' : '編輯／跳過'}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={onOpenSettings}
+            aria-label="設定與額度"
+          >
+            <IconSettings />
+          </button>
+        </div>
+      </header>
+
+      <div className="reader-toolbar-sub">
+        {doc.aiCleaned ? (
+          <button type="button" className="btn btn-sm" onClick={onRestoreRules}>
+            還原規則判斷
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={aiBusy}
+            onClick={onAiClean}
+          >
+            <IconSparkle width={15} height={15} />
+            {aiBusy ? 'AI 整理中…' : 'AI 智慧整理'}
+          </button>
+        )}
+        {doc.sourceFormat === 'pdf' && doc.detectedLayout !== 'horizontal' && (
+          <span className="badge badge-accent">
+            {doc.detectedLayout === 'vertical' ? '已還原直排順序' : '直橫混排已還原'}
+          </span>
+        )}
+      </div>
+
+      {aiNotice && (
+        <div className="reader-toolbar-sub">
+          <div
+            className={`alert ${aiNotice.type === 'error' ? 'alert-error' : 'alert-info'}`}
+            style={{ width: '100%', display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 0 }}
+            role={aiNotice.type === 'error' ? 'alert' : 'status'}
+          >
+            <span>{aiNotice.message}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onDismissAiNotice}
+            >
+              關閉
+            </button>
+          </div>
+        </div>
+      )}
+
+      <article className="reader-article" aria-label={doc.title}>
+        {doc.blocks.map((block) => {
+          if (editMode) {
+            return (
+              <div className="edit-block" key={block.id}>
+                <div className="edit-block-controls">
+                  <select
+                    className="select"
+                    aria-label="區塊角色"
+                    value={block.role}
+                    onChange={(e) => {
+                      const role = e.target.value as BlockRole;
+                      updateBlock(block.id, { role, skipped: role === 'noise' });
+                    }}
+                  >
+                    {ROLE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className={`btn btn-sm${block.skipped ? ' btn-active' : ''}`}
+                    onClick={() => updateBlock(block.id, { skipped: !block.skipped })}
+                  >
+                    {block.skipped ? '已跳過（點此恢復）' : '跳過此段'}
+                  </button>
+                  {block.pageNumber !== undefined && (
+                    <span className="badge">第 {block.pageNumber} 頁</span>
+                  )}
+                </div>
+                <textarea
+                  className="textarea"
+                  style={{ minHeight: 72, fontSize: '0.92rem' }}
+                  aria-label="編輯區塊文字"
+                  value={block.text}
+                  onChange={(e) => updateBlock(block.id, { text: e.target.value })}
+                />
+              </div>
+            );
+          }
+
+          if (block.skipped || block.role === 'noise') {
+            const expanded = expandedSkipped.has(block.id);
+            return (
+              <div className="reader-block" key={block.id}>
+                <div className="skipped-chip">
+                  <span className="skipped-preview">已跳過：{block.text}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => toggleSkippedPeek(block.id)}
+                  >
+                    {expanded ? '收合' : '檢視'}
+                  </button>
+                </div>
+                {expanded && <div className="skipped-full">{block.text}</div>}
+              </div>
+            );
+          }
+
+          const items = sentencesByBlock.get(block.id) ?? [];
+          const content =
+            items.length > 0
+              ? items.map(({ item, pos }) => {
+                  const isActive = pos === playerState.currentIndex;
+                  return (
+                    <span
+                      key={item.id}
+                      ref={(el) => {
+                        if (el) sentenceRefs.current.set(pos, el);
+                        else sentenceRefs.current.delete(pos);
+                      }}
+                      className={`reader-sentence${isActive ? ' reader-sentence--active' : ''}`}
+                      onClick={() => {
+                        setAutoFollow(true);
+                        onPlaySentence(pos);
+                      }}
+                    >
+                      {item.text}
+                    </span>
+                  );
+                })
+              : block.text;
+
+          const registerRef = (el: HTMLElement | null) => {
+            if (el) blockRefs.current.set(block.id, el);
+            else blockRefs.current.delete(block.id);
+          };
+
+          if (block.role === 'h1') {
+            return (
+              <h1 ref={registerRef} className="reader-block reader-block--h1" key={block.id}>
+                {content}
+              </h1>
+            );
+          }
+          if (block.role === 'h2') {
+            return (
+              <h2 ref={registerRef} className="reader-block reader-block--h2" key={block.id}>
+                {content}
+              </h2>
+            );
+          }
+          if (block.role === 'h3') {
+            return (
+              <h3 ref={registerRef} className="reader-block reader-block--h3" key={block.id}>
+                {content}
+              </h3>
+            );
+          }
+          if (block.role === 'quote') {
+            return (
+              <blockquote ref={registerRef} className="reader-block reader-block--quote" key={block.id}>
+                {content}
+              </blockquote>
+            );
+          }
+          return (
+            <p ref={registerRef} className="reader-block" key={block.id}>
+              {content}
+            </p>
+          );
+        })}
+      </article>
+
+      {!autoFollow && !editMode && (
+        <button
+          type="button"
+          className="btn btn-primary follow-fab"
+          onClick={() => {
+            setAutoFollow(true);
+            scrollToElement(sentenceRefs.current.get(playerState.currentIndex));
+          }}
+        >
+          回到目前朗讀處
+        </button>
+      )}
+
+      <TocDrawer
+        open={tocOpen}
+        onClose={() => setTocOpen(false)}
+        doc={doc}
+        currentBlockId={currentSentence?.blockId ?? null}
+        onJumpToBlock={handleJumpToBlock}
+      />
+
+      <MiniPlayer
+        state={playerState}
+        totalSentences={doc.sentences.length}
+        onTogglePlay={onTogglePlay}
+        onPrev={onPrev}
+        onNext={onNext}
+        onRateChange={onRateChange}
+        onSleepTimerChange={onSleepTimerChange}
+        onDismissError={onDismissPlayerError}
+      />
+    </div>
+  );
+}

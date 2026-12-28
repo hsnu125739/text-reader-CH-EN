@@ -1,0 +1,106 @@
+# 文字朗讀器（中英文 PWA）— 驗收標準
+
+> 對應規格：[DESIGN.md](./DESIGN.md)  
+> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-10。
+
+---
+
+## AC-01：Monorepo 骨架與可移植核心
+- **結構**：採 npm workspaces（`shared`、`server`、`web`），前後端共用 `@reader/shared`（`shared/types.ts`）資料模型，欄位單一名稱、無別名或重複欄位。
+- **指令通過**：在專案根目錄執行以下指令均 exit code `0`、無 TypeScript 編譯或型別錯誤：
+  - `npm.cmd run typecheck`
+  - `npm.cmd run build`
+  - `npm.cmd test`
+- **本機開發啟動**：`npm.cmd run dev` 可啟動後端（預設 `http://localhost:8787`，`GET /api/health` 回傳 `200 { "ok": true }`）與前端 Vite（預設 `http://localhost:5173`，`/api` 代理至 `http://localhost:8787`）。
+- **後端可移植性**：`server/src/app.ts`（含 auth / quota / gcp-tts / gemini / fetch-url 核心邏輯）僅使用 Hono 與 Web Standard API（`fetch`、`crypto.subtle`、`TextEncoder`、`URL`），**不得 import Node 專有模組**（如 `node:fs`、`node:http`、`node:path`、`@google-cloud/*`）；Node 專有部分僅限 `server/src/index.ts` 與本機檔案 `QuotaStore` 實作。
+
+## AC-02：通行碼門禁與 SSRF 防護
+- **通行碼 fail-fast**：未設定環境變數 `APP_PASSCODE`（或為空字串／純空白）時，後端啟動必須立即拋錯並以非零結束碼退出，不得無密碼暴露 `/api/*`。
+- **常數時間驗證**：除 `GET /api/health` 外，所有 `/api/*` 端點皆檢查 HTTP Header `X-App-Passcode`；比對使用常數時間比較（防時序攻擊）。缺漏或錯誤時回傳 `401` 與 `{ "error": { "code": "UNAUTHORIZED", "message": "..." } }`。
+- **`POST /api/fetch-url` SSRF 防護**：
+  - 僅允許 `http:` 與 `https:` 協定；`file:`、`ftp:`、`data:`、`javascript:` 等皆回傳 `400/403 URL_BLOCKED`。
+  - 阻擋 `localhost`、`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`0.0.0.0/8`、`::1`、`fc00::/7`、`fe80::/10`、`::ffff:127.0.0.1` 等內網與雲端 metadata 位址（如 `169.254.169.254`、`metadata.google.internal`），回傳 `URL_BLOCKED`。
+  - 轉址（3xx）最多跟隨 **5 次**，每次轉址前**重新驗證**目標 URL；超過上限回傳 `URL_FETCH_FAILED` 或 `URL_BLOCKED`。
+  - 單次抓取逾時上限 **10 秒**。
+  - 回應體積上限 **5 MB**（超限中斷串流並拒絕）。
+  - 僅接受 `text/html`、`application/xhtml+xml`、`text/plain` 內容類型。
+
+## AC-03：三語音等級獨立月度硬鎖（Zero-Billing）
+- **獨立硬上限（免費額度 90%）**：
+  - `wavenet`：`3,600,000` 字元 / 月（官方免費額度 `4,000,000`）
+  - `neural2`：`900,000` 字元 / 月（官方免費額度 `1,000,000`）
+  - `chirp3_hd`：`900,000` 字元 / 月（官方免費額度 `1,000,000`）
+  - 可由環境變數 `TTS_LIMIT_WAVENET`、`TTS_LIMIT_NEURAL2`、`TTS_LIMIT_CHIRP3_HD` 覆寫（例如測試時調低為 `10`）。
+- **台北時間月份鍵**：`QuotaStatus.monthKey` 依 `Asia/Taipei` 時區格式化為 `YYYY-MM`（跨月自動歸零獨立計算）。
+- **併發安全與原子更新**：`QuotaStore.consumeOrReject` 在同一時間多筆並發請求下，累計字元數絕不突破硬上限；本機檔案寫入採原子替換（先寫暫存檔再 rename），避免中斷毀損。
+- **超額阻擋**：當「本月已用 + 本次請求字元數（含 SSML 標籤）」> `hardLimitChars` 時，直接回傳 `429` 與 `{ "error": { "code": "QUOTA_EXCEEDED", "message": "..." } }`，且**上游 GCP TTS API 呼叫次數為 0**。
+- **扣額透明**：`POST /api/tts` 成功回應須含 `X-TTS-Chars-Charged` 與 `X-TTS-Tier-Remaining` Header；`GET /api/quota` 回傳完整 `QuotaStatus`。
+
+## AC-04：瀏覽器端多格式匯入
+- **本地解析零上傳**：匯入 `txt`、`md`、`docx`、`epub`、`pdf` 與直接貼上文字時，**不得**向後端發送檔案上傳請求（Network 僅允許 `/api/fetch-url`、`/api/tts`、`/api/ai-clean`、`/api/voices`、`/api/quota`、`/api/auth/verify`）。
+- **編碼支援**：`txt` 支援 UTF-8 與 Big5（UTF-8 解碼失敗時自動以 `TextDecoder('big5')` 重試）。
+- **格式支援**：
+  - `md`：`# / ## / ###` 轉 `h1 / h2 / h3`，`>` 轉 `quote`，去除連結網址／圖片標記，處理程式碼區塊。
+  - `docx`：透過 `mammoth` 保留 `h1–h3`、`blockquote`、`p` 語意結構。
+  - `epub`：透過 `jszip` 依 `META-INF/container.xml` → OPF `spine` 順序解析 XHTML 章節與標題。
+  - `pdf`：透過 `pdfjs-dist` 逐頁解析（詳見 AC-05）。
+  - 直接貼上：依空行分段並偵測簡易標題行。
+- **友善錯誤提示**：
+  - 上傳舊版 `.doc` 檔立即提示另存為 `.docx` 後再匯入。
+  - 上傳受 DRM 加密的 `.epub`（如 `encryption.xml` 標示內容加密）立即提示不支援 DRM 電子書。
+  - `txt` / 貼上超過 `500,000` 字元時給予分檔建議提示。
+
+## AC-05：PDF 智慧解析與中文直／橫排還原
+- **掃描圖片型 PDF 阻擋**：去除空白後，若全書有效字元總數 **< 30** 或平均每頁有效字元數 **< 15**，立即阻擋匯入並顯示不支援 OCR 的友善提示。
+- **直／橫排自動辨認**：結合旋轉矩陣、相鄰位移向量（`|dy| > |dx| * 1.4` vs `|dx| > |dy| * 1.4`）與軸向群聚度驗證（直排票數 ≥ 60% 且 `colRun >= rowRun * 1.2`）判定每頁方向；全書混排時標記 `mixed`。
+- **直排順序還原**：依 X 座標分欄，欄序**右至左（降冪）**、欄內**上至下（PDF Y 降冪）**，且閱讀介面**統一以橫排顯示**。
+- **橫排雙欄還原與連字號修復**：偵測貫穿頁高 ≥ 50%、寬度 ≥ `2.2 * medianFontSize` 之空白溝；雙欄時跨欄頁頂標題維持最前，先左欄由上至下、再右欄由上至下。英文行尾 `[a-zA-Z]-` 接下行首 `[a-z]` 時移除連字號接合（例如 `infor-` + `mation` → `information`）。
+- **跨頁重複頁首／頁尾與頁碼除噪**：正規化數字為 `{N}` 後，在 **≥ 3 頁且 ≥ 40% 頁面**重複出現之頁頂／頁底 10% 文字，及獨立頁碼樣式（如 `- 12 -`、`12 / 120`、`第 12 頁`、頁頂/頁底純數字），標記 `role: 'noise'`、`skipped: true`。
+- **標題偵測**：依有效內文字級眾數 `bodySize` 偵測短區塊（≤ 60 字、無句末句號）：`>= 1.45×` → `h1`、`>= 1.2×` → `h2`、`>= 1.08×` 且粗體或符合章節樣式 → `h3`。
+
+## AC-06：公開網頁與 Google Docs 匯入
+- **公開網頁去噪**：透過後端 `POST /api/fetch-url` 取得 HTML，前端以 `@mozilla/readability` 抽取正文，濾除 `<nav>`、`<footer>`、`<aside>` 與廣告容器，保留 `h1–h3`、`blockquote`、`p`。
+- **SPA 空殼提示**：若抽取後有效文字長度 **< 120 字元**，提示網頁可能需登入或動態載入，建議手動複製內文貼上。
+- **Google Docs 分享連結**：將 `/document/d/{id}` 轉為 `https://docs.google.com/document/d/{id}/export?format=html` 匯入並保留標題層級；遇 HTTP 401/403 或轉址至 Google 登入頁時，回傳清楚的公開檢視權限提示（「請將分享權限設為『知道連結的任何人可檢視』後重試」）。
+
+## AC-07：手動觸發 Gemini 免費版 AI 智慧整理
+- **僅手動觸發**：匯入任何文件皆**不會**自動呼叫 `/api/ai-clean`；只有使用者在閱讀頁手動點擊「AI 智慧整理」按鈕時才發送請求。
+- **嚴格不改寫原文**：後端呼叫 **Gemini Decisions API**（`POST /v1beta/decisions`，模型 `gemini-decision-2`，0 output tokens），以共享 `input` + 每區塊 `type: "choice"` 問題（`h1 / h2 / h3 / body / quote / noise`）取得分類結果，不生成文字；套用後所有 `TextBlock.text` 與整理前 **100% 一字不差**，僅更新 `role` 與 `skipped`（`noise` 自動設 `skipped: true`）。
+- **省 Token 分批**：每段僅傳 `id`、`currentRole`、`preview`（≤ 160 字元）與 `charCount`，長文件每批最多 80 個區塊。
+- **一鍵還原**：保留每個區塊的 `ruleRole`，提供「還原規則判斷」按鈕可完整回復 AI 整理前的角色與跳過狀態。
+- **限速錯誤映射**：上游 Gemini 回傳 HTTP 429 時，後端映射為 `429 RATE_LIMITED`，前端顯示友善重試／手動跳過提示。
+
+## AC-08：中英分句、混讀與 SSML 抑揚頓挫
+- **分句規則**：
+  - 中文於 `。！？；…` 斷句，閉合引號 `」』”’` 與句末標點黏著不斷開。
+  - 英文於 `. ! ? ;` 斷句，保護常見縮寫（`Mr.`、`Mrs.`、`Dr.`、`e.g.`、`i.e.`、`etc.`、`vs.`、`U.S.`）與小數點（如 `3.14`）。
+  - 單句長度超過上限（中文 **220 字**、英文 **450 字**）時於最近逗號、分號或空白處再切分，確保任何單句送往 Cloud TTS 均低於 **5,000 bytes**。
+- **語系判斷與混讀模式**：
+  - 全文去除標點與數字後，CJK 佔比 ≥ 20% 判為 `zh`，否則 `en`。
+  - `auto_per_sentence`：CJK = 0 且拉丁字母 ≥ 3 → `en`，含 CJK（含中英夾雜短句）→ `zh`。
+  - `document_primary`：全篇統一使用 `primaryLang` 對應聲線。
+- **精簡 SSML**：
+  - 所有文本必先完成 XML 跳脫（`& < > " '`）。
+  - 依 `BlockRole` 套用停頓與語速音調：`h1`（400ms / 92% / -1st / 650ms）、`h2/h3`（280ms / 95% / -0.5st / 450ms）、`quote`（220ms / 94% / 350ms）、`body` 一般句（無額外標籤）、`body` 段落末句（320ms 尾停頓）。
+  - `Chirp 3: HD` 相容保護：不送出不支援的 `pitch` 半音屬性，僅保留 `<break>` 與 `rate`。
+  - 支援 `ssmlEnabled` 開關：關閉時改以 `inputType: "text"` 送出純文字。
+
+## AC-09：播放器引擎、快取、閱讀體驗與 RWD
+- **隨聽隨轉與取消舊請求**：僅合成當前播放句與後方 `prefetchCount`（2 或 3）句，絕不在匯入時預轉整篇；快速跳句或切換文章時透過 `AbortController` 取消進行中的舊請求。
+- **IndexedDB 快取（LRU 200MB）**：快取鍵含 `voiceName`、`ssmlEnabled` 與實際朗讀內容；重聽已快取句與調整倍速時 **API 請求數為 0**；總容量超過 `cacheLimitBytes`（預設 `209,715,200` bytes）時依 `lastAccessedAt` 由舊至新淘汰音訊 Blob（保留文章文字與進度）。
+- **互動與導覽**：
+  - 逐句高亮並自動捲動至視野中上區；使用者手動捲動後暫停自動捲動並顯示「回到目前朗讀處」浮動按鈕。
+  - 點擊任意非跳過句子立即從該句開播。
+  - 章節目錄抽屜列出非跳過 `h1/h2/h3`，點擊可跳轉並捲動。
+  - 即時倍速切換支援 `0.75x / 1.0x / 1.25x / 1.5x / 1.75x / 2.0x`。
+  - 睡眠定時器支援關閉、`15 / 30 / 45 / 60` 分鐘與「本章結束」。
+  - `navigator.mediaSession` 註冊文章標題、來源格式與播放／暫停／上一句／下一句控制。
+- **主題與 RWD**：
+  - 護眼米白（`--bg-page: #FAF6EE`）與深色夜間（`--bg-page: #1A1816`）可一鍵切換並持久化。
+  - `375px` 寬度手機視窗下無水平捲軸／水平溢出（`document.documentElement.scrollWidth <= window.innerWidth`）。
+- **離線與 PWA**：包含中文名稱「文字朗讀器」Web App Manifest（`theme_color: #3F6A58`、`background_color: #FAF6EE`）與 App Shell Service Worker 快取。
+
+## AC-10：測試與實跑驗證
+- **後端測試（`node:test`）**：涵蓋通行碼 fail-fast／常數時間比對、SSRF 各類阻擋與轉址重驗、`QuotaStore` 三語音等級獨立硬鎖／台北時間月份鍵／併發原子性／超額 0 上游呼叫、`/api/ai-clean` Decisions API（`v1beta/decisions`、`gemini-decision-2`、`choice` 問題）429 映射與答案驗證、`/api/tts` `Chirp 3: HD` SSML 相容處理。
+- **前端測試（`vitest`）**：涵蓋 `txt`（UTF-8/Big5）、`md`、`docx`、`epub` 解析、分句／語系／SSML 組裝、Readability 去噪與 SPA 空殼偵測，以及**程式化生成真實 PDF bytes** 測試：中文直排右至左還原、橫排雙欄左→右與連字號修復、跨頁頁首頁尾與頁碼除噪、字級標題偵測、純圖片掃描 PDF 阻擋。
+- **全專案檢查與瀏覽器實跑**：`npm.cmd run typecheck`、`npm.cmd run build`、`npm.cmd test` 全部通過；並啟動本機前後端進行瀏覽器實跑驗證（桌面與 `375px` 手機視窗），確認無 console error 與水平溢出。

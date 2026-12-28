@@ -1,0 +1,209 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import type { VoiceTier } from '@reader/shared';
+import { assertPasscode, verifyPasscode } from './auth.js';
+import { HttpError } from './errors.js';
+import { fetchPublicUrl, type HostResolver } from './fetch-url.js';
+import { GcpTtsClient, sanitizeSsmlForTier } from './gcp-tts.js';
+import { classifyBlocksWithGemini, isValidBlockRole, type AiCleanBlockInput } from './gemini.js';
+import { VOICE_TIERS, type QuotaStore } from './quota-store.js';
+
+export interface AppDeps {
+  passcode: string | undefined;
+  allowedOrigin?: string;
+  quotaStore: QuotaStore;
+  ttsClient: GcpTtsClient;
+  geminiApiKey?: string;
+  geminiModel?: string;
+  fetchFn?: typeof fetch;
+  resolveHostname?: HostResolver;
+  now?: () => Date;
+}
+
+const MAX_TTS_BYTES = 5000;
+const encoder = new TextEncoder();
+const validTiers = new Set<string>(VOICE_TIERS);
+
+async function parseJsonObject(req: Request): Promise<Record<string, unknown>> {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    throw new HttpError(400, 'INVALID_INPUT', '請求內容必須為合法 JSON。');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, 'INVALID_INPUT', '請求內容必須為 JSON 物件。');
+  }
+  return body as Record<string, unknown>;
+}
+
+/** Pure portable Hono app factory (zero node:* imports). */
+export function createApp(deps: AppDeps): Hono {
+  const expectedPasscode = assertPasscode(deps.passcode);
+  const nowFn = deps.now ?? (() => new Date());
+  const origins = deps.allowedOrigin
+    ? deps.allowedOrigin.split(',').map((o) => o.trim()).filter(Boolean)
+    : ['http://localhost:5173'];
+
+  const app = new Hono();
+
+  app.use(
+    '/api/*',
+    cors({
+      origin: origins.length === 1 ? origins[0] : origins,
+      allowMethods: ['GET', 'POST', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'X-App-Passcode'],
+      exposeHeaders: ['X-TTS-Chars-Charged', 'X-TTS-Tier-Remaining'],
+    })
+  );
+
+  app.onError((err, c) => {
+    if (err instanceof HttpError) {
+      return c.json({ error: { code: err.code, message: err.message } }, err.status);
+    }
+    return c.json(
+      { error: { code: 'UPSTREAM_ERROR', message: '伺服器處理請求時發生未預期錯誤。' } },
+      500
+    );
+  });
+
+  app.get('/api/health', (c) => c.json({ ok: true }));
+
+  app.use('/api/*', async (c, next) => {
+    if (c.req.path === '/api/health') return next();
+    const provided = c.req.header('X-App-Passcode');
+    if (!verifyPasscode(expectedPasscode, provided)) {
+      throw new HttpError(401, 'UNAUTHORIZED', '通行碼錯誤或未提供。');
+    }
+    return next();
+  });
+
+  app.post('/api/auth/verify', (c) => c.json({ ok: true }));
+
+  app.get('/api/quota', async (c) => {
+    const status = await deps.quotaStore.getStatus(nowFn());
+    return c.json(status);
+  });
+
+  app.get('/api/voices', async (c) => {
+    const result = await deps.ttsClient.listVoices();
+    return c.json(result);
+  });
+
+  app.post('/api/fetch-url', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    if (typeof body.url !== 'string' || body.url.trim().length === 0) {
+      throw new HttpError(400, 'INVALID_INPUT', '請提供有效的 url 欄位。');
+    }
+    const result = await fetchPublicUrl(body.url.trim(), {
+      fetchFn: deps.fetchFn,
+      resolveHostname: deps.resolveHostname,
+    });
+    return c.json(result);
+  });
+
+  app.post('/api/tts', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    const { inputType, content, voiceName, languageCode, tier } = body;
+
+    if (inputType !== 'ssml' && inputType !== 'text') {
+      throw new HttpError(400, 'INVALID_INPUT', 'inputType 必須為 ssml 或 text。');
+    }
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      throw new HttpError(400, 'INVALID_INPUT', 'content 不可為空。');
+    }
+    if (typeof voiceName !== 'string' || voiceName.trim().length === 0) {
+      throw new HttpError(400, 'INVALID_INPUT', 'voiceName 不可為空。');
+    }
+    if (typeof languageCode !== 'string' || languageCode.trim().length === 0) {
+      throw new HttpError(400, 'INVALID_INPUT', 'languageCode 不可為空。');
+    }
+    if (typeof tier !== 'string' || !validTiers.has(tier)) {
+      throw new HttpError(400, 'INVALID_INPUT', 'tier 必須為 wavenet、neural2 或 chirp3_hd。');
+    }
+
+    const voiceTier = tier as VoiceTier;
+    const effectiveContent = inputType === 'ssml' ? sanitizeSsmlForTier(content, voiceTier) : content;
+    if (encoder.encode(effectiveContent).byteLength > MAX_TTS_BYTES) {
+      throw new HttpError(400, 'INVALID_INPUT', `單次 TTS 內容不可超過 ${MAX_TTS_BYTES} bytes。`);
+    }
+
+    if (!deps.ttsClient.isConfigured()) {
+      throw new HttpError(
+        500,
+        'CONFIG_MISSING',
+        '尚未設定 GCP Cloud TTS 憑證（GCP_SA_KEY_PATH / GCP_SA_KEY_JSON）。'
+      );
+    }
+
+    const charCount = [...effectiveContent].length;
+    const reservation = await deps.quotaStore.consumeOrReject(voiceTier, charCount, nowFn());
+    if (!reservation.ok) {
+      throw new HttpError(
+        429,
+        'QUOTA_EXCEEDED',
+        `本月 ${voiceTier} 免費額度安全上限已達標，已鎖定合成。`
+      );
+    }
+
+    let audio: Uint8Array;
+    try {
+      audio = await deps.ttsClient.synthesize({
+        inputType,
+        content: effectiveContent,
+        voiceName: voiceName.trim(),
+        languageCode: languageCode.trim(),
+        tier: voiceTier,
+      });
+    } catch (err) {
+      await deps.quotaStore.refund(reservation.monthKey, voiceTier, charCount);
+      throw err;
+    }
+
+    return new Response(audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer, {
+      status: 200,
+      headers: {
+        'Content-Type': 'audio/mpeg',
+        'X-TTS-Chars-Charged': String(charCount),
+        'X-TTS-Tier-Remaining': String(reservation.remainingChars),
+      },
+    });
+  });
+
+  app.post('/api/ai-clean', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    if (!Array.isArray(body.blocks)) {
+      throw new HttpError(400, 'INVALID_INPUT', 'blocks 必須為陣列。');
+    }
+
+    const blocks: AiCleanBlockInput[] = body.blocks.map((item) => {
+      if (!item || typeof item !== 'object') {
+        throw new HttpError(400, 'INVALID_INPUT', 'blocks 元素格式錯誤。');
+      }
+      const { id, currentRole, preview, charCount } = item as Record<string, unknown>;
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new HttpError(400, 'INVALID_INPUT', '區塊缺少有效 id。');
+      }
+      if (!isValidBlockRole(currentRole)) {
+        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 currentRole 無效。`);
+      }
+      if (typeof preview !== 'string') {
+        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 缺少有效 preview。`);
+      }
+      if (typeof charCount !== 'number' || !Number.isFinite(charCount) || charCount < 0) {
+        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 charCount 無效。`);
+      }
+      return { id, currentRole, preview, charCount };
+    });
+
+    const decisions = await classifyBlocksWithGemini(blocks, {
+      apiKey: deps.geminiApiKey,
+      model: deps.geminiModel,
+      fetchFn: deps.fetchFn,
+    });
+    await deps.quotaStore.incrementAiRequests(nowFn());
+    return c.json({ decisions });
+  });
+
+  return app;
+}

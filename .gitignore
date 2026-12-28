@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+server/data/
+*.local
+/*.json
+!package.json
+!package-lock.json
+!tsconfig.base.json
+credentials/
+*-sa.json
+*service-account*.json

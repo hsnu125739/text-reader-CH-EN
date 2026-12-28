@@ -1,0 +1,271 @@
+import type { VoiceTier } from '@reader/shared';
+import { HttpError } from './errors.js';
+
+export interface ServiceAccountKey {
+  client_email: string;
+  private_key: string;
+  token_uri?: string;
+}
+
+export interface VoiceInfo {
+  name: string;
+  languageCode: 'cmn-TW' | 'en-US';
+  tier: VoiceTier;
+  ssmlGender: string;
+}
+
+export interface VoicesResponse {
+  voices: VoiceInfo[];
+  source: 'gcp' | 'fallback';
+}
+
+export interface TtsSynthesizeRequest {
+  inputType: 'ssml' | 'text';
+  content: string;
+  voiceName: string;
+  languageCode: string;
+  tier: VoiceTier;
+}
+
+const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
+const TTS_ENDPOINT = 'https://texttospeech.googleapis.com/v1/text:synthesize';
+const VOICES_ENDPOINT = 'https://texttospeech.googleapis.com/v1/voices';
+const VOICES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const encoder = new TextEncoder();
+
+export const DEFAULT_VOICES: readonly VoiceInfo[] = [
+  { name: 'cmn-TW-Wavenet-A', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'FEMALE' },
+  { name: 'cmn-TW-Wavenet-B', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-TW-Wavenet-C', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'en-US-Wavenet-D', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'en-US-Wavenet-F', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'FEMALE' },
+  { name: 'en-US-Neural2-C', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'FEMALE' },
+  { name: 'en-US-Neural2-D', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'MALE' },
+];
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function pemToDer(pem: string): ArrayBuffer {
+  const stripped = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const bytes = base64ToBytes(stripped);
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+/**
+ * Strip unsupported SSML pitch attributes for Chirp 3: HD voices.
+ * Unwraps empty <prosody> tags so Google TTS never rejects leftover attributes.
+ */
+export function sanitizeSsmlForTier(content: string, tier: VoiceTier): string {
+  if (tier !== 'chirp3_hd') return content;
+  const cleaned = content.replace(
+    /<prosody\b([^>]*)>([\s\S]*?)<\/prosody>/gi,
+    (_full, attrs: string, inner: string) => {
+      const nextAttrs = attrs.replace(/\s+pitch\s*=\s*(?:"[^"]*"|'[^']*')/gi, '').trim();
+      return nextAttrs.length > 0 ? `<prosody ${nextAttrs}>${inner}</prosody>` : inner;
+    }
+  );
+  return cleaned;
+}
+
+function detectVoiceTier(name: string): VoiceTier | null {
+  const lower = name.toLowerCase();
+  if (lower.includes('chirp3-hd') || lower.includes('chirp3_hd')) return 'chirp3_hd';
+  if (lower.includes('neural2')) return 'neural2';
+  if (lower.includes('wavenet')) return 'wavenet';
+  return null;
+}
+
+export function parseServiceAccountKey(jsonStr: string | undefined): ServiceAccountKey | undefined {
+  if (!jsonStr || jsonStr.trim() === '') return undefined;
+  const parsed = JSON.parse(jsonStr) as Partial<ServiceAccountKey>;
+  if (!parsed.client_email || !parsed.private_key) {
+    throw new Error('GCP_SA_KEY_JSON 缺少必要的 client_email 或 private_key 欄位。');
+  }
+  return {
+    client_email: parsed.client_email,
+    private_key: parsed.private_key,
+    token_uri: parsed.token_uri || DEFAULT_TOKEN_URI,
+  };
+}
+
+export class GcpTtsClient {
+  private cachedToken: { value: string; expiresAtMs: number } | null = null;
+  private tokenInFlight: Promise<string> | null = null;
+  private cachedVoices: { value: VoiceInfo[]; expiresAtMs: number } | null = null;
+  private importedKey: Promise<CryptoKey> | null = null;
+
+  constructor(
+    private readonly saKey: ServiceAccountKey | undefined,
+    private readonly fetchFn: typeof fetch = fetch,
+    private readonly nowMs: () => number = () => Date.now()
+  ) {}
+
+  isConfigured(): boolean {
+    return this.saKey !== undefined;
+  }
+
+  private getSigningKey(): Promise<CryptoKey> {
+    if (!this.importedKey) {
+      if (!this.saKey) throw new HttpError(500, 'CONFIG_MISSING', '尚未設定 GCP Service Account 金鑰。');
+      const der = pemToDer(this.saKey.private_key);
+      this.importedKey = crypto.subtle.importKey(
+        'pkcs8',
+        der,
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['sign']
+      );
+    }
+    return this.importedKey;
+  }
+
+  private async getAccessToken(): Promise<string> {
+    if (!this.saKey) {
+      throw new HttpError(500, 'CONFIG_MISSING', '尚未設定 GCP Cloud TTS 憑證（GCP_SA_KEY_PATH / GCP_SA_KEY_JSON）。');
+    }
+    const now = this.nowMs();
+    if (this.cachedToken && now < this.cachedToken.expiresAtMs - 60_000) {
+      return this.cachedToken.value;
+    }
+    if (this.tokenInFlight) return this.tokenInFlight;
+
+    this.tokenInFlight = (async () => {
+      const iat = Math.floor(now / 1000);
+      const tokenUri = this.saKey!.token_uri ?? DEFAULT_TOKEN_URI;
+      const header = base64UrlEncode(encoder.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+      const claim = base64UrlEncode(
+        encoder.encode(
+          JSON.stringify({
+            iss: this.saKey!.client_email,
+            scope: 'https://www.googleapis.com/auth/cloud-platform',
+            aud: tokenUri,
+            iat,
+            exp: iat + 3600,
+          })
+        )
+      );
+      const unsigned = `${header}.${claim}`;
+      const key = await this.getSigningKey();
+      const sigBuf = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, encoder.encode(unsigned));
+      const jwt = `${unsigned}.${base64UrlEncode(new Uint8Array(sigBuf))}`;
+
+      const res = await this.fetchFn(tokenUri, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
+      });
+      if (!res.ok) {
+        const detail = await res.text();
+        throw new HttpError(502, 'UPSTREAM_ERROR', `GCP OAuth 換發權杖失敗（HTTP ${res.status}）：${detail.slice(0, 200)}`);
+      }
+      const data = (await res.json()) as { access_token?: string; expires_in?: number };
+      if (!data.access_token) {
+        throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP OAuth 回應缺少 access_token。');
+      }
+      this.cachedToken = {
+        value: data.access_token,
+        expiresAtMs: this.nowMs() + (data.expires_in ?? 3600) * 1000,
+      };
+      return data.access_token;
+    })().finally(() => {
+      this.tokenInFlight = null;
+    });
+
+    return this.tokenInFlight;
+  }
+
+  async synthesize(req: TtsSynthesizeRequest): Promise<Uint8Array> {
+    const token = await this.getAccessToken();
+    const body = {
+      input: req.inputType === 'ssml' ? { ssml: req.content } : { text: req.content },
+      voice: {
+        languageCode: req.languageCode,
+        name: req.voiceName,
+      },
+      audioConfig: {
+        audioEncoding: 'MP3',
+        sampleRateHertz: 24000,
+      },
+    };
+
+    const res = await this.fetchFn(TTS_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new HttpError(502, 'UPSTREAM_ERROR', `GCP Cloud TTS 合成失敗（HTTP ${res.status}）：${detail.slice(0, 200)}`);
+    }
+
+    const data = (await res.json()) as { audioContent?: string };
+    if (!data.audioContent) {
+      throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP Cloud TTS 回應缺少 audioContent。');
+    }
+    return base64ToBytes(data.audioContent);
+  }
+
+  async listVoices(): Promise<VoicesResponse> {
+    if (!this.isConfigured()) {
+      return { voices: [...DEFAULT_VOICES], source: 'fallback' };
+    }
+    const now = this.nowMs();
+    if (this.cachedVoices && now < this.cachedVoices.expiresAtMs) {
+      return { voices: this.cachedVoices.value, source: 'gcp' };
+    }
+
+    const token = await this.getAccessToken();
+    const res = await this.fetchFn(VOICES_ENDPOINT, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new HttpError(502, 'UPSTREAM_ERROR', `取得 GCP 聲線清單失敗（HTTP ${res.status}）：${detail.slice(0, 200)}`);
+    }
+
+    const data = (await res.json()) as {
+      voices?: Array<{ name: string; languageCodes?: string[]; ssmlGender?: string }>;
+    };
+    const filtered: VoiceInfo[] = [];
+    for (const v of data.voices ?? []) {
+      const tier = detectVoiceTier(v.name);
+      if (!tier) continue;
+      const lang = v.languageCodes?.find((l) => l === 'cmn-TW' || l === 'en-US') as
+        | 'cmn-TW'
+        | 'en-US'
+        | undefined;
+      if (!lang) continue;
+      filtered.push({
+        name: v.name,
+        languageCode: lang,
+        tier,
+        ssmlGender: v.ssmlGender ?? 'NEUTRAL',
+      });
+    }
+    filtered.sort((a, b) => a.languageCode.localeCompare(b.languageCode) || a.name.localeCompare(b.name));
+    this.cachedVoices = { value: filtered, expiresAtMs: now + VOICES_CACHE_TTL_MS };
+    return { voices: filtered, source: 'gcp' };
+  }
+}

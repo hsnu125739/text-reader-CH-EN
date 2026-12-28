@@ -1,0 +1,332 @@
+import type {
+  MixedLangMode,
+  SentenceItem,
+  SentenceLang,
+  TextBlock,
+} from '@reader/shared';
+import { cleanTextForSpeech } from './cleaner';
+
+const CJK_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/g;
+const LATIN_RE = /[A-Za-z]/g;
+
+const MAX_ZH_CHARS = 220;
+const MAX_EN_CHARS = 450;
+const MAX_UTF8_BYTES = 4500;
+
+/** 常見英文縮寫（句點不應觸發斷句） */
+const EN_ABBREVIATIONS = new Set([
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'prof',
+  'sr',
+  'jr',
+  'st',
+  'vs',
+  'etc',
+  'fig',
+  'no',
+  'vol',
+  'inc',
+  'ltd',
+  'co',
+  'e.g',
+  'i.e',
+  'u.s',
+  'u.k',
+  'u.n',
+  'ph.d',
+  'a.m',
+  'p.m',
+]);
+
+const CLOSING_QUOTES = new Set(['」', '』', '”', '’', '"', "'", '）', ')', '】', '》', '〉', ']']);
+const ZH_TERMINATORS = new Set(['。', '！', '？', '；', '…']);
+const EN_TERMINATORS = new Set(['.', '!', '?', ';']);
+
+const utf8Encoder = new TextEncoder();
+
+function countMatches(text: string, re: RegExp): number {
+  const matches = text.match(re);
+  return matches ? matches.length : 0;
+}
+
+/**
+ * 判斷全文主語言：去除標點與數字後，CJK 佔比 >= 20% 判為 'zh'，否則 'en'。
+ */
+export function detectPrimaryLang(blocks: TextBlock[]): SentenceLang {
+  const activeBlocks = blocks.filter((b) => !b.skipped && b.role !== 'noise');
+  const source = activeBlocks.length > 0 ? activeBlocks : blocks;
+
+  let cjkCount = 0;
+  let latinCount = 0;
+  for (const block of source) {
+    cjkCount += countMatches(block.text, CJK_RE);
+    latinCount += countMatches(block.text, LATIN_RE);
+  }
+
+  const total = cjkCount + latinCount;
+  if (total === 0) return 'zh';
+  return cjkCount / total >= 0.2 ? 'zh' : 'en';
+}
+
+/**
+ * 依混讀模式判斷單句語系。
+ */
+export function detectSentenceLang(
+  text: string,
+  primaryLang: SentenceLang,
+  mixedLangMode: MixedLangMode
+): SentenceLang {
+  if (mixedLangMode === 'document_primary') {
+    return primaryLang;
+  }
+
+  const cjkCount = countMatches(text, CJK_RE);
+  const latinCount = countMatches(text, LATIN_RE);
+
+  if (cjkCount === 0 && latinCount >= 3) {
+    return 'en';
+  }
+  if (cjkCount > 0) {
+    return 'zh';
+  }
+  return primaryLang;
+}
+
+/**
+ * 預估單句朗讀秒數：中文 4.2 字/秒、英文 2.6 詞/秒。
+ */
+export function estimateSentenceSeconds(text: string, lang: SentenceLang): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+
+  if (lang === 'zh') {
+    const chars = trimmed.replace(/\s+/g, '').length;
+    return Math.max(0.5, Number((chars / 4.2).toFixed(2)));
+  }
+
+  const words = trimmed.split(/\s+/).filter(Boolean).length;
+  return Math.max(0.5, Number((words / 2.6).toFixed(2)));
+}
+
+function isProtectedPeriod(text: string, dotIndex: number): boolean {
+  const prev = dotIndex > 0 ? text[dotIndex - 1] : '';
+  const next = dotIndex + 1 < text.length ? text[dotIndex + 1] : '';
+
+  // 小數點或版本號（如 3.14、v1.2）
+  if (/\d/.test(prev) && /\d/.test(next)) {
+    return true;
+  }
+
+  // 英文省略號（...）交由迴圈往後吃掉
+  if (next === '.') {
+    return true;
+  }
+
+  // 句點後直接接字母或數字（如 e.g.、U.S.、domain.com）不斷句
+  if (/[A-Za-z0-9]/.test(next)) {
+    return true;
+  }
+
+  // 提取句點前的詞（可包含內部句點，如 e.g、U.S、Ph.D）
+  let start = dotIndex - 1;
+  while (start >= 0 && /[A-Za-z.]/.test(text[start])) {
+    start--;
+  }
+  const token = text.slice(start + 1, dotIndex).toLowerCase();
+  if (!token) return false;
+
+  if (EN_ABBREVIATIONS.has(token)) {
+    return true;
+  }
+
+  // 單一英文縮寫字母（如 J. K. Rowling）
+  if (/^[a-z]$/.test(token)) {
+    return true;
+  }
+
+  // 多段單字母縮寫（如 u.s.a）
+  if (/^(?:[a-z]\.)+[a-z]$/.test(token)) {
+    return true;
+  }
+
+  return false;
+}
+
+function splitLongSegment(segment: string): string[] {
+  const hasCjk = countMatches(segment, CJK_RE) > 0;
+  const maxChars = hasCjk ? MAX_ZH_CHARS : MAX_EN_CHARS;
+
+  const result: string[] = [];
+  let remaining = segment.trim();
+
+  while (
+    remaining.length > maxChars ||
+    utf8Encoder.encode(remaining).length > MAX_UTF8_BYTES
+  ) {
+    let limit = Math.min(remaining.length, maxChars);
+    while (limit > 1 && utf8Encoder.encode(remaining.slice(0, limit)).length > MAX_UTF8_BYTES) {
+      limit = Math.floor(limit * 0.85);
+    }
+
+    const minCut = Math.floor(limit * 0.4);
+    let cutAt = -1;
+
+    // 優先於逗號、頓號、分號、冒號切分
+    for (let i = limit; i >= minCut; i--) {
+      const ch = remaining[i - 1];
+      if (ch === '，' || ch === '、' || ch === '；' || ch === '：' || ch === ',' || ch === ';' || ch === ':') {
+        cutAt = i;
+        break;
+      }
+    }
+
+    // 其次於空白切分
+    if (cutAt === -1) {
+      for (let i = limit; i >= minCut; i--) {
+        if (/\s/.test(remaining[i - 1])) {
+          cutAt = i;
+          break;
+        }
+      }
+    }
+
+    if (cutAt === -1) {
+      cutAt = limit;
+    }
+
+    // 避免切斷代理對（surrogate pair）
+    if (cutAt < remaining.length) {
+      const code = remaining.charCodeAt(cutAt - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        cutAt--;
+      }
+    }
+
+    const head = remaining.slice(0, cutAt).trim();
+    if (head) result.push(head);
+    remaining = remaining.slice(cutAt).trim();
+  }
+
+  if (remaining) result.push(remaining);
+  return result;
+}
+
+/**
+ * 將一段文字切分為符合長度上限的句子清單。
+ * - 中文於 。！？；… 斷句，閉合引號黏著句末
+ * - 英文於 . ! ? ; 斷句，保護縮寫與小數點
+ * - 超過上限（中 220 字 / 英 450 字 / 4500 UTF-8 bytes）自動再切分
+ */
+export function splitTextIntoSentences(text: string): string[] {
+  const normalized = text.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return [];
+
+  const rawSentences: string[] = [];
+  let start = 0;
+  let i = 0;
+
+  while (i < normalized.length) {
+    const ch = normalized[i];
+    let isEnd = false;
+
+    if (ZH_TERMINATORS.has(ch)) {
+      isEnd = true;
+    } else if (EN_TERMINATORS.has(ch)) {
+      if (ch === '.') {
+        isEnd = !isProtectedPeriod(normalized, i);
+      } else {
+        isEnd = true;
+      }
+    } else if (ch === '\n') {
+      isEnd = true;
+    }
+
+    if (!isEnd) {
+      i++;
+      continue;
+    }
+
+    // 合併連續結尾標點（如 ！？、……、...）
+    let end = i + 1;
+    if (ch !== '\n') {
+      while (
+        end < normalized.length &&
+        (ZH_TERMINATORS.has(normalized[end]) || EN_TERMINATORS.has(normalized[end]))
+      ) {
+        end++;
+      }
+      // 保留緊隨句末標點的閉合引號與右括號
+      while (end < normalized.length && CLOSING_QUOTES.has(normalized[end])) {
+        end++;
+      }
+    }
+
+    const chunk = normalized.slice(start, end).trim();
+    if (chunk) {
+      rawSentences.push(chunk);
+    }
+
+    while (end < normalized.length && /\s/.test(normalized[end])) {
+      end++;
+    }
+    start = end;
+    i = end;
+  }
+
+  if (start < normalized.length) {
+    const tail = normalized.slice(start).trim();
+    if (tail) rawSentences.push(tail);
+  }
+
+  const finalSentences: string[] = [];
+  for (const s of rawSentences) {
+    finalSentences.push(...splitLongSegment(s));
+  }
+  return finalSentences;
+}
+
+/**
+ * 從 TextBlock[] 重建完整朗讀句子列表與預估總秒數。
+ */
+export function buildSentencesFromBlocks(
+  blocks: TextBlock[],
+  primaryLang: SentenceLang,
+  mixedLangMode: MixedLangMode
+): { sentences: SentenceItem[]; totalEstimatedSeconds: number } {
+  const sentences: SentenceItem[] = [];
+  let totalSeconds = 0;
+
+  for (const block of blocks) {
+    if (block.skipped) continue;
+
+    const parts = splitTextIntoSentences(block.text).filter(
+      (part) => cleanTextForSpeech(part).length > 0
+    );
+
+    parts.forEach((part, partIndex) => {
+      const speakable = cleanTextForSpeech(part);
+      const lang = detectSentenceLang(speakable, primaryLang, mixedLangMode);
+      const estimatedSeconds = estimateSentenceSeconds(speakable, lang);
+      totalSeconds += estimatedSeconds;
+
+      sentences.push({
+        id: `${block.id}-s${partIndex}`,
+        blockId: block.id,
+        index: sentences.length,
+        text: part,
+        lang,
+        role: block.role,
+        isBlockEnd: partIndex === parts.length - 1,
+        estimatedSeconds,
+      });
+    });
+  }
+
+  return {
+    sentences,
+    totalEstimatedSeconds: Number(totalSeconds.toFixed(2)),
+  };
+}

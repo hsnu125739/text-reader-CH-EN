@@ -1,0 +1,22 @@
+name = "text-reader-api"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "text-reader-quota"
+database_id = "f4b5260f-5efb-419b-bdce-ce7f594a21af"
+migrations_dir = "migrations"
+
+[vars]
+# 部署前請填入 GitHub Pages 網域（例：https://your-name.github.io）
+ALLOWED_ORIGIN = "https://hsnu125739.github.io"
+GEMINI_MODEL = "gemini-decision-2"
+TTS_LIMIT_WAVENET = "3600000"
+TTS_LIMIT_NEURAL2 = "900000"
+TTS_LIMIT_CHIRP3_HD = "900000"
+
+# 機密請僅透過 `wrangler secret put` 設定，切勿寫入此檔：
+# - APP_PASSCODE
+# - GCP_SA_KEY_JSON
+# - GEMINI_API_KEY

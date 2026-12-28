@@ -1,0 +1,298 @@
+import JSZip from 'jszip';
+import { describe, expect, it } from 'vitest';
+import { parseFetchedHtml, parseLocalFile, parsePastedText } from '../src/core/pipeline';
+
+function makeFile(data: BlobPart, name: string, type = ''): File {
+  return new File([data], name, { type });
+}
+
+async function createMinimalDocxBuffer(): Promise<ArrayBuffer> {
+  const zip = new JSZip();
+  zip.file(
+    '[Content_Types].xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/>
+      <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+    </Types>`
+  );
+  zip.file(
+    '_rels/.rels',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+    </Relationships>`
+  );
+  zip.file(
+    'word/styles.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>
+      <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>
+      <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/></w:style>
+    </w:styles>`
+  );
+  zip.file(
+    'word/document.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>文件主標題</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>副標題區塊</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr><w:r><w:t>這是一段引言文字。</w:t></w:r></w:p>
+        <w:p><w:r><w:t>這是正文內容，保留完整語意結構。</w:t></w:r></w:p>
+      </w:body>
+    </w:document>`
+  );
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+
+async function createMinimalEpubBuffer(options?: {
+  drm?: boolean;
+  fontObfuscationOnly?: boolean;
+}): Promise<ArrayBuffer> {
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip');
+  zip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+      <rootfiles>
+        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+      </rootfiles>
+    </container>`
+  );
+
+  if (options?.drm) {
+    zip.file(
+      'META-INF/encryption.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+        <enc:EncryptedData>
+          <enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/>
+          <enc:CipherData><enc:CipherReference URI="OEBPS/ch1.xhtml"/></enc:CipherData>
+        </enc:EncryptedData>
+      </encryption>`
+    );
+  } else if (options?.fontObfuscationOnly) {
+    zip.file(
+      'META-INF/encryption.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+        <enc:EncryptedData>
+          <enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+          <enc:CipherData><enc:CipherReference URI="OEBPS/fonts/custom.ttf"/></enc:CipherData>
+        </enc:EncryptedData>
+      </encryption>`
+    );
+  }
+
+  zip.file(
+    'OEBPS/content.opf',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:title>測試電子書</dc:title>
+      </metadata>
+      <manifest>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest>
+      <spine>
+        <itemref idref="ch1"/>
+        <itemref idref="ch2"/>
+      </spine>
+    </package>`
+  );
+
+  zip.file(
+    'OEBPS/ch1.xhtml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <html xmlns="http://www.w3.org/1999/xhtml">
+      <body>
+        <h1>第一章 啟程</h1>
+        <p>這是第一章的內容。</p>
+      </body>
+    </html>`
+  );
+  zip.file(
+    'OEBPS/ch2.xhtml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <html xmlns="http://www.w3.org/1999/xhtml">
+      <body>
+        <h2>第二章 探索</h2>
+        <blockquote>名言佳句在此。</blockquote>
+        <p>這是第二章的正文。</p>
+      </body>
+    </html>`
+  );
+
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+
+describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
+  it('TXT 支援 UTF-8、Big5、簡易標題偵測、裝飾線除噪與 500,000 字上限', async () => {
+    const utf8Text = [
+      '第一章 導論',
+      '',
+      '這是第一段正文。',
+      '',
+      '──────────',
+      '',
+      '一、背景說明',
+      '',
+      '這是第二段正文。',
+    ].join('\n');
+
+    const utf8Doc = await parseLocalFile(makeFile(utf8Text, 'notes.txt', 'text/plain'));
+    expect(utf8Doc.sourceFormat).toBe('txt');
+    expect(utf8Doc.blocks.map((b) => b.role)).toEqual(['h1', 'body', 'noise', 'h2', 'body']);
+    expect(utf8Doc.blocks[2].skipped).toBe(true);
+
+    // Big5 編碼位元組：「中文測試」= A4 A4 A4 E5 B4 FA B8 D5
+    const big5Bytes = new Uint8Array([0xa4, 0xa4, 0xa4, 0xe5, 0xb4, 0xfa, 0xb8, 0xd5]);
+    const big5Doc = await parseLocalFile(makeFile(big5Bytes, 'legacy-big5.txt'));
+    expect(big5Doc.blocks[0].text).toBe('中文測試');
+
+    // 超過 500,000 字元提示分檔
+    expect(() => parsePastedText('字'.repeat(500_001))).toThrow(/500,000|分/);
+
+    // 直接貼上支援簡易 Markdown 標題前綴（# / ## / ###）並去除前導 #
+    const pastedMd = parsePastedText(
+      '# 主標題\n\n## 副標題\n\n### 三級標題\n\n這是一段中英混排正文，含 API 說明。'
+    );
+    expect(pastedMd.title).toBe('主標題');
+    expect(pastedMd.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '主標題'],
+      ['h2', '副標題'],
+      ['h3', '三級標題'],
+      ['body', '這是一段中英混排正文，含 API 說明。'],
+    ]);
+  });
+
+  it('Markdown 正確映射 h1-h3、quote、移除圖片與連結 URL、跳過程式碼區塊', async () => {
+    const md = [
+      '# 主標題',
+      '',
+      '## 次標題',
+      '',
+      '### 三級標題',
+      '',
+      '> 這是引言內容',
+      '',
+      '請參考 [官方文件](https://example.com/very/long/path) 以及 ![示意圖](https://example.com/img.png) 說明。',
+      '',
+      '```ts',
+      'const secretCode = 42;',
+      'console.log(secretCode);',
+      '```',
+      '',
+      '結尾正文。',
+    ].join('\n');
+
+    const doc = await parseLocalFile(makeFile(md, 'guide.md', 'text/markdown'));
+    expect(doc.sourceFormat).toBe('md');
+    expect(doc.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '主標題'],
+      ['h2', '次標題'],
+      ['h3', '三級標題'],
+      ['quote', '這是引言內容'],
+      ['body', '請參考 官方文件 以及 說明。'],
+      ['body', '結尾正文。'],
+    ]);
+  });
+
+  it('DOCX 保留語意結構，舊版 .doc 立即給予轉檔友善錯誤', async () => {
+    await expect(
+      parseLocalFile(makeFile(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0]), 'old.doc'))
+    ).rejects.toThrow(/另存為 \.docx/);
+
+    const docxBuffer = await createMinimalDocxBuffer();
+    const doc = await parseLocalFile(makeFile(docxBuffer, 'sample.docx'));
+    expect(doc.sourceFormat).toBe('docx');
+    expect(doc.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '文件主標題'],
+      ['h2', '副標題區塊'],
+      ['quote', '這是一段引言文字。'],
+      ['body', '這是正文內容，保留完整語意結構。'],
+    ]);
+  });
+
+  it('EPUB 依 spine 順序解析章節、攔截 DRM 加密並放行僅字型混淆檔案', async () => {
+    const epubBuf = await createMinimalEpubBuffer();
+    const doc = await parseLocalFile(makeFile(epubBuf, 'book.epub'));
+    expect(doc.title).toBe('測試電子書');
+    expect(doc.blocks.map((b) => [b.pageNumber, b.role, b.text])).toEqual([
+      [1, 'h1', '第一章 啟程'],
+      [1, 'body', '這是第一章的內容。'],
+      [2, 'h2', '第二章 探索'],
+      [2, 'quote', '名言佳句在此。'],
+      [2, 'body', '這是第二章的正文。'],
+    ]);
+
+    const drmBuf = await createMinimalEpubBuffer({ drm: true });
+    await expect(parseLocalFile(makeFile(drmBuf, 'drm.epub'))).rejects.toThrow(
+      /不支援受 DRM 保護的電子書/
+    );
+
+    const fontOnlyBuf = await createMinimalEpubBuffer({ fontObfuscationOnly: true });
+    const fontDoc = await parseLocalFile(makeFile(fontOnlyBuf, 'font-obf.epub'));
+    expect(fontDoc.blocks.length).toBe(5);
+  });
+
+  it('HTML Readability 去噪、SPA 空殼偵測與 Google Docs 語意提取', () => {
+    const articleHtml = `<!doctype html>
+      <html>
+        <head><title>科技專欄</title></head>
+        <body>
+          <nav><a href="/">首頁導覽列連結</a><a href="/about">關於我們</a></nav>
+          <aside class="sidebar">熱門廣告推薦內容請立即購買</aside>
+          <main>
+            <article>
+              <h1>深層閱讀的未來</h1>
+              <p>在資訊過載的時代，透過語音朗讀搭配護眼閱讀排版，可以大幅降低雙眼疲勞，讓長篇文章的吸收變得更加從容與專注。</p>
+              <h2>技術演進</h2>
+              <blockquote>好的工具應當隱身於內容之後，只留下純粹的思考與聆聽。</blockquote>
+              <p>現代瀏覽器已經具備強大的本地解析能力，不需要把私人文件上傳到遠端伺服器，就能完成多格式轉換與精準斷句，兼顧隱私與速度。</p>
+            </article>
+          </main>
+          <footer>版權所有 2026</footer>
+        </body>
+      </html>`;
+
+    const webDoc = parseFetchedHtml(articleHtml, 'url', 'https://example.com/article');
+    expect(webDoc.sourceFormat).toBe('url');
+    const joined = webDoc.blocks.map((b) => b.text).join('\n');
+    expect(joined).toContain('深層閱讀的未來');
+    expect(joined).toContain('現代瀏覽器已經具備強大的本地解析能力');
+    expect(joined).not.toContain('首頁導覽列連結');
+    expect(joined).not.toContain('熱門廣告推薦');
+
+    const spaHtml = `<!doctype html><html><body><div id="root">Loading...</div></body></html>`;
+    expect(() =>
+      parseFetchedHtml(spaHtml, 'url', 'https://spa.example.com')
+    ).toThrow(/動態載入|複製內文貼上/);
+
+    // Google Docs 短文件不應被 Readability 誤刪
+    const gdocHtml = `<!doctype html>
+      <html>
+        <head><title>會議簡記 - Google 文件</title></head>
+        <body>
+          <h1>本週目標</h1>
+          <p>完成解析器與單元測試。</p>
+        </body>
+      </html>`;
+    const gdoc = parseFetchedHtml(
+      gdocHtml,
+      'gdoc',
+      'https://docs.google.com/document/d/abc/edit'
+    );
+    expect(gdoc.title).toBe('會議簡記');
+    expect(gdoc.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '本週目標'],
+      ['body', '完成解析器與單元測試。'],
+    ]);
+  });
+});

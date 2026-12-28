@@ -1,0 +1,176 @@
+import type {
+  ApiError,
+  BlockRole,
+  QuotaStatus,
+  VoiceTier,
+} from '@reader/shared';
+
+const PASSCODE_STORAGE_KEY = 'reader_passcode';
+const API_BASE = (
+  (import.meta.env as Record<string, string | undefined>).VITE_API_BASE_URL ?? ''
+).replace(/\/+$/, '');
+
+export class ApiClientError extends Error {
+  readonly code: ApiError['code'];
+  readonly status: number;
+
+  constructor(status: number, error: ApiError) {
+    super(error.message);
+    this.name = 'ApiClientError';
+    this.code = error.code;
+    this.status = status;
+  }
+}
+
+export interface VoiceOption {
+  name: string;
+  languageCode: 'cmn-TW' | 'en-US';
+  ssmlGender: string;
+  tier: VoiceTier;
+}
+
+export interface VoicesResponse {
+  voices: VoiceOption[];
+  source: 'gcp' | 'fallback';
+}
+
+export interface FetchUrlResponse {
+  finalUrl: string;
+  sourceFormat: 'gdoc' | 'url';
+  contentType: string;
+  html: string;
+}
+
+export interface TtsRequest {
+  inputType: 'ssml' | 'text';
+  content: string;
+  voiceName: string;
+  languageCode: 'cmn-TW' | 'en-US';
+  tier: VoiceTier;
+}
+
+export interface TtsResponse {
+  blob: Blob;
+  mimeType: string;
+  charsCharged: number;
+  tierRemaining: number;
+}
+
+export interface AiCleanBlockInput {
+  id: string;
+  currentRole: BlockRole;
+  preview: string;
+  charCount: number;
+}
+
+export interface AiCleanDecision {
+  id: string;
+  role: BlockRole;
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+
+export function getStoredPasscode(): string {
+  return localStorage.getItem(PASSCODE_STORAGE_KEY) ?? '';
+}
+
+export function setStoredPasscode(passcode: string): void {
+  localStorage.setItem(PASSCODE_STORAGE_KEY, passcode);
+}
+
+export function clearStoredPasscode(): void {
+  localStorage.removeItem(PASSCODE_STORAGE_KEY);
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiClientError> {
+  const ct = res.headers.get('content-type') ?? '';
+  if (ct.includes('application/json')) {
+    const body = (await res.json()) as { error?: ApiError };
+    if (body.error?.code && body.error.message) {
+      return new ApiClientError(res.status, body.error);
+    }
+  }
+  return new ApiClientError(res.status, {
+    code: 'UPSTREAM_ERROR',
+    message: `請求失敗（HTTP ${res.status}）`,
+  });
+}
+
+async function apiFetch(
+  path: string,
+  init: RequestInit = {},
+  passcodeOverride?: string,
+  suppressUnauthorizedCallback = false,
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const passcode = passcodeOverride ?? getStoredPasscode();
+  if (passcode) {
+    headers.set('X-App-Passcode', passcode);
+  }
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (!res.ok) {
+    const err = await parseErrorResponse(res);
+    if (res.status === 401 && err.code === 'UNAUTHORIZED' && !suppressUnauthorizedCallback) {
+      unauthorizedHandler?.();
+    }
+    throw err;
+  }
+  return res;
+}
+
+export async function verifyPasscode(passcode: string): Promise<void> {
+  await apiFetch('/api/auth/verify', { method: 'POST' }, passcode, true);
+  setStoredPasscode(passcode);
+}
+
+export async function getQuota(): Promise<QuotaStatus> {
+  const res = await apiFetch('/api/quota');
+  return (await res.json()) as QuotaStatus;
+}
+
+export async function getVoices(): Promise<VoiceOption[]> {
+  const res = await apiFetch('/api/voices');
+  const data = (await res.json()) as VoicesResponse;
+  return data.voices;
+}
+
+export async function fetchUrl(url: string): Promise<FetchUrlResponse> {
+  const res = await apiFetch('/api/fetch-url', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+  return (await res.json()) as FetchUrlResponse;
+}
+
+export async function synthesizeTts(
+  req: TtsRequest,
+  signal?: AbortSignal,
+): Promise<TtsResponse> {
+  const res = await apiFetch('/api/tts', {
+    method: 'POST',
+    body: JSON.stringify(req),
+    signal,
+  });
+  const blob = await res.blob();
+  const mimeType = res.headers.get('content-type') || 'audio/mpeg';
+  const charsCharged = Number(res.headers.get('x-tts-chars-charged') ?? 0);
+  const tierRemaining = Number(res.headers.get('x-tts-tier-remaining') ?? 0);
+  return { blob, mimeType, charsCharged, tierRemaining };
+}
+
+export async function aiClean(blocks: AiCleanBlockInput[]): Promise<AiCleanDecision[]> {
+  const res = await apiFetch('/api/ai-clean', {
+    method: 'POST',
+    body: JSON.stringify({ blocks }),
+  });
+  const data = (await res.json()) as { decisions: AiCleanDecision[] };
+  return data.decisions;
+}
