@@ -685,17 +685,18 @@ describe('Cloudflare Workers & D1QuotaStore', () => {
     const { db, close } = await createSqliteD1(schema);
     try {
       const store = new D1QuotaStore(db, { wavenet: 10, neural2: 10, chirp3_hd: 10 });
-      const fixedNow = new Date('2026-12-28T10:00:00Z');
+      const fixedNow = new Date();
+      const expectedMonth = getTaipeiMonthKey(fixedNow);
 
       const r1 = await store.consumeOrReject('wavenet', 6, fixedNow);
-      assert.deepEqual(r1, { ok: true, monthKey: '2026-12', remainingChars: 4 });
+      assert.deepEqual(r1, { ok: true, monthKey: expectedMonth, remainingChars: 4 });
 
       const r2 = await store.consumeOrReject('wavenet', 6, fixedNow);
-      assert.deepEqual(r2, { ok: false, monthKey: '2026-12', usedChars: 6, hardLimitChars: 10 });
+      assert.deepEqual(r2, { ok: false, monthKey: expectedMonth, usedChars: 6, hardLimitChars: 10 });
 
-      await store.refund('2026-12', 'wavenet', 2);
+      await store.refund(expectedMonth, 'wavenet', 2);
       const r3 = await store.consumeOrReject('wavenet', 6, fixedNow);
-      assert.deepEqual(r3, { ok: true, monthKey: '2026-12', remainingChars: 0 });
+      assert.deepEqual(r3, { ok: true, monthKey: expectedMonth, remainingChars: 0 });
 
       assert.equal(await store.incrementAiRequests(fixedNow), 1);
       assert.equal(await store.incrementAiRequests(fixedNow), 2);

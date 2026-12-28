@@ -61,6 +61,7 @@ export function createApp(deps: AppDeps): Hono {
     if (err instanceof HttpError) {
       return c.json({ error: { code: err.code, message: err.message } }, err.status);
     }
+    console.error('[app.onError]', err instanceof Error ? err.message : String(err));
     return c.json(
       { error: { code: 'UPSTREAM_ERROR', message: '伺服器處理請求時發生未預期錯誤。' } },
       500

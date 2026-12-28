@@ -114,7 +114,7 @@ export class GcpTtsClient {
 
   constructor(
     private readonly saKey: ServiceAccountKey | undefined,
-    private readonly fetchFn: typeof fetch = fetch,
+    private readonly fetchFn: typeof fetch = (...args) => fetch(...args),
     private readonly nowMs: () => number = () => Date.now()
   ) {}
 
@@ -167,7 +167,8 @@ export class GcpTtsClient {
       const sigBuf = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, encoder.encode(unsigned));
       const jwt = `${unsigned}.${base64UrlEncode(new Uint8Array(sigBuf))}`;
 
-      const res = await this.fetchFn(tokenUri, {
+      const doFetch = this.fetchFn;
+      const res = await doFetch(tokenUri, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
@@ -206,7 +207,8 @@ export class GcpTtsClient {
       },
     };
 
-    const res = await this.fetchFn(TTS_ENDPOINT, {
+    const doFetch = this.fetchFn;
+    const res = await doFetch(TTS_ENDPOINT, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -237,7 +239,8 @@ export class GcpTtsClient {
     }
 
     const token = await this.getAccessToken();
-    const res = await this.fetchFn(VOICES_ENDPOINT, {
+    const doFetch = this.fetchFn;
+    const res = await doFetch(VOICES_ENDPOINT, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) {
