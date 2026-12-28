@@ -61,8 +61,24 @@ const LEAF_BLOCK_TAGS = new Set([
   'FIGCAPTION',
 ]);
 
+const CJK_OR_PUNCT_CLASS =
+  '[\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uF900-\\uFAFF，。！？；：、（）「」『』《》【】—…﹔]';
+const CJK_LINEBREAK_RE = new RegExp(
+  `(${CJK_OR_PUNCT_CLASS})[ \\t]*\\r?\\n[ \\t]*(${CJK_OR_PUNCT_CLASS})`,
+  'g'
+);
+const SKIP_CONTAINER_ID_RE = /^(?:pg-header|pg-footer|newsletter|comments?)$/i;
+const TRAILING_SECTION_NOISE_RE =
+  /^(?:Also\s+in\s+.+|Next\s+article|Previous\s+article|Related\s+(?:articles?|stories?|posts?)|Comment\s+on\s+this\s+article|延伸閱讀|相關報導|相關文章|下一篇|上一篇)$/i;
+
 function normalizeWhitespace(text: string): string {
-  return text.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  let collapsed = text.replace(/\u00A0/g, ' ');
+  while (true) {
+    const next = collapsed.replace(CJK_LINEBREAK_RE, '$1$2');
+    if (next === collapsed) break;
+    collapsed = next;
+  }
+  return collapsed.replace(/\s+/g, ' ').trim();
 }
 
 function hasBlockElementChild(el: Element): boolean {
@@ -104,6 +120,12 @@ export function extractBlocksFromElement(
   const walk = (el: Element) => {
     const tag = el.tagName.toUpperCase();
     if (SKIP_TAGS.has(tag)) return;
+    if (
+      SKIP_CONTAINER_ID_RE.test(el.id) ||
+      el.classList.contains('pg-boilerplate')
+    ) {
+      return;
+    }
 
     if (tag in HEADING_ROLE) {
       pushBlock(el.textContent ?? '', HEADING_ROLE[tag]);
@@ -218,6 +240,22 @@ export function parseHtmlString(
 
   // Readability 的 article.title 有時不在 article.content 內，若正文首段非標題則保留清楚開頭
   const titleText = normalizeWhitespace(article.title || doc.title || '') || sourceRef;
+  // 標記文章尾端「延伸閱讀／下一篇／留言區」等相關區塊為雜訊
+  const tailStart = Math.max(0, extracted.length - 8);
+  for (let i = tailStart; i < extracted.length; i++) {
+    const b = extracted[i];
+    if ((b.role === 'h2' || b.role === 'h3') && TRAILING_SECTION_NOISE_RE.test(b.text.trim())) {
+      for (let j = i; j < extracted.length; j++) {
+        extracted[j] = {
+          ...extracted[j],
+          role: 'noise',
+          ruleRole: 'noise',
+          skipped: true,
+        };
+      }
+      break;
+    }
+  }
   const effectiveChars = countEffectiveChars(extracted);
 
   if (effectiveChars < 120) {

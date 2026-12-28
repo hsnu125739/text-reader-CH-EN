@@ -218,6 +218,47 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       ['quote', '這是一段引言文字。'],
       ['body', '這是正文內容，保留完整語意結構。'],
     ]);
+
+    // 全粗體短段（無句末句號、非括號出處）自動升格 h1/h2 並成為書名
+    const boldZip = new JSZip();
+    boldZip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      </Types>`
+    );
+    boldZip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`
+    );
+    boldZip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>關懷者成全聚會</w:t></w:r></w:p>
+          <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>不照自己的個性照顧初信者</w:t></w:r></w:p>
+          <w:p><w:r><w:t>一般正文內容。</w:t></w:r></w:p>
+          <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>（第二十二篇）</w:t></w:r></w:p>
+        </w:body>
+      </w:document>`
+    );
+    const boldDoc = await parseLocalFile(
+      makeFile(await boldZip.generateAsync({ type: 'arraybuffer' }), 'bold-headings.docx')
+    );
+    expect(boldDoc.title).toBe('關懷者成全聚會');
+    expect(boldDoc.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '關懷者成全聚會'],
+      ['h2', '不照自己的個性照顧初信者'],
+      ['body', '一般正文內容。'],
+      ['body', '（第二十二篇）'],
+    ]);
   });
 
   it('EPUB 依 spine 順序解析章節、攔截 DRM 加密並放行僅字型混淆檔案', async () => {
@@ -294,5 +335,53 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       ['h1', '本週目標'],
       ['body', '完成解析器與單元測試。'],
     ]);
+  });
+
+  it('EPUB 濾除 Gutenberg 授權區塊、修正中文折行空白並升格章回標題；網頁濾除尾端電子報／相關文章', async () => {
+    // 1. Gutenberg EPUB
+    const zip = new JSZip();
+    zip.file('mimetype', 'application/epub+zip');
+    zip.file(
+      'META-INF/container.xml',
+      `<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>西遊記測試</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`
+    );
+    zip.file(
+      'OEBPS/c1.xhtml',
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <div class="pg-boilerplate" id="pg-header"><h2>The Project Gutenberg eBook</h2><p>License header text.</p></div>
+        <p>第一回 靈根育孕源流出</p>
+        <p>將一元分為十二會，乃子、丑、寅\n、卯、辰、巳、午、未、申、酉、戌、亥。</p>
+        <div class="pg-boilerplate" id="pg-footer"><p>End of Project Gutenberg license.</p></div>
+      </body></html>`
+    );
+    const epubBuf = await zip.generateAsync({ type: 'arraybuffer' });
+    const epubDoc = await parseLocalFile(makeFile(epubBuf, 'xyj.epub'));
+    expect(epubDoc.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '第一回 靈根育孕源流出'],
+      ['body', '將一元分為十二會，乃子、丑、寅、卯、辰、巳、午、未、申、酉、戌、亥。'],
+    ]);
+
+    // 2. 雜誌網頁：移除 #newsletter / #comments 與尾端 Also in / Next article
+    const magHtml = `<!doctype html><html><head><title>Feature Story</title></head><body><article>
+      <h1>Understanding Infinite Sets</h1>
+      <p>Georg Cantor discovered that infinity comes in multiple distinct sizes, transforming modern mathematics and changing how scholars reason about sets and cardinality across analysis and logic.</p>
+      <p>Historians examining nineteenth century correspondence recently uncovered new context about how the ideas were shared, debated, refined, and published in leading European journals of that era.</p>
+      <div id="newsletter"><p>The Quanta Newsletter</p><p>Subscribe now</p></div>
+      <h2>Also in Mathematics</h2>
+      <p>Unrelated card link</p>
+      <section id="comments"><h2>Comment on this article</h2></section>
+      <h2>Next article</h2>
+      <p>Another Story Title</p>
+    </article></body></html>`;
+    const magDoc = parseFetchedHtml(magHtml, 'url', 'https://example.com/feature');
+    const activeJoined = magDoc.blocks.filter((b) => !b.skipped).map((b) => b.text).join('\n');
+    expect(activeJoined).toContain('Georg Cantor discovered');
+    expect(activeJoined).not.toContain('Quanta Newsletter');
+    expect(activeJoined).not.toContain('Also in Mathematics');
+    expect(activeJoined).not.toContain('Next article');
   });
 });

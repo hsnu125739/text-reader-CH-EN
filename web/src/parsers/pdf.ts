@@ -9,7 +9,11 @@ import type {
 } from '@reader/shared';
 import type * as PdfjsType from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { BIBLE_VERSE_LINE_RE, CHAPTER_HEADING_RE } from '../core/cleaner';
+import {
+  BIBLE_VERSE_LINE_RE,
+  CHAPTER_HEADING_RE,
+  isTocLeaderLine,
+} from '../core/cleaner';
 import {
   applyRulesForBlocksByPage,
   getPdfLayoutPolicy,
@@ -20,14 +24,19 @@ const SCANNED_PDF_ERROR =
   '此 PDF 疑似為掃描圖片檔（無內嵌文字層），目前不支援 OCR，請改用可選取文字的 PDF 或其他格式。';
 
 const CJK_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+const CJK_OR_PUNCT_RE =
+  /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF，。！？；：、（）「」『』《》【】—…]/;
 const SENTENCE_END_RE = /[。！？…!?.;:：]$/;
 const HEADING_DISALLOWED_END_RE = /[。！？!?.]$/;
 const HEADING_DISALLOWED_END_ALLOW_Q_RE = /[。！!.]$/;
 const SECTION_MARKER_RE = /^[（(][一二三四五六七八九十副\d]+[）)]/;
-const OUTLINE_MAJOR_RE = /^[壹貳參肆伍陸柒捌玖拾]+\s*\S/;
+const LIST_ITEM_START_RE =
+  /^(?:[a-zａ-ｚ]\s+\S|\d{1,2}(?:[、.)]\s*|\s+)\S|[一二三四五六七八九十]+(?:[、.]\s*|\s+)\S|[（(][一二三四五六七八九十\d]+[）)]\s*\S)/;
+const OUTLINE_MAJOR_RE = /^[壹貳參叁肆伍陸柒捌玖拾]+\s*\S/;
 const OUTLINE_MID_RE = /^[一二三四五六七八九十]+(?:\s+(?!\d)|(?=[\u4E00-\u9FFF]))/;
-const OUTLINE_SMALL_RE = /^\d+\s+\S/;
+const OUTLINE_SMALL_RE = /^\d{1,2}\s+\S/;
 const OUTLINE_SUB_RE = /^[a-zａ-ｚ]\s+\S/;
+const OUTLINE_WEEKDAY_RE = /^週\s*[一二三四五六日]$/;
 const BAD_META_TITLE_RE =
   /^(?:<[0-9A-Fa-f\s]+>|(?:Microsoft Word|PowerPoint)\b.*|.*\.(?:docx?|pptx?|rtf|pdf|txt))$/i;
 
@@ -52,6 +61,7 @@ interface PageData {
 interface PageLine {
   text: string;
   pageNumber: number;
+  pageWidth: number;
   pageHeight: number;
   x: number;
   y: number;
@@ -141,7 +151,7 @@ function joinLinesSmart(prevText: string, nextText: string): string {
 
   const lastChar = left[left.length - 1];
   const firstChar = right[0];
-  if (CJK_CHAR_RE.test(lastChar) && CJK_CHAR_RE.test(firstChar)) {
+  if (CJK_OR_PUNCT_RE.test(lastChar) && CJK_OR_PUNCT_RE.test(firstChar)) {
     return `${left}${right}`;
   }
   return `${left} ${right}`;
@@ -240,6 +250,7 @@ function detectPageLayout(page: PageData): 'horizontal' | 'vertical' {
 function buildHorizontalLines(
   items: RawGlyph[],
   pageNumber: number,
+  pageWidth: number,
   pageHeight: number,
   colId: number,
   medianFontSize: number,
@@ -304,6 +315,7 @@ function buildHorizontalLines(
     lines.push({
       text: trimmed,
       pageNumber,
+      pageWidth,
       pageHeight,
       x: minX,
       y: row.y,
@@ -322,7 +334,7 @@ function buildHorizontalLines(
   const medianGap = median(yGaps) || medianFontSize * 1.4;
   for (let i = 1; i < lines.length; i++) {
     const gap = lines[i - 1].y - lines[i].y;
-    if (gap > medianGap * 1.8) {
+    if (gap > medianGap * 1.25 && gap - medianGap >= 3) {
       lines[i].isParagraphBreak = true;
     }
   }
@@ -330,20 +342,63 @@ function buildHorizontalLines(
   return lines;
 }
 
+const BAND_NUMBERED_HEADER_START_RE = /^(\d{1,4})\s+\S/;
+const BAND_NUMBERED_HEADER_END_RE = /\S\s+(\d{1,4})$/;
+
+function extractBandHeaderNumber(text: string): string | null {
+  const t = text.trim();
+  if (!t || t.length > 90 || /[。！？!?]$/.test(t)) return null;
+  const startMatch = t.match(BAND_NUMBERED_HEADER_START_RE);
+  if (startMatch) return startMatch[1];
+  const endMatch = t.match(BAND_NUMBERED_HEADER_END_RE);
+  if (endMatch) return endMatch[1];
+  return null;
+}
+
 /**
- * §4.3.4 橫排文字順序還原（偵測垂直空白溝以區分單欄／雙欄）。
+ * §4.3.4 橫排文字順序還原（隔離 90° 旋轉頁邊浮水印，並偵測垂直空白溝區分單欄／雙欄）。
  */
 function restoreHorizontalPage(
   page: PageData,
   enableTwoColumnSplit: boolean,
   category: DocCategory
 ): PageLine[] {
-  const { items, pageNumber, height: pageHeight } = page;
-  if (items.length === 0) return [];
+  const { items: rawItems, pageNumber, height: pageHeight, width: pageWidth } = page;
+  if (rawItems.length === 0) return [];
+
+  // 隔離 90° 旋轉文字（如 arXiv 頁邊直向浮水印），避免阻塞雙欄空白溝或黏入橫排正文
+  const items = rawItems.filter((it) => !it.isRotatedVertical);
+  const rotatedLines: PageLine[] = rawItems
+    .filter((it) => it.isRotatedVertical)
+    .map((it) => ({
+      text: it.str.trim(),
+      pageNumber,
+      pageWidth,
+      pageHeight,
+      x: it.x,
+      y: it.y,
+      width: Math.max(it.fontSize, it.width),
+      fontSize: it.fontSize,
+      isBold: it.isBold,
+      colId: 99,
+      layout: 'vertical' as const,
+      band: 'middle' as const,
+      category,
+      isParagraphBreak: false,
+      isNoise: it.x <= pageWidth * 0.12 || it.x >= pageWidth * 0.88,
+    }))
+    .filter((l) => l.text.length > 0);
+
+  if (items.length === 0) {
+    return rotatedLines;
+  }
 
   const medianFontSize = median(items.map((i) => i.fontSize)) || 12;
   if (!enableTwoColumnSplit) {
-    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
+    return [
+      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...rotatedLines,
+    ];
   }
   const minX = Math.min(...items.map((i) => i.x));
   const maxX = Math.max(...items.map((i) => i.x + i.width));
@@ -351,7 +406,8 @@ function restoreHorizontalPage(
   const maxY = Math.max(...items.map((i) => i.y));
   const contentWidth = maxX - minX;
   const contentHeight = maxY - minY;
-  const minGutterWidth = 2.2 * medianFontSize;
+  // 1.3 * medianFontSize 涵蓋標準 LaTeX / ACL / IEEE 雙欄論文約 16-17pt 的欄間距
+  const minGutterWidth = 1.3 * medianFontSize;
 
   // 偵測貫穿頁高 >= 50%、寬度 >= 2.2 * medianFontSize 的垂直空白溝
   let bestGutter: {
@@ -424,7 +480,10 @@ function restoreHorizontalPage(
   }
 
   if (!bestGutter) {
-    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
+    return [
+      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...rotatedLines,
+    ];
   }
 
   // 防誤判：寬字距表格／歌譜排版可能產生貫穿空白溝，透過同列欄內字距與中文延續標點驗證
@@ -455,11 +514,20 @@ function restoreHorizontalPage(
   }
   const medianIntraGap = median(intraGaps);
   if (medianIntraGap > clearance * 0.45) {
-    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
+    return [
+      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...rotatedLines,
+    ];
   }
 
-  const leftPreviewRows = buildHorizontalLines(leftCol, pageNumber, pageHeight, 1, medianFontSize, category);
-  const rightPreviewRows = buildHorizontalLines(rightCol, pageNumber, pageHeight, 2, medianFontSize, category);
+  const leftPreviewRows = buildHorizontalLines(leftCol, pageNumber, pageWidth, pageHeight, 1, medianFontSize, category);
+  const rightPreviewRows = buildHorizontalLines(rightCol, pageNumber, pageWidth, pageHeight, 2, medianFontSize, category);
+  if (leftPreviewRows.length < 3 || rightPreviewRows.length < 3) {
+    return [
+      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...rotatedLines,
+    ];
+  }
   const pairedLeftRows = leftPreviewRows.filter((lRow) =>
     rightPreviewRows.some((rRow) => Math.abs(rRow.y - lRow.y) <= yTol)
   );
@@ -470,7 +538,10 @@ function restoreHorizontalPage(
     pairedLeftRows.length > 0 &&
     alignedContinuationRows / pairedLeftRows.length >= 0.4
   ) {
-    return buildHorizontalLines(items, pageNumber, pageHeight, 0, medianFontSize, category);
+    return [
+      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...rotatedLines,
+    ];
   }
 
   // 雙欄順序：跨欄頂標優先 → 左欄由上至下 → 右欄由上至下 → 跨欄底標
@@ -478,10 +549,11 @@ function restoreHorizontalPage(
   const bottomSpan = items.filter((it) => it.y < yLow);
 
   return [
-    ...buildHorizontalLines(topSpan, pageNumber, pageHeight, 0, medianFontSize, category),
+    ...buildHorizontalLines(topSpan, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
     ...leftPreviewRows,
     ...rightPreviewRows,
-    ...buildHorizontalLines(bottomSpan, pageNumber, pageHeight, 3, medianFontSize, category),
+    ...buildHorizontalLines(bottomSpan, pageNumber, pageWidth, pageHeight, 3, medianFontSize, category),
+    ...rotatedLines,
   ];
 }
 
@@ -490,7 +562,7 @@ function restoreHorizontalPage(
  * 依 X 座標分欄（容差 0.6 * medianFontSize），欄序由右至左（降冪），欄內由上至下（PDF Y 降冪）。
  */
 function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] {
-  const { items, pageNumber, height: pageHeight } = page;
+  const { items, pageNumber, width: pageWidth, height: pageHeight } = page;
   if (items.length === 0) return [];
 
   const medianFontSize = median(items.map((i) => i.fontSize)) || 12;
@@ -564,6 +636,7 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     colLines.push({
       text: trimmed,
       pageNumber,
+      pageWidth,
       pageHeight,
       x: col.centerX,
       y: topY,
@@ -595,6 +668,7 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
   const noiseLines = buildHorizontalLines(
     bandItems,
     pageNumber,
+    pageWidth,
     pageHeight,
     99,
     medianFontSize,
@@ -605,36 +679,63 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
 }
 
 /**
- * §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪標記。
+ * §4.3.5 跨頁重複／交替帶頁碼頁首頁尾、目錄導引線與獨立頁碼除噪標記。
  */
 function markHeaderFooterAndPageNumbers(
   lines: PageLine[],
   totalPages: number
 ): void {
-  const bandPageSets = new Map<string, Set<number>>();
+  const bandPageStats = new Map<
+    string,
+    { pages: Set<number>; maxLen: number; hasSentenceEnd: boolean }
+  >();
+  const bandNumbered: Record<
+    'top' | 'bottom',
+    { lines: PageLine[]; pages: Set<number>; numbers: Set<string> }
+  > = {
+    top: { lines: [], pages: new Set(), numbers: new Set() },
+    bottom: { lines: [], pages: new Set(), numbers: new Set() },
+  };
 
   for (const line of lines) {
     const extraNoise = getPdfLayoutPolicy(line.category).isExtraNoiseLine;
-    if (isStandalonePageNumber(line.text, line.band) || extraNoise?.(line.text)) {
+    if (
+      isStandalonePageNumber(line.text, line.band) ||
+      isTocLeaderLine(line.text) ||
+      extraNoise?.(line.text)
+    ) {
       line.isNoise = true;
       continue;
     }
     if (line.band === 'top' || line.band === 'bottom') {
-      const normalized = line.text.trim().replace(/\d+/g, '{N}');
+      const trimmed = line.text.trim();
+      const normalized = trimmed.replace(/\d+/g, '{N}');
       if (!normalized) continue;
       const key = `${line.band}:${normalized}`;
-      let pages = bandPageSets.get(key);
-      if (!pages) {
-        pages = new Set<number>();
-        bandPageSets.set(key, pages);
+      let stats = bandPageStats.get(key);
+      if (!stats) {
+        stats = { pages: new Set<number>(), maxLen: 0, hasSentenceEnd: false };
+        bandPageStats.set(key, stats);
       }
-      pages.add(line.pageNumber);
+      stats.pages.add(line.pageNumber);
+      stats.maxLen = Math.max(stats.maxLen, trimmed.length);
+      if (/[。！？!?]$/.test(trimmed)) stats.hasSentenceEnd = true;
+
+      const headerNum = extractBandHeaderNumber(trimmed);
+      if (headerNum !== null) {
+        bandNumbered[line.band].lines.push(line);
+        bandNumbered[line.band].pages.add(line.pageNumber);
+        bandNumbered[line.band].numbers.add(headerNum);
+      }
     }
   }
 
   const repeatingKeys = new Set<string>();
-  for (const [key, pages] of bandPageSets) {
-    if (pages.size >= 3 && pages.size / Math.max(1, totalPages) >= 0.4) {
+  for (const [key, stats] of bandPageStats) {
+    const ratio = stats.pages.size / Math.max(1, totalPages);
+    const isChapterScopedHeader =
+      totalPages >= 10 && stats.pages.size >= 3 && stats.maxLen <= 80 && !stats.hasSentenceEnd;
+    if ((stats.pages.size >= 3 && ratio >= 0.4) || isChapterScopedHeader) {
       repeatingKeys.add(key);
     }
   }
@@ -645,6 +746,17 @@ function markHeaderFooterAndPageNumbers(
       const normalized = line.text.trim().replace(/\d+/g, '{N}');
       if (repeatingKeys.has(`${line.band}:${normalized}`)) {
         line.isNoise = true;
+      }
+    }
+  }
+
+  if (totalPages >= 3) {
+    for (const band of ['top', 'bottom'] as const) {
+      const info = bandNumbered[band];
+      if (info.numbers.size >= 3 && info.pages.size / Math.max(1, totalPages) >= 0.3) {
+        for (const line of info.lines) {
+          line.isNoise = true;
+        }
       }
     }
   }
@@ -822,8 +934,9 @@ function assembleBlocks(
     (l) => !l.isNoise && l.category === 'bible_outline'
   )?.pageNumber;
 
-  // 計算每種 (page, colId) 的眾數行長（取前 75% 百分位以代表滿行長度）
+  // 計算每種 (page, colId) 的眾數行長（取前 75% 百分位）與左緣基準
   const colLengths = new Map<string, number[]>();
+  const colMinX = new Map<string, number>();
   for (const line of lines) {
     if (line.isNoise || line.layout !== 'horizontal') continue;
     const key = `${line.pageNumber}:${line.colId}`;
@@ -833,6 +946,10 @@ function assembleBlocks(
       colLengths.set(key, arr);
     }
     arr.push(line.text.length);
+    const prevMin = colMinX.get(key);
+    if (prevMin === undefined || line.x < prevMin) {
+      colMinX.set(key, line.x);
+    }
   }
 
   const colRefLen = new Map<string, number>();
@@ -841,6 +958,21 @@ function assembleBlocks(
     const p75 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
     colRefLen.set(key, p75);
   }
+
+  const isFirstLineIndent = (idx: number): boolean => {
+    const line = lines[idx];
+    if (line.isNoise || line.layout !== 'horizontal') return false;
+    const minX = colMinX.get(`${line.pageNumber}:${line.colId}`);
+    if (minX === undefined || line.x - minX < line.fontSize * 1.1) return false;
+    // 次行回到左緣附近才視為段首縮排（避免將綱目懸掛縮排誤判為新段）
+    for (let j = idx + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (next.isNoise) continue;
+      if (next.pageNumber !== line.pageNumber || next.colId !== line.colId) return false;
+      return next.x <= minX + line.fontSize * 0.6;
+    }
+    return false;
+  };
 
   const blocks: TextBlock[] = [];
   let seq = 0;
@@ -905,7 +1037,8 @@ function assembleBlocks(
     }
   };
 
-  for (const line of lines) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
     const policy = getPdfLayoutPolicy(line.category);
 
     if (line.isNoise) {
@@ -931,6 +1064,8 @@ function assembleBlocks(
       flush();
     }
 
+    const firstLineIndent = isFirstLineIndent(lineIdx);
+
     if (policy.bibleOutlineMode) {
       if (!outlineCoverInitialized) {
         inOutlineCover = line.pageNumber === firstOutlinePage;
@@ -938,30 +1073,46 @@ function assembleBlocks(
       }
       const trimmed = line.text.trim();
       const isVerseStart = BIBLE_VERSE_LINE_RE.test(trimmed);
+      const isWeekday = OUTLINE_WEEKDAY_RE.test(trimmed);
       const isOutlineSize = !isVerseStart && line.fontSize >= categoryBaseSize * 0.98;
       const isContinuingSameFont = Boolean(
         current &&
+          !line.isParagraphBreak &&
+          !firstLineIndent &&
           !SENTENCE_END_RE.test(current.text.trimEnd()) &&
           Math.abs(line.fontSize - current.lastLine.fontSize) <= 1.0
       );
       const isMajorStart = isOutlineSize && OUTLINE_MAJOR_RE.test(trimmed);
       const isMidStart = isOutlineSize && !isContinuingSameFont && OUTLINE_MID_RE.test(trimmed);
-      const isSmallStart = isOutlineSize && OUTLINE_SMALL_RE.test(trimmed);
-      const isSubStart = isOutlineSize && OUTLINE_SUB_RE.test(trimmed);
+      const isSmallStart = isOutlineSize && !isContinuingSameFont && OUTLINE_SMALL_RE.test(trimmed);
+      const isSubStart = isOutlineSize && !isContinuingSameFont && OUTLINE_SUB_RE.test(trimmed);
 
-      if (isVerseStart || isMajorStart) {
+      if (isVerseStart || isMajorStart || isWeekday) {
         inOutlineCover = false;
       }
 
+      const isCenteredShortCover =
+        line.x >= line.pageWidth * 0.12 &&
+        Math.abs(line.x + line.width / 2 - line.pageWidth / 2) <= line.pageWidth * 0.15 &&
+        trimmed.length <= 40 &&
+        !isWeekday;
       const isCoverLine: boolean =
         inOutlineCover &&
         line.pageNumber === firstOutlinePage &&
-        line.fontSize >= categoryBaseSize * 1.15;
-      const isItemStart = isCoverLine || isVerseStart || isMajorStart || isMidStart || isSmallStart || isSubStart;
+        (line.fontSize >= categoryBaseSize * 1.15 || isCenteredShortCover);
+      const isItemStart =
+        isCoverLine ||
+        isWeekday ||
+        isVerseStart ||
+        isMajorStart ||
+        isMidStart ||
+        isSmallStart ||
+        isSubStart ||
+        firstLineIndent;
 
       let lineRole: BlockRole = 'body';
       if (isCoverLine || isMajorStart) lineRole = 'h1';
-      else if (isMidStart) lineRole = 'h2';
+      else if (isMidStart || isWeekday) lineRole = 'h2';
       else if (isSmallStart) lineRole = 'h3';
 
       if (!current) {
@@ -979,11 +1130,14 @@ function assembleBlocks(
       const sameFont =
         Math.abs(line.fontSize - prevLine.fontSize) <= Math.max(1.2, categoryBaseSize * 0.12);
       const prevEndsSentence = SENTENCE_END_RE.test(current.text.trimEnd());
+      const isHeadingToBodyBreak = current.role !== 'body' && (line.isParagraphBreak || firstLineIndent);
       const canContinue =
         !isItemStart &&
         !current.isCover &&
+        !isHeadingToBodyBreak &&
         sameFont &&
         !prevEndsSentence &&
+        !line.isParagraphBreak &&
         current.text.length + line.text.length <= 320;
 
       if (canContinue) {
@@ -1072,8 +1226,11 @@ function assembleBlocks(
         ? !line.isParagraphBreak
         : refLen === 0 || prevLine.text.length >= refLen * 0.75;
 
+    const isListStart = LIST_ITEM_START_RE.test(line.text.trim());
     const shouldMerge =
       !policy.preserveShortLines &&
+      !isListStart &&
+      !firstLineIndent &&
       sameFlow &&
       sameFont &&
       (hadPendingNoise
@@ -1341,12 +1498,15 @@ export async function parsePdfFile(
     }
 
     const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
+    const firstHeading =
+      firstH1 ??
+      blocks.find((b) => !b.skipped && (b.role === 'h2' || b.role === 'h3'));
     const title =
       dominantCategory === 'slides'
-        ? firstH1?.text.slice(0, 60) || metaTitle || stripFileExtension(fileName)
-        : dominantCategory === 'bible_outline' && firstH1 && !CJK_CHAR_RE.test(metaTitle)
-          ? firstH1.text.slice(0, 60)
-          : metaTitle || firstH1?.text.slice(0, 60) || stripFileExtension(fileName);
+        ? firstHeading?.text.slice(0, 60) || metaTitle || stripFileExtension(fileName)
+        : dominantCategory === 'bible_outline' && firstHeading && !CJK_CHAR_RE.test(metaTitle)
+          ? firstHeading.text.slice(0, 60)
+          : metaTitle || firstHeading?.text.slice(0, 60) || stripFileExtension(fileName);
 
     return {
       title,

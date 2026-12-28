@@ -6,6 +6,7 @@ import {
   isCopyrightLineNoise,
   isDecorativeSeparator,
   isMusicalNotationNoise,
+  isTocLeaderLine,
   stripBulletPrefix,
 } from './cleaner';
 
@@ -95,12 +96,15 @@ function markNoiseWhere(blocks: TextBlock[], predicate: (text: string) => boolea
 export const BLOCK_RULES: readonly BlockRule[] = [
   {
     id: 'common.decorative-and-empty',
-    description: '過濾裝飾分隔線與清理長網址／註腳後無可朗讀文字的區塊',
+    description: '過濾裝飾分隔線、目錄導引線與清理長網址／註腳後無可朗讀文字的區塊',
     appliesTo: 'common',
     apply: (blocks) =>
       markNoiseWhere(
         blocks,
-        (trimmed) => isDecorativeSeparator(trimmed) || cleanTextForSpeech(trimmed).length === 0
+        (trimmed) =>
+          isDecorativeSeparator(trimmed) ||
+          isTocLeaderLine(trimmed) ||
+          cleanTextForSpeech(trimmed).length === 0
       ),
   },
   {
@@ -145,12 +149,15 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'bible_outline.heading-space',
-    description: '確保中點標題中文序號與內文間保留單一空白',
+    description: '確保大點與中點標題序號與內文間保留單一空白',
     appliesTo: ['bible_outline'],
     apply: (blocks) =>
       blocks.map((block) => {
-        if (block.role !== 'h2') return block;
-        const text = block.text.replace(/^([一二三四五六七八九十]+)(?=[\u4E00-\u9FFF])/, '$1 ');
+        if (block.role !== 'h1' && block.role !== 'h2') return block;
+        const text =
+          block.role === 'h1'
+            ? block.text.replace(/^([壹貳參叁肆伍陸柒捌玖拾]+)(?=[\u4E00-\u9FFF「『（(])/, '$1 ')
+            : block.text.replace(/^([一二三四五六七八九十]+)(?=[\u4E00-\u9FFF「『（(])/, '$1 ');
         return text === block.text ? block : { ...block, text };
       }),
   },

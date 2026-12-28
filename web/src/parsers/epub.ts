@@ -1,6 +1,10 @@
 import JSZip from 'jszip';
 import type { ImportProgress, ParseResult, TextBlock } from '@reader/shared';
-import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
+import {
+  cleanTextForSpeech,
+  detectSimpleHeadingRole,
+  isDecorativeSeparator,
+} from '../core/cleaner';
 import { extractBlocksFromElement } from './html';
 import { stripFileExtension } from './txt';
 
@@ -177,11 +181,17 @@ export async function parseEpubFile(
     allBlocks.push(...chapterBlocks);
   }
 
-  const blocks: TextBlock[] = allBlocks.map((b, idx) => ({
-    ...b,
-    id: `b-${String(idx + 1).padStart(3, '0')}`,
-    order: idx,
-  }));
+  const blocks: TextBlock[] = allBlocks.map((b, idx) => {
+    const promotedRole =
+      b.role === 'body' ? detectSimpleHeadingRole(b.text) : b.role;
+    return {
+      ...b,
+      id: `b-${String(idx + 1).padStart(3, '0')}`,
+      order: idx,
+      role: promotedRole,
+      ruleRole: promotedRole,
+    };
+  });
 
   const hasReadable = blocks.some(
     (b) =>

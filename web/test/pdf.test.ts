@@ -448,4 +448,161 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(p3.some((b) => !b.skipped && b.role === 'body' && b.text === '帖前 2:1 弟兄們親自曉得。')).toBe(true);
     expect(p3.some((b) => !b.skipped && b.role === 'h1' && b.text === '壹 牧養人作榜樣—帖後三 9：')).toBe(true);
   });
+
+  it('窄間距（~16pt）雙欄論文與左側 90° 旋轉 arXiv 浮水印隔離不誤殺正文', async () => {
+    const ops: PdfTextDrawOp[] = [
+      // 跨欄頂標
+      { text: 'Deep Bidirectional Pre-training Paper', x: 100, y: 740, fontSize: 16, font: 'bold' },
+      // 左欄（x=72, 寬度約 215 → 右緣約 287）
+      { text: 'Left line one starts abstract cleanly.', x: 72, y: 660, fontSize: 11 },
+      { text: 'Left line two continues left column.', x: 72, y: 642, fontSize: 11 },
+      { text: 'Left line three reaches middle area.', x: 72, y: 624, fontSize: 11 },
+      { text: 'Left line four finishes left side.', x: 72, y: 606, fontSize: 11 },
+      // 右欄（x=305 → 欄間距約 18pt ≈ 1.6×，小於原本 2.2× 門檻）
+      { text: 'Right line one begins after left.', x: 305, y: 660, fontSize: 11 },
+      { text: 'Right line two continues right column.', x: 305, y: 642, fontSize: 11 },
+      { text: 'Right line three keeps proper order.', x: 305, y: 624, fontSize: 11 },
+      { text: 'Right line four ends right side.', x: 305, y: 606, fontSize: 11 },
+    ];
+    // 手動加入左側 90° 旋轉浮水印（pdfjs 讀到 isRotatedVertical: true）
+    const bytes = buildPdfBytes([{ ops }]);
+    const raw = Buffer.from(bytes).toString('latin1');
+    const watermarkOp = '0 1 -1 0 32 232 Tm (arXiv:1810.04805v2 [cs.CL] 24 May 2019) Tj';
+    const injected = raw.replace(
+      'ET\nendstream',
+      `${watermarkOp}\nET\nendstream`
+    );
+    const patchedBytes = Buffer.from(injected, 'latin1');
+    const ab = patchedBytes.buffer.slice(
+      patchedBytes.byteOffset,
+      patchedBytes.byteOffset + patchedBytes.byteLength
+    );
+
+    const doc = await parseLocalFile(makeFile(ab, 'arxiv.pdf'), undefined, {
+      category: 'academic',
+    });
+
+    const active = doc.blocks.filter((b) => !b.skipped).map((b) => b.text).join('\n');
+    expect(active).not.toContain('arXiv:1810.04805v2');
+    expect(active).toContain('Left line four finishes left side.');
+    expect(active).toContain('Right line one begins after left.');
+    expect(active.indexOf('Left line four finishes left side.')).toBeLessThan(
+      active.indexOf('Right line one begins after left.')
+    );
+    expect(
+      doc.blocks.some((b) => b.skipped && b.role === 'noise' && b.text.includes('arXiv:1810.04805v2'))
+    ).toBe(true);
+  });
+
+  it('教科書交替章節帶頁碼頁首與目錄點狀導引線除噪', async () => {
+    const pages = [
+      // p1: 目錄頁含點狀導引線
+      {
+        ops: [
+          { text: 'Contents', x: 72, y: 740, fontSize: 18, font: 'bold' },
+          { text: '1.1 The Python language . . . . . . . . 1', x: 72, y: 690, fontSize: 11 },
+          { text: '1.2 What is a program . . . . . . . . 3', x: 72, y: 670, fontSize: 11 },
+          { text: '1.3 Running Python . . . . . . . . . 5', x: 72, y: 650, fontSize: 11 },
+        ],
+      },
+      // p2–p5: 每章標題皆不同但帶交替頁碼的頁頂頁首
+      ...[2, 3, 4, 5].map((p) => ({
+        ops: [
+          {
+            text:
+              p % 2 === 0
+                ? `${p} Chapter ${p}. Alternating header title`
+                : `${p}.1 Section heading ${p}`,
+            x: 72,
+            y: 740,
+            fontSize: 10,
+          },
+          {
+            text: `Body content on page ${p} explains programming concepts clearly without noise.`,
+            x: 72,
+            y: 620,
+            fontSize: 12,
+          },
+          {
+            text: `Second sentence on page ${p} ensures enough characters for valid PDF detection.`,
+            x: 72,
+            y: 590,
+            fontSize: 12,
+          },
+        ],
+      })),
+    ];
+
+    const pdfBytes = buildPdfBytes(pages);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'textbook.pdf'), undefined, {
+      category: 'prose',
+    });
+
+    const active = doc.blocks.filter((b) => !b.skipped).map((b) => b.text).join('\n');
+    expect(active).not.toContain('1.1 The Python language');
+    expect(active).not.toContain('Alternating header title');
+    expect(active).not.toContain('Section heading 3');
+    expect(active).toContain('Body content on page 2');
+  });
+
+  it('條列項首強制分段、h3 書名 fallback、中文段首縮排與標點跨行不插空白', async () => {
+    const pdfBytes = buildPdfBytes([
+      {
+        ops: [
+          { text: '2025 行前須知', x: 220, y: 740, fontSize: 14, font: 'cjk' },
+          { text: '一 入境簽證：', x: 54, y: 700, fontSize: 12, font: 'cjk' },
+          { text: '1 電子入境卡說明如下', x: 78, y: 682, fontSize: 12, font: 'cjk' },
+          { text: 'a 準備護照與地址', x: 78, y: 664, fontSize: 12, font: 'cjk' },
+          { text: 'b 上傳資料頁照片', x: 78, y: 646, fontSize: 12, font: 'cjk' },
+          { text: '2 紙本入境卡說明', x: 78, y: 628, fontSize: 12, font: 'cjk' },
+          // 段首縮排＋中文標點跨行
+          { text: '這是一段測試文字', x: 78, y: 590, fontSize: 12, font: 'cjk' },
+          { text: '，確保跨行不插空白。', x: 54, y: 572, fontSize: 12, font: 'cjk' },
+        ],
+      },
+    ]);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'notice.pdf'), undefined, {
+      category: 'prose',
+    });
+    expect(doc.title).toBe('2025 行前須知');
+    const texts = doc.blocks.filter((b) => !b.skipped).map((b) => b.text);
+    expect(texts).toEqual([
+      '2025 行前須知',
+      '一 入境簽證：',
+      '1 電子入境卡說明如下',
+      'a 準備護照與地址',
+      'b 上傳資料頁照片',
+      '2 紙本入境卡說明',
+      '這是一段測試文字，確保跨行不插空白。',
+    ]);
+  });
+
+  it('bible_outline 聽抄混合模式：置中封面、叁、週 一、段落間距與年份防誤判 h3', async () => {
+    const pdfBytes = buildPdfBytes([
+      {
+        ops: [
+          { text: '2025 夏季訓練（聽抄）', x: 215, y: 740, fontSize: 12, font: 'cjk' },
+          { text: '週 一', x: 54, y: 700, fontSize: 12, font: 'cjk' },
+          { text: '叁 聖經中有五大奧祕：', x: 54, y: 676, fontSize: 12, font: 'cjk' },
+          { text: '一 宇宙的奧祕就是神——創一 1。神格的奧秘', x: 65, y: 646, fontSize: 12, font: 'cjk' },
+          { text: '啟示錄四章說到一切受造之物', x: 78, y: 620, fontSize: 12, font: 'cjk' },
+          { text: '都是出於神心裏的奧祕。', x: 54, y: 604, fontSize: 12, font: 'cjk' },
+          { text: '2004 夏季訓練標語', x: 54, y: 560, fontSize: 12, font: 'cjk' },
+        ],
+      },
+    ]);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'transcript.pdf'), undefined, {
+      category: 'bible_outline',
+    });
+    expect(doc.title).toBe('2025 夏季訓練（聽抄）');
+    const active = doc.blocks.filter((b) => !b.skipped);
+    expect(active.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '2025 夏季訓練（聽抄）'],
+      ['h2', '週 一'],
+      ['h1', '叁 聖經中有五大奧祕：'],
+      ['h2', '一 宇宙的奧祕就是神——創一 1。神格的奧秘'],
+      ['body', '啟示錄四章說到一切受造之物都是出於神心裏的奧祕。'],
+      ['body', '2004 夏季訓練標語'],
+    ]);
+  });
 });

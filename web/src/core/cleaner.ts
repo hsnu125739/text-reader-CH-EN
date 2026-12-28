@@ -3,6 +3,9 @@ import type { BlockRole } from '@reader/shared';
 /** 純裝飾分隔線（= - * _ ~ ─ ━ • · 等符號組成） */
 const DECORATIVE_LINE_RE = /^[\s=\-*_~─━•·—–＝－＊＿～・]{3,}$/;
 
+/** 目錄導引線接頁碼（如 14.6 Databases . . . . . . 141、第一章 …… 12、第一節 ···· 8） */
+const TOC_LEADER_RE = /(?:(?:\.[ \t]*){4,}|[…·•・]{2,})[ \t]*\d{1,5}(?:[ \t]*頁)?$/;
+
 /** 單一標準和弦記號（G、Em、G7、D/F#、Cmaj7 等） */
 const CHORD_TOKEN_RE =
   /^[A-G](?:#|b|♯|♭)?(?:m|maj|min|dim|aug|sus|add)?\d*(?:\/[A-G](?:#|b|♯|♭)?)?$/;
@@ -36,6 +39,15 @@ export function isDecorativeSeparator(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   return DECORATIVE_LINE_RE.test(trimmed);
+}
+
+/**
+ * 判斷是否為目錄點狀／刪節號導引線接頁碼行。
+ */
+export function isTocLeaderLine(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  return TOC_LEADER_RE.test(trimmed);
 }
 
 /**
@@ -159,6 +171,7 @@ const CITATION_SEGMENT_RE = new RegExp(
 );
 
 const TRAILING_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!]?)$/;
+const INLINE_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!])/g;
 const PAREN_CITATION_RE = /[（(]([^（）()]+?)[）)]([，,。；;：:？?！!]?)/g;
 const SPEAKABLE_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFFA-Za-z0-9]/;
 
@@ -207,15 +220,21 @@ export function stripBibleCitationsForSpeech(text: string): string {
     }
   );
 
-  // 2. 移除句尾破折號引出的純出處串（保留句末標點）
+  // 2. 移除破折號引出的純出處串（含後面接著紅字短筆記的情況，保留句末標點）
+  const hasBookOrRangeRe = new RegExp(`(?:${BIBLE_BOOK_ABBR_PATTERN})|[～~\\-－節]`);
+  result = result.replace(
+    INLINE_DASH_CITATION_RE,
+    (full, candidate: string, trailingPunct: string) =>
+      hasBookOrRangeRe.test(candidate) && isPureCitationList(candidate)
+        ? trailingPunct
+        : full
+  );
+
   const dashMatch = result.match(TRAILING_DASH_CITATION_RE);
   if (dashMatch && dashMatch.index !== undefined) {
     const candidate = dashMatch[1];
     const trailingPunct = dashMatch[2];
-    const hasBookOrRange =
-      new RegExp(`(?:${BIBLE_BOOK_ABBR_PATTERN})`).test(candidate) ||
-      /[～~\-－節]/.test(candidate);
-    if (hasBookOrRange && isPureCitationList(candidate)) {
+    if (hasBookOrRangeRe.test(candidate) && isPureCitationList(candidate)) {
       result = result.slice(0, dashMatch.index).trimEnd() + trailingPunct;
     }
   }

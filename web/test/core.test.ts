@@ -259,6 +259,24 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       stripBibleCitationsForSpeech('帖前 2:1 弟兄們，你們自己原曉得，並不是徒然的。')
     ).toBe('帖前 2:1 弟兄們，你們自己原曉得，並不是徒然的。');
 
+    // 句末破折號引出的純出處後方接著紅字短筆記時，仍應正確省略出處
+    expect(
+      stripBibleCitationsForSpeech('二 人的奧祕也是神——創一 26，亞十二 1，林前二 11。神格的奧秘-基督')
+    ).toBe('二 人的奧祕也是神。神格的奧秘-基督');
+
+    // bible_outline h1 與 h2 序號後補單一空白
+    const spaced = applyRulesForCategory(
+      [
+        { id: 'b-h1', order: 0, role: 'h1', ruleRole: 'h1', text: '壹聖經裏面所說的奧祕。', skipped: false },
+        { id: 'b-h2', order: 1, role: 'h2', ruleRole: 'h2', text: '一宇宙的奧祕。', skipped: false },
+      ],
+      'bible_outline'
+    );
+    expect(spaced.map((b) => b.text)).toEqual([
+      '壹 聖經裏面所說的奧祕。',
+      '一 宇宙的奧祕。',
+    ]);
+
     // 確認版權行偵測
     expect(isCopyrightLineNoise('© 2026 Living Stream Ministry')).toBe(true);
 

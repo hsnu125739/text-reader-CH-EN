@@ -17,8 +17,30 @@ function isOle2LegacyDoc(buffer: ArrayBuffer): boolean {
   );
 }
 
+function promoteBoldParagraphHeadings(body: HTMLElement): void {
+  let hasH1 = Boolean(body.querySelector('h1'));
+  for (const p of Array.from(body.querySelectorAll('p'))) {
+    const text = (p.textContent ?? '').trim();
+    if (!text || text.length > 40 || /[。！？!?]$/.test(text)) continue;
+    if (/^[（(].+[）)]$/.test(text)) continue;
+    if (!p.querySelector('strong, b')) continue;
+
+    const clone = p.cloneNode(true) as HTMLElement;
+    for (const el of Array.from(clone.querySelectorAll('strong, b'))) {
+      el.remove();
+    }
+    if ((clone.textContent ?? '').trim().length > 0) continue;
+
+    const heading = body.ownerDocument.createElement(hasH1 ? 'h2' : 'h1');
+    heading.textContent = text;
+    p.replaceWith(heading);
+    hasH1 = true;
+  }
+}
+
 /**
- * 解析 Word `.docx` 檔案（使用 mammoth 轉語意 HTML 保留 h1-h3 / blockquote / p）。
+ * 解析 Word `.docx` 檔案（使用 mammoth 轉語意 HTML 保留 h1-h3 / blockquote / p，
+ * 並將全粗體短段升格為 h1/h2）。
  * 若為舊版 `.doc` 立即回傳友善提示。
  */
 export async function parseDocxFile(
@@ -50,6 +72,7 @@ export async function parseDocxFile(
     ],
   });
   const doc = new DOMParser().parseFromString(result.value, 'text/html');
+  promoteBoldParagraphHeadings(doc.body);
   const blocks = extractBlocksFromElement(doc.body);
 
   if (blocks.length === 0) {
