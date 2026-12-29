@@ -9,6 +9,7 @@ import {
 import {
   cleanTextForSpeech,
   collapseCjkSpaces,
+  expandBibleReferencesForSpeech,
   isAcademicMetadataNoise,
   isCopyrightLineNoise,
   isMusicalNotationNoise,
@@ -21,6 +22,7 @@ import {
   parsePastedText,
   restoreRuleRoles,
   selectBlocksForAiClean,
+  updateDocumentCategory,
   updateDocumentMixedLangMode,
 } from '../src/core/pipeline';
 import { splitTextIntoSentences } from '../src/core/sentences';
@@ -343,6 +345,52 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(proseRes?.content).toContain('約六 57');
     expect(outlineRes?.content).toBe('主耶穌是榜樣。');
     expect(emptyCiteRes).toBeNull();
+
+    // 漏洞 1：不誤刪純中文序號括號
+    expect(stripBibleCitationsForSpeech('信徒（二）')).toBe('信徒（二）');
+    expect(stripBibleCitationsForSpeech('（一）重點')).toBe('（一）重點');
+
+    // 漏洞 2：補抓省略書卷名且無波浪號／節的破折號出處
+    expect(stripBibleCitationsForSpeech('基督『被交給人是為我們的過犯』——四25。')).toBe(
+      '基督『被交給人是為我們的過犯』。'
+    );
+    expect(stripBibleCitationsForSpeech('白白的稱義我們——三22，24。')).toBe('白白的稱義我們。');
+    expect(stripBibleCitationsForSpeech('在祂一切所是裏享受祂——一1，15，十四17。')).toBe(
+      '在祂一切所是裏享受祂。'
+    );
+    expect(stripBibleCitationsForSpeech('使徒的行事為人扮演重要角色—一 5，9，二 1：')).toBe(
+      '使徒的行事為人扮演重要角色：'
+    );
+
+    // 脫鉤 aiAssistEnabled：關閉 AI 整理時，bible_outline 仍會套用 skipBibleCitations
+    const outlineNoAi = prepareSentenceSpeech(
+      multiDoc,
+      { ...s, blockId: 'b-p2' },
+      { ...baseSettings, skipBibleCitations: true }
+    );
+    expect(outlineNoAi?.content).toBe('主耶穌是榜樣。');
+
+    // 書卷簡稱展開為「某書幾章幾節」，並防護中文詞彙誤判
+    expect(expandBibleReferencesForSpeech('羅5:12')).toBe('羅馬書5章12節');
+    expect(expandBibleReferencesForSpeech('太1:1')).toBe('馬太福音1章1節');
+    expect(expandBibleReferencesForSpeech('帖前 2:1 弟兄們')).toBe('帖撒羅尼迦前書2章1節 弟兄們');
+    expect(expandBibleReferencesForSpeech('詩 19:1～2')).toBe('詩篇19篇1到2節');
+    expect(expandBibleReferencesForSpeech('約一 1:9')).toBe('約翰一書1章9節');
+    expect(expandBibleReferencesForSpeech('約一1')).toBe('約翰福音一章1節');
+    expect(expandBibleReferencesForSpeech('讀經：羅一1，15，五1～11，十一36')).toBe(
+      '讀經：羅馬書一章1節，15節，五章1到11節，十一章36節'
+    );
+    expect(expandBibleReferencesForSpeech('大約 10:30 開始，最多 1:2，我們再來一次。')).toBe(
+      '大約 10:30 開始，最多 1:2，我們再來一次。'
+    );
+
+    // skipBibleCitations 為 false 時，bible_outline 仍自動展開破折號出處
+    const expandedNoSkip = prepareSentenceSpeech(
+      multiDoc,
+      { ...s, blockId: 'b-p2' },
+      { ...baseSettings, skipBibleCitations: false }
+    );
+    expect(expandedNoSkip?.content).toBe('主耶穌是榜樣─約翰福音六章57節，以賽亞書七章14到15節。');
   });
 
   it('buildVoiceGroups、formatVoiceOptionLabel 與 reconcileVoiceSettings 依語系與等級分組並標註性別', () => {
@@ -371,10 +419,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const zhGroups = buildVoiceGroups(gcpVoices, 'zh');
     expect(zhGroups.map((g) => g.label)).toEqual([
       '繁體中文・WaveNet（基本）',
-      '簡體中文・WaveNet（基本）',
       '簡體中文・Chirp 3（最自然）',
     ]);
-    expect(zhGroups[2].voices.map((v) => v.name)).toEqual([
+    expect(zhGroups[1].voices.map((v) => v.name)).toEqual([
       'cmn-CN-Chirp3-HD-Aoede',
       'cmn-CN-Chirp3-HD-Kore',
       'cmn-CN-Chirp3-HD-Leda',
@@ -394,12 +441,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       'en-US-Chirp3-HD-Charon',
     ]);
 
-    // 離線空清單時仍提供含性別的備援分組，且不得出現不存在的 cmn-TW Neural2／Chirp 3 假聲線
+    // 離線空清單時僅提供繁中 WaveNet 備援，且不得出現簡中 WaveNet 或不存在的 cmn-TW Neural2／Chirp 3 假聲線
     const fallbackZh = buildVoiceGroups([], 'zh');
-    expect(fallbackZh.map((g) => g.label)).toEqual([
-      '繁體中文・WaveNet（基本）',
-      '簡體中文・WaveNet（基本）',
-    ]);
+    expect(fallbackZh.map((g) => g.label)).toEqual(['繁體中文・WaveNet（基本）']);
     expect(formatVoiceOptionLabel(fallbackZh[0].voices[0])).toBe('cmn-TW-Wavenet-A（女）');
     const fallbackZhNames = fallbackZh.flatMap((g) => g.voices.map((v) => v.name));
     expect(fallbackZhNames).not.toContain('cmn-TW-Neural2-A');
@@ -430,6 +474,14 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       enVoiceName: 'en-US-Chirp3-HD-Aoede',
     };
     expect(reconcileVoiceSettings(removedCn, gcpVoices).zhVoiceName).toBe('cmn-TW-Wavenet-A');
+
+    // 已存的簡中 WaveNet 自動校正回繁中 WaveNet
+    const removedCnWavenet = {
+      ...DEFAULT_SETTINGS,
+      zhVoiceName: 'cmn-CN-Wavenet-A',
+      enVoiceName: 'en-US-Wavenet-D',
+    };
+    expect(reconcileVoiceSettings(removedCnWavenet, gcpVoices).zhVoiceName).toBe('cmn-TW-Wavenet-A');
   });
 
   it('selectBlocksForAiClean 跳過明確區塊與長正文、去重關鍵候選並正確展開決策', () => {
@@ -485,5 +537,43 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       { id: 'b-04', role: 'noise' },
       { id: 'b-05', role: 'noise' },
     ]);
+  });
+
+  it('updateDocumentCategory 強制切換分類時清除逐頁分類、套用新規則並重建句子', () => {
+    const base = parsePastedText('一般內文。', '測試');
+    const doc = {
+      ...base,
+      category: 'prose' as const,
+      pageCategories: { 1: 'prose' as const, 2: 'slides' as const },
+      blocks: [
+        {
+          id: 'b-1',
+          order: 0,
+          role: 'h1' as const,
+          ruleRole: 'h1' as const,
+          text: '壹神永遠的經綸',
+          pageNumber: 1,
+          skipped: false,
+        },
+        {
+          id: 'b-2',
+          order: 1,
+          role: 'body' as const,
+          ruleRole: 'body' as const,
+          text: '© 2026 Gospel Book Room',
+          pageNumber: 1,
+          skipped: false,
+        },
+      ],
+    };
+
+    const updated = updateDocumentCategory(doc, 'bible_outline', 'auto_per_sentence');
+    expect(updated.category).toBe('bible_outline');
+    expect(updated.pageCategories).toBeUndefined();
+    expect('pageCategories' in updated).toBe(false);
+    expect(updated.blocks[0].text).toBe('壹 神永遠的經綸');
+    expect(updated.blocks[1].role).toBe('noise');
+    expect(updated.blocks[1].skipped).toBe(true);
+    expect(updated.sentences.map((s) => s.text)).toEqual(['壹 神永遠的經綸']);
   });
 });

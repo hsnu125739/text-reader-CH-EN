@@ -8,8 +8,10 @@ import {
   useState,
 } from 'react';
 import {
+  DOC_CATEGORIES,
   DOC_CATEGORY_LABELS,
   type BlockRole,
+  type DocCategory,
   type DocumentRecord,
   type SentenceItem,
   type TextBlock,
@@ -62,6 +64,7 @@ interface ReaderViewProps {
   onAiClean: () => void;
   onRestoreRules: () => void;
   onUpdateBlocks: (blocks: TextBlock[]) => void;
+  onChangeCategory: (category: DocCategory) => void;
   onPlaySentence: (sentenceIndex: number) => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -85,6 +88,7 @@ export function ReaderView({
   onAiClean,
   onRestoreRules,
   onUpdateBlocks,
+  onChangeCategory,
   onPlaySentence,
   onTogglePlay,
   onPrev,
@@ -343,15 +347,40 @@ export function ReaderView({
         )}
         {(() => {
           const distinctCategories = getDistinctDocCategories(doc);
+          const isMixed = distinctCategories.length > 1;
           const hasBibleOutline = docHasCategory(doc, 'bible_outline');
           return (
             <>
-              <span className="badge">
-                {distinctCategories.length > 1
-                  ? `逐頁分類（${distinctCategories.length} 類）`
-                  : DOC_CATEGORY_LABELS[doc.category ?? 'prose']}
-              </span>
-              {aiAssistEnabled && hasBibleOutline && (
+              {editMode ? (
+                <select
+                  className="select category-select"
+                  aria-label="文章分類"
+                  title="強制切換文章分類"
+                  value={isMixed ? '__mixed__' : (doc.category ?? 'prose')}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val !== '__mixed__') onChangeCategory(val as DocCategory);
+                  }}
+                >
+                  {isMixed && (
+                    <option value="__mixed__" disabled>
+                      逐頁分類（{distinctCategories.length} 類）
+                    </option>
+                  )}
+                  {DOC_CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="badge">
+                  {isMixed
+                    ? `逐頁分類（${distinctCategories.length} 類）`
+                    : DOC_CATEGORY_LABELS[doc.category ?? 'prose']}
+                </span>
+              )}
+              {hasBibleOutline && (
                 <label
                   className="badge"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}

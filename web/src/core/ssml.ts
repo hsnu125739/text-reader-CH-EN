@@ -7,6 +7,7 @@ import type {
 } from '@reader/shared';
 import {
   cleanTextForSpeech,
+  expandBibleReferencesForSpeech,
   hasSpeakableContent,
   stripBibleCitationsForSpeech,
 } from './cleaner';
@@ -20,6 +21,7 @@ export interface SpeakingPayload {
 
 export interface SpeakingPayloadOptions {
   skipBibleCitations?: boolean;
+  expandBibleRefs?: boolean;
 }
 
 export interface PreparedSentenceSpeech extends SpeakingPayload {
@@ -76,9 +78,12 @@ export function buildSpeakingPayload(
   options?: SpeakingPayloadOptions
 ): SpeakingPayload {
   const languageCode = resolveLanguageCode(sentence, voiceName);
-  const baseText = options?.skipBibleCitations
+  const afterSkip = options?.skipBibleCitations
     ? stripBibleCitationsForSpeech(sentence.text)
     : sentence.text;
+  const baseText = options?.expandBibleRefs
+    ? expandBibleReferencesForSpeech(afterSkip)
+    : afterSkip;
   const cleaned = cleanTextForSpeech(baseText);
   if (!hasSpeakableContent(cleaned)) {
     return {
@@ -144,7 +149,6 @@ export function prepareSentenceSpeech(
   sentence: SentenceItem,
   settings: Pick<
     UserSettings,
-    | 'aiAssistEnabled'
     | 'skipBibleCitations'
     | 'ssmlEnabled'
     | 'zhVoiceName'
@@ -152,14 +156,13 @@ export function prepareSentenceSpeech(
     | 'defaultTier'
   >
 ): PreparedSentenceSpeech | null {
-  const skipBibleCitations =
-    settings.aiAssistEnabled &&
-    settings.skipBibleCitations &&
-    getEffectiveCategory(doc, sentence.blockId) === 'bible_outline';
+  const isBibleOutline = getEffectiveCategory(doc, sentence.blockId) === 'bible_outline';
+  const skipBibleCitations = settings.skipBibleCitations && isBibleOutline;
   const voiceName = sentence.lang === 'en' ? settings.enVoiceName : settings.zhVoiceName;
   const tier = inferVoiceTier(voiceName, settings.defaultTier);
   const payload = buildSpeakingPayload(sentence, voiceName, tier, settings.ssmlEnabled, {
     skipBibleCitations,
+    expandBibleRefs: isBibleOutline,
   });
   if (!payload.content) return null;
 

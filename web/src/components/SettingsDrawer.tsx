@@ -30,10 +30,6 @@ const FALLBACK_VOICES: readonly VoiceOption[] = [
   { name: 'cmn-TW-Wavenet-A', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'FEMALE' },
   { name: 'cmn-TW-Wavenet-B', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
   { name: 'cmn-TW-Wavenet-C', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
-  { name: 'cmn-CN-Wavenet-A', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'FEMALE' },
-  { name: 'cmn-CN-Wavenet-B', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'MALE' },
-  { name: 'cmn-CN-Wavenet-C', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'MALE' },
-  { name: 'cmn-CN-Wavenet-D', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'FEMALE' },
   { name: 'en-US-Wavenet-D', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'MALE' },
   { name: 'en-US-Wavenet-F', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'FEMALE' },
   { name: 'en-US-Neural2-D', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'MALE' },
@@ -117,6 +113,7 @@ export function buildVoiceGroups(
   for (const loc of locales) {
     const byLoc = source.filter((v) => v.languageCode === loc.code);
     for (const tier of TIER_ORDER) {
+      if (loc.code === 'cmn-CN' && tier === 'wavenet') continue;
       const matched = byLoc.filter((v) => v.tier === tier);
       if (matched.length === 0) continue;
       groups.push({

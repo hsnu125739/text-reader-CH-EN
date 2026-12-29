@@ -175,9 +175,14 @@ export class ReaderPlayer {
   }
 
   setDocument(doc: DocumentRecord | null): void {
-    const isSameDoc = doc && this.doc && doc.id === this.doc.id;
-    if (isSameDoc) {
+    if (doc && this.doc && doc.id === this.doc.id) {
+      const categoryChanged =
+        doc.category !== this.doc.category ||
+        Boolean(doc.pageCategories) !== Boolean(this.doc.pageCategories);
       this.doc = doc;
+      if (categoryChanged) {
+        this.abortAllInFlight();
+      }
       if (doc.sentences.length > 0 && this.state.currentIndex >= doc.sentences.length) {
         this.patchState({ currentIndex: doc.sentences.length - 1 });
       }
@@ -207,8 +212,7 @@ export class ReaderPlayer {
 
   updateSettings(settings: UserSettings): void {
     const speechOptionsChanged =
-      settings.skipBibleCitations !== this.settings.skipBibleCitations ||
-      settings.aiAssistEnabled !== this.settings.aiAssistEnabled;
+      settings.skipBibleCitations !== this.settings.skipBibleCitations;
     this.settings = settings;
     this.audio.playbackRate = settings.playbackRate;
     if (speechOptionsChanged) {

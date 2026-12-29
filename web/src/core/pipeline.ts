@@ -15,7 +15,7 @@ import { parseMarkdown } from '../parsers/md';
 import { parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import { BIBLE_VERSE_LINE_RE } from './cleaner';
-import { applyRulesForBlocksByPage } from './rule-registry';
+import { applyRulesForBlocksByPage, applyRulesForCategory } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
 
 export interface DocumentSample {
@@ -248,14 +248,14 @@ function rebuildDocument(
   doc: DocumentRecord,
   blocks: TextBlock[],
   mixedLangMode: MixedLangMode,
-  patch?: Partial<Pick<DocumentRecord, 'aiCleaned'>>
+  patch?: Partial<Pick<DocumentRecord, 'aiCleaned' | 'category' | 'pageCategories'>>
 ): DocumentRecord {
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
     blocks,
     doc.primaryLang,
     mixedLangMode
   );
-  return {
+  const next: DocumentRecord = {
     ...doc,
     ...patch,
     blocks,
@@ -267,6 +267,10 @@ function rebuildDocument(
     ),
     updatedAt: new Date().toISOString(),
   };
+  if (next.pageCategories === undefined) {
+    delete next.pageCategories;
+  }
+  return next;
 }
 
 /**
@@ -288,6 +292,21 @@ export function updateDocumentMixedLangMode(
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
   return rebuildDocument(doc, doc.blocks, mixedLangMode);
+}
+
+/**
+ * 手動覆寫整份文件的互斥類別：清除逐頁分類、套用新類別區塊規則並重建句子清單。
+ */
+export function updateDocumentCategory(
+  doc: DocumentRecord,
+  category: DocCategory,
+  mixedLangMode: MixedLangMode
+): DocumentRecord {
+  const blocks = applyRulesForCategory(doc.blocks, category);
+  return rebuildDocument(doc, blocks, mixedLangMode, {
+    category,
+    pageCategories: undefined,
+  });
 }
 
 const AI_PREVIEW_CHARS = 50;

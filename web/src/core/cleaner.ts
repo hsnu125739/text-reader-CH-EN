@@ -156,9 +156,99 @@ const BULLET_PREFIX_RE = /^[•▪▫▸►➢➤◆◇●○■□]\s+/;
 /** 版權聲明行（© 2026 ... / Copyright ...） */
 const COPYRIGHT_LINE_RE = /^(?:©\s*\d{4}|Copyright\b)/i;
 
+/** 聖經 66 卷繁體中文標準簡稱與全名對照表（含異體字「啓」） */
+export const BIBLE_BOOK_FULL_NAMES: Record<string, string> = {
+  // 舊約 39 卷
+  創: '創世記',
+  出: '出埃及記',
+  利: '利未記',
+  民: '民數記',
+  申: '申命記',
+  書: '約書亞記',
+  士: '士師記',
+  得: '路得記',
+  撒上: '撒母耳記上',
+  撒下: '撒母耳記下',
+  王上: '列王紀上',
+  王下: '列王紀下',
+  代上: '歷代志上',
+  代下: '歷代志下',
+  拉: '以斯拉記',
+  尼: '尼希米記',
+  斯: '以斯帖記',
+  伯: '約伯記',
+  詩: '詩篇',
+  箴: '箴言',
+  傳: '傳道書',
+  歌: '雅歌',
+  賽: '以賽亞書',
+  耶: '耶利米書',
+  哀: '耶利米哀歌',
+  結: '以西結書',
+  但: '但以理書',
+  何: '何西阿書',
+  珥: '約珥書',
+  摩: '阿摩司書',
+  俄: '俄巴底亞書',
+  拿: '約拿書',
+  彌: '彌迦書',
+  鴻: '那鴻書',
+  哈: '哈巴谷書',
+  番: '西番雅書',
+  該: '哈該書',
+  亞: '撒迦利亞書',
+  瑪: '瑪拉基書',
+  // 新約 27 卷
+  太: '馬太福音',
+  可: '馬可福音',
+  路: '路加福音',
+  約: '約翰福音',
+  徒: '使徒行傳',
+  羅: '羅馬書',
+  林前: '哥林多前書',
+  林後: '哥林多後書',
+  加: '加拉太書',
+  弗: '以弗所書',
+  腓: '腓立比書',
+  西: '歌羅西書',
+  帖前: '帖撒羅尼迦前書',
+  帖後: '帖撒羅尼迦後書',
+  提前: '提摩太前書',
+  提後: '提摩太後書',
+  多: '提多書',
+  門: '腓利門書',
+  來: '希伯來書',
+  雅: '雅各書',
+  彼前: '彼得前書',
+  彼後: '彼得後書',
+  約壹: '約翰壹書',
+  約貳: '約翰貳書',
+  約參: '約翰參書',
+  猶: '猶大書',
+  啟: '啟示錄',
+  啓: '啟示錄',
+};
+
+/** 僅用於「書卷 章:節」冒號格式的和合本約翰一二三書簡稱，避免把「約一1」誤判為約翰一書 */
+const COLON_ONLY_BOOK_NAMES: Record<string, string> = {
+  約一: '約翰一書',
+  約二: '約翰二書',
+  約三: '約翰三書',
+};
+
+const COLON_BOOK_FULL_NAMES: Record<string, string> = {
+  ...COLON_ONLY_BOOK_NAMES,
+  ...BIBLE_BOOK_FULL_NAMES,
+};
+
 /** 聖經 66 卷中文簡稱（長詞優先避免誤切，如撒上/林前/約壹優先於撒/林/約） */
-export const BIBLE_BOOK_ABBR_PATTERN =
-  '撒上|撒下|王上|王下|代上|代下|林前|林後|帖前|帖後|提前|提後|彼前|彼後|約壹|約貳|約參|創|出|利|民|申|書|士|得|拉|尼|斯|伯|詩|箴|傳|歌|賽|耶|哀|結|但|何|珥|摩|俄|拿|彌|鴻|哈|番|該|亞|瑪|太|可|路|約|徒|羅|加|弗|腓|西|多|門|來|雅|猶|啟';
+export const BIBLE_BOOK_ABBR_PATTERN = Object.keys(BIBLE_BOOK_FULL_NAMES)
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+
+const COLON_BOOK_ABBR_PATTERN = Object.keys(COLON_BOOK_FULL_NAMES)
+  .sort((a, b) => b.length - a.length)
+  .join('|');
 
 /** 縮排附經文或讀經行開頭 */
 export const BIBLE_VERSE_LINE_RE = new RegExp(
@@ -170,18 +260,48 @@ const CITATION_SEGMENT_RE = new RegExp(
   `^(?:[參見]?\\s*(?:${BIBLE_BOOK_ABBR_PATTERN})?\\s*[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?(?:\\s+[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?)?(?:\\s*[～~\\-－]\\s*(?:[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?(?:\\s+[一二三四五六七八九十百零\\d]+)?))?(?:\\s*[章節上下中])?)$`
 );
 
+const HAS_BOOK_AND_NUM_RE = new RegExp(
+  `(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零\\d]`
+);
+const HAS_CITATION_CUE_RE = new RegExp(
+  `(?:${BIBLE_BOOK_ABBR_PATTERN})|[一二三四五六七八九十百零]+\\s*\\d+|\\d+\\s*[:：]\\s*\\d+|[～~\\-－節]`
+);
+
 const TRAILING_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!]?)$/;
 const INLINE_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!])/g;
 const PAREN_CITATION_RE = /[（(]([^（）()]+?)[）)]([，,。；;：:？?！!]?)/g;
 const SPEAKABLE_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFFA-Za-z0-9]/;
+
+const REF_LEFT_BOUNDARY = '[\\s（(「『—─━－，,、；;：:參見]';
+const COLON_BIBLE_REF_RE = new RegExp(
+  `(^|${REF_LEFT_BOUNDARY})(${COLON_BOOK_ABBR_PATTERN})\\s*(\\d+)\\s*[:：]\\s*(\\d+)(?:\\s*[～~\\-－]\\s*(?:(\\d+)\\s*[:：]\\s*)?(\\d+))?(\\s*[上下中](?![\\u4E00-\\u9FFF]))?`,
+  'g'
+);
+const VERSE_RANGE_SUFFIX =
+  '(?:\\s*[～~\\-－]\\s*\\d+)?(?:\\s*(?:節(?:\\s*[上下中](?![\\u4E00-\\u9FFF]))?|[上下中](?![\\u4E00-\\u9FFF])))?';
+const CH_VERSE_SEG_SOURCE = `(?:(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*)?[一二三四五六七八九十百零]+\\s*\\d+${VERSE_RANGE_SUFFIX}|\\d+${VERSE_RANGE_SUFFIX}`;
+const CH_VERSE_RUN_RE = new RegExp(
+  `(^|${REF_LEFT_BOUNDARY})((?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零]+\\s*\\d+${VERSE_RANGE_SUFFIX}(?:\\s*[，,、]\\s*(?:[參見]\\s*)?(?:${CH_VERSE_SEG_SOURCE}))*)`,
+  'g'
+);
+const CH_VERSE_PART_RE = new RegExp(
+  `^((?:[參見]\\s*)?)(?:(${BIBLE_BOOK_ABBR_PATTERN})\\s*)?(?:([一二三四五六七八九十百零]+)\\s*)?(\\d+)(?:\\s*[～~\\-－]\\s*(\\d+))?(\\s*節)?(\\s*[上下中])?$`
+);
+
+function getBibleUnit(abbr: string): '篇' | '章' {
+  return abbr === '詩' ? '篇' : '章';
+}
 
 function isPureCitationList(raw: string): boolean {
   const cleaned = raw.trim().replace(/[，,、；;。：\s]+$/g, '');
   if (!cleaned) return false;
   const parts = cleaned.split(/[，,、；;]/).map((s) => s.trim()).filter(Boolean);
   if (parts.length === 0) return false;
-  // 必須至少含一處章節數字，避免誤刪純中文詞彙（如「創」）
-  if (!/[一二三四五六七八九十百零\d]/.test(cleaned)) return false;
+  // 排除純中文序號（如「（一）」「（二）」），需含阿拉伯數字、書卷+數字或明確章／節單位
+  const hasDigit = /\d/.test(cleaned);
+  const hasBookAndNum = HAS_BOOK_AND_NUM_RE.test(cleaned);
+  const hasChapterOrVerseUnit = /[章節]/.test(cleaned);
+  if (!hasDigit && !hasBookAndNum && !hasChapterOrVerseUnit) return false;
   return parts.every((part) => CITATION_SEGMENT_RE.test(part));
 }
 
@@ -203,9 +323,9 @@ export function hasSpeakableContent(text: string): boolean {
 
 /**
  * 朗讀時省略經文綱目內的「引用經文出處串」（不影響畫面原文）：
- * - 移除句尾破折號引出的純出處串（如「—帖後三 9：」、「─約六 57，賽七 14～15，…」）
+ * - 移除句尾／句中破折號引出的純出處串（如「—帖後三 9：」、「——四25。」、「─約六 57，賽七 14～15，…」）
  * - 移除括號內的純出處（如「（林後一 9，）」、「（12，）」、「（18～20。）」）
- * - 嚴格保留非出處的破折號正文及縮排附經文行首的經節編號（如「帖前 2:1 …」）
+ * - 保留中文序號括號（如「信徒（二）」）、非出處破折號正文及縮排附經文行首的經節編號
  */
 export function stripBibleCitationsForSpeech(text: string): string {
   // 1. 移除括號內純出處，保留未重複的句讀
@@ -221,11 +341,10 @@ export function stripBibleCitationsForSpeech(text: string): string {
   );
 
   // 2. 移除破折號引出的純出處串（含後面接著紅字短筆記的情況，保留句末標點）
-  const hasBookOrRangeRe = new RegExp(`(?:${BIBLE_BOOK_ABBR_PATTERN})|[～~\\-－節]`);
   result = result.replace(
     INLINE_DASH_CITATION_RE,
     (full, candidate: string, trailingPunct: string) =>
-      hasBookOrRangeRe.test(candidate) && isPureCitationList(candidate)
+      HAS_CITATION_CUE_RE.test(candidate) && isPureCitationList(candidate)
         ? trailingPunct
         : full
   );
@@ -234,12 +353,68 @@ export function stripBibleCitationsForSpeech(text: string): string {
   if (dashMatch && dashMatch.index !== undefined) {
     const candidate = dashMatch[1];
     const trailingPunct = dashMatch[2];
-    if (hasBookOrRangeRe.test(candidate) && isPureCitationList(candidate)) {
+    if (HAS_CITATION_CUE_RE.test(candidate) && isPureCitationList(candidate)) {
       result = result.slice(0, dashMatch.index).trimEnd() + trailingPunct;
     }
   }
 
   return result.replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * 朗讀前將聖經書卷簡稱與章節展開為自然中文口語（不影響畫面原文）：
+ * - 冒號格式：「羅5:12」→「羅馬書5章12節」、「詩 19:1～6」→「詩篇19篇1到6節」、「約一 1:9」→「約翰一書1章9節」
+ * - 中文章節串：「讀經：羅一1，15，五1～11」→「讀經：羅馬書一章1節，15節，五章1到11節」
+ */
+export function expandBibleReferencesForSpeech(text: string): string {
+  // 階段 A：冒號格式（書卷 章:節，支援跨章範圍與約一/約二/約三）
+  let result = text.replace(
+    COLON_BIBLE_REF_RE,
+    (
+      _full,
+      prefix: string,
+      abbr: string,
+      ch1: string,
+      v1: string,
+      ch2: string | undefined,
+      v2: string | undefined,
+      part: string | undefined
+    ) => {
+      const bookName = COLON_BOOK_FULL_NAMES[abbr];
+      const unit = getBibleUnit(abbr);
+      const partText = part ? part.trim() : '';
+      if (ch2 && v2) {
+        return `${prefix}${bookName}${ch1}${unit}${v1}節到${ch2}${unit}${v2}節${partText}`;
+      }
+      if (v2) {
+        return `${prefix}${bookName}${ch1}${unit}${v1}到${v2}節${partText}`;
+      }
+      return `${prefix}${bookName}${ch1}${unit}${v1}節${partText}`;
+    }
+  );
+
+  // 階段 B：中文章＋阿拉伯節出處串（含後續承接章節／節號／換書卷）
+  result = result.replace(CH_VERSE_RUN_RE, (_full, prefix: string, run: string) => {
+    let currentUnit: '篇' | '章' = '章';
+    const expandedRun = run.replace(
+      /([^，,、]+)([，,、]\s*|$)/g,
+      (segFull, rawPart: string, sep: string) => {
+        const trimmed = rawPart.trim();
+        const m = trimmed.match(CH_VERSE_PART_RE);
+        if (!m) return segFull;
+        const [, refPrefix, abbr, ch, v1, v2, , part] = m;
+        if (abbr) currentUnit = getBibleUnit(abbr);
+        const bookText = abbr ? BIBLE_BOOK_FULL_NAMES[abbr] : '';
+        const chText = ch ? `${ch}${currentUnit}` : '';
+        const verseText = v2 ? `${v1}到${v2}節` : `${v1}節`;
+        const partText = part ? part.trim() : '';
+        return `${refPrefix.trim()}${bookText}${chText}${verseText}${partText}${sep}`;
+      }
+    );
+    return `${prefix}${expandedRun}`;
+  });
+
+  return result;
 }
 
 /**

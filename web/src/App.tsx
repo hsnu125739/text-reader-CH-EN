@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
+  type DocCategory,
   type DocumentRecord,
   type QuotaStatus,
   type TextBlock,
@@ -28,6 +29,7 @@ import {
   restoreRuleRoles,
   selectBlocksForAiClean,
   updateDocumentBlocks,
+  updateDocumentCategory,
   updateDocumentMixedLangMode,
 } from './core/pipeline';
 import {
@@ -239,6 +241,13 @@ export function App() {
     await saveDocument(updated);
   };
 
+  const handleChangeCategory = async (category: DocCategory) => {
+    if (!activeDoc) return;
+    const updated = updateDocumentCategory(activeDoc, category, settings.mixedLangMode);
+    setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+    await saveDocument(updated);
+  };
+
   const handleAiClean = async () => {
     if (!activeDoc || aiBusy) return;
     const { candidates, duplicateGroups } = selectBlocksForAiClean(activeDoc.blocks);
@@ -333,6 +342,7 @@ export function App() {
           onAiClean={() => void handleAiClean()}
           onRestoreRules={() => void handleRestoreRules()}
           onUpdateBlocks={(blocks) => void handleUpdateBlocks(blocks)}
+          onChangeCategory={(category) => void handleChangeCategory(category)}
           onPlaySentence={(idx) => void playerRef.current?.playFrom(idx)}
           onTogglePlay={() => playerRef.current?.togglePlay()}
           onPrev={() => playerRef.current?.prev()}
