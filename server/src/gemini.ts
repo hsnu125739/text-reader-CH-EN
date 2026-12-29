@@ -25,7 +25,7 @@ const VALID_ROLES = new Set<BlockRole>(['h1', 'h2', 'h3', 'body', 'quote', 'nois
 const VALID_CATEGORIES = new Set<DocCategory>(DOC_CATEGORIES.map((c) => c.id));
 export const MAX_BLOCKS_PER_BATCH = 80;
 export const MAX_PAGES_PER_BATCH = 40;
-export const MAX_PREVIEW_CHARS = 160;
+export const MAX_PREVIEW_CHARS = 100;
 export const MAX_CLASSIFY_TEXT_CHARS = 2000;
 export const MAX_PAGE_SAMPLE_CHARS = 500;
 
@@ -84,14 +84,27 @@ function resolveDecisionModel(options: GeminiClientOptions): { apiKey: string; m
   return { apiKey: options.apiKey, model };
 }
 
-const ROLE_CRITERIA: Record<BlockRole, string> = {
-  h1: '主標題或書名／大章標題',
-  h2: '副標題或章節標題',
-  h3: '小標題或條目子標題',
-  body: '一般正文段落內容',
-  quote: '引言、引用語句或 block quote',
-  noise: '頁首、頁尾、頁碼、導覽列、廣告、版權聲明、時間戳、留言數、樂譜和弦／調號／簡譜記號或裝飾分隔線等非朗讀正文雜訊',
+const ROLE_GUIDE =
+  '角色定義：h1=主標題/書名/大點；h2=副標題/章節/中點；h3=小標題；body=一般正文；quote=引言/經文引用；noise=頁首頁尾/頁碼/導覽/廣告/版權/時間戳/和弦/裝飾線等非正文雜訊。';
+
+const COMPACT_ROLE_CRITERIA: Record<BlockRole, string> = {
+  h1: '主標',
+  h2: '副標',
+  h3: '小標',
+  body: '正文',
+  quote: '引言',
+  noise: '雜訊',
 };
+
+const CATEGORY_GUIDE = `類別定義：${DOC_CATEGORIES.map((c) => `${c.id}=${c.decisionCriteria}`).join('；')}`;
+
+const COMPACT_CATEGORY_CRITERIA: Record<DocCategory, string> = DOC_CATEGORIES.reduce(
+  (acc, item) => {
+    acc[item.id] = item.label;
+    return acc;
+  },
+  {} as Record<DocCategory, string>
+);
 
 interface DecisionAnswer {
   type?: string;
@@ -146,19 +159,20 @@ export async function classifyBlocksWithGemini(
     throw new HttpError(400, 'INVALID_INPUT', `單批區塊數上限為 ${MAX_BLOCKS_PER_BATCH}。`);
   }
 
-  const input = blocks
-    .map(
+  const input = [
+    ROLE_GUIDE,
+    ...blocks.map(
       (b, i) =>
-        `[q_${i}] (rule=${b.currentRole}, chars=${b.charCount}) ${b.preview.slice(0, MAX_PREVIEW_CHARS)}`
-    )
-    .join('\n');
+        `[q_${i}](${b.currentRole},${b.charCount}) ${b.preview.slice(0, MAX_PREVIEW_CHARS)}`
+    ),
+  ].join('\n');
 
   const questions: Record<string, unknown> = {};
   for (let i = 0; i < blocks.length; i++) {
     questions[`q_${i}`] = {
       type: 'choice',
-      instructions: `判斷段落 [q_${i}] 在文件中的結構角色。`,
-      criteria: ROLE_CRITERIA,
+      instructions: `[q_${i}]角色`,
+      criteria: COMPACT_ROLE_CRITERIA,
     };
   }
 
@@ -238,17 +252,19 @@ export async function classifyPagesWithGemini(
     throw new HttpError(400, 'INVALID_INPUT', `單批頁數上限為 ${MAX_PAGES_PER_BATCH}。`);
   }
 
-  const criteria = buildCategoryCriteria();
-  const input = pages
-    .map((p) => `[page_${p.pageNumber}] ${p.sampleText.trim().slice(0, MAX_PAGE_SAMPLE_CHARS)}`)
-    .join('\n\n');
+  const input = [
+    CATEGORY_GUIDE,
+    ...pages.map(
+      (p) => `[page_${p.pageNumber}] ${p.sampleText.trim().slice(0, MAX_PAGE_SAMPLE_CHARS)}`
+    ),
+  ].join('\n\n');
 
   const questions: Record<string, unknown> = {};
   for (const p of pages) {
     questions[`page_${p.pageNumber}`] = {
       type: 'choice',
-      instructions: `判斷第 ${p.pageNumber} 頁 [page_${p.pageNumber}] 屬於哪一個互斥的文件類別。僅依據該頁自身特徵判斷，不受其他頁面類別影響。`,
-      criteria,
+      instructions: `[page_${p.pageNumber}]類別`,
+      criteria: COMPACT_CATEGORY_CRITERIA,
     };
   }
 

@@ -16,8 +16,10 @@ import {
 import { applyRulesForCategory } from '../src/core/rule-registry';
 import {
   applyAiDecisions,
+  expandAiDecisions,
   parsePastedText,
   restoreRuleRoles,
+  selectBlocksForAiClean,
   updateDocumentMixedLangMode,
 } from '../src/core/pipeline';
 import { splitTextIntoSentences } from '../src/core/sentences';
@@ -377,5 +379,52 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(fixed.zhVoiceName).toBe('cmn-TW-Wavenet-A');
     expect(fixed.enVoiceName).toBe('en-US-Neural2-D');
     expect(reconcileVoiceSettings(fixed, gcpVoices)).toBe(fixed);
+  });
+
+  it('selectBlocksForAiClean 跳過明確區塊與長正文、去重關鍵候選並正確展開決策', () => {
+    const longBody = '這是一段超過六十五個字元的完整中文正文段落內容，完全沒有任何異常特徵訊號，語意通順自然流暢，非常適合一般讀者連續閱讀並直接進行語音朗讀，不需要再次花費額度重複檢查。';
+    const blocks = [
+      // 首尾 5 塊範圍內，依策略保留
+      { id: 'b-01', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 羅馬書啟示在創造裏的神', skipped: false },
+      { id: 'b-02', order: 1, role: 'noise' as const, ruleRole: 'noise' as const, text: '- 1 -', skipped: true },
+      { id: 'b-03', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '短標題候選', skipped: false },
+      { id: 'b-04', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '重複頁首文字', pageNumber: 1, skipped: false },
+      { id: 'b-05', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '重複頁首文字', pageNumber: 2, skipped: false },
+      // 中段明確不送 AI
+      { id: 'b-06', order: 5, role: 'body' as const, ruleRole: 'body' as const, text: longBody, pageNumber: 2, skipped: false },
+      { id: 'b-07', order: 6, role: 'body' as const, ruleRole: 'body' as const, text: '羅1:1 基督耶穌的奴僕保羅，蒙召的使徒，被分別出來歸於神福音的。', pageNumber: 2, skipped: false },
+      { id: 'b-08', order: 7, role: 'h2' as const, ruleRole: 'h2' as const, text: '一 神是看不見的', pageNumber: 2, skipped: false },
+      // 中段疑似引言（引號開頭）仍應送 AI
+      { id: 'b-09', order: 8, role: 'body' as const, ruleRole: 'body' as const, text: `「${longBody}`, pageNumber: 2, skipped: false },
+      // 頁尾邊緣長正文仍應送 AI
+      { id: 'b-10', order: 9, role: 'body' as const, ruleRole: 'body' as const, text: longBody, pageNumber: 2, skipped: false },
+      // 尾端 5 塊保留
+      { id: 'b-11', order: 10, role: 'body' as const, ruleRole: 'body' as const, text: '短結語一', pageNumber: 3, skipped: false },
+      { id: 'b-12', order: 11, role: 'body' as const, ruleRole: 'body' as const, text: '短結語二', pageNumber: 3, skipped: false },
+      { id: 'b-13', order: 12, role: 'body' as const, ruleRole: 'body' as const, text: '短結語三', pageNumber: 3, skipped: false },
+      { id: 'b-14', order: 13, role: 'body' as const, ruleRole: 'body' as const, text: '短結語四', pageNumber: 3, skipped: false },
+      { id: 'b-15', order: 14, role: 'body' as const, ruleRole: 'body' as const, text: '短結語五', pageNumber: 3, skipped: false },
+    ];
+
+    const { candidates, duplicateGroups } = selectBlocksForAiClean(blocks);
+    const ids = candidates.map((c) => c.id);
+    // 規則 noise、明確 h1/h2、附經文、非邊緣長正文均應被排除
+    expect(ids).not.toContain('b-01');
+    expect(ids).not.toContain('b-02');
+    expect(ids).not.toContain('b-06');
+    expect(ids).not.toContain('b-07');
+    expect(ids).not.toContain('b-08');
+    // 重複頁首只送 1 筆代表，疑似引言與頁邊緣保留
+    expect(ids).toContain('b-03');
+    expect(ids).toContain('b-04');
+    expect(ids).not.toContain('b-05');
+    expect(ids).toContain('b-09');
+    expect(ids).toContain('b-10');
+
+    const expanded = expandAiDecisions([{ id: 'b-04', role: 'noise' }], duplicateGroups);
+    expect(expanded).toEqual([
+      { id: 'b-04', role: 'noise' },
+      { id: 'b-05', role: 'noise' },
+    ]);
   });
 });

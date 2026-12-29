@@ -14,6 +14,7 @@ import { parseHtmlString } from '../parsers/html';
 import { parseMarkdown } from '../parsers/md';
 import { parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
+import { BIBLE_VERSE_LINE_RE } from './cleaner';
 import { applyRulesForBlocksByPage } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
 
@@ -286,6 +287,117 @@ export function updateDocumentMixedLangMode(
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
   return rebuildDocument(doc, doc.blocks, mixedLangMode);
+}
+
+const AI_PREVIEW_CHARS = 100;
+const DEFINITE_HEADING_PREFIX_RE =
+  /^(?:[壹貳參叁肆伍陸柒捌玖拾]+[\s、]|[一二三四五六七八九十]+[\s、.]|第.{1,5}[部篇卷章節回]|Chapter\s+\d+|Part\s+\d+)/i;
+const SUSPICIOUS_PROSE_RE =
+  /(?:https?:\/\/|www\.|@|©|Copyright|doi:|arXiv:|ISBN|延伸閱讀|相關|訂閱|分享|留言|版權)/i;
+const LEADING_QUOTE_RE = /^[「『“"]/;
+const TRAILING_PAREN_REF_RE = /[（(][^（）()]{1,24}\d[^（）()]{0,12}[）)]\s*$/;
+const NOISE_SYMBOL_OR_DIGIT_RE = /[0-9|｜•·─━—–_=+*/\\<>[\]{}#@$%^&~]/g;
+
+export interface AiCleanCandidate {
+  id: string;
+  currentRole: BlockRole;
+  preview: string;
+  charCount: number;
+}
+
+function isDefinitelyNotNeedingAi(
+  block: TextBlock,
+  index: number,
+  total: number,
+  pageEdgeIds: Set<string>
+): boolean {
+  // 1. 規則已確認為雜訊且預設跳過
+  if (block.ruleRole === 'noise' && block.skipped) return true;
+
+  const trimmed = block.text.trim();
+  // 2. 明確章節／綱目序號標題
+  if (
+    (block.role === 'h1' || block.role === 'h2' || block.role === 'h3') &&
+    DEFINITE_HEADING_PREFIX_RE.test(trimmed)
+  ) {
+    return true;
+  }
+
+  if (block.role !== 'body') return false;
+
+  // 3. 縮排附經文或讀經行維持一般正文
+  if (BIBLE_VERSE_LINE_RE.test(trimmed)) return true;
+
+  // 4. 非文件首尾、非每頁邊緣且無異常特徵的長正文段落
+  if (index < 5 || index >= total - 5 || pageEdgeIds.has(block.id)) return false;
+  if (trimmed.length < 65) return false;
+  if (!/[。！？.!?]/.test(trimmed)) return false;
+  if (LEADING_QUOTE_RE.test(trimmed)) return false;
+  if (TRAILING_PAREN_REF_RE.test(trimmed)) return false;
+  if (SUSPICIOUS_PROSE_RE.test(trimmed)) return false;
+  const noisyCount = trimmed.match(NOISE_SYMBOL_OR_DIGIT_RE)?.length ?? 0;
+  if (noisyCount / trimmed.length >= 0.3) return false;
+  return true;
+}
+
+/**
+ * 篩選出最關鍵／最易出錯的區塊交給 Gemini Decision 2 判斷，並對完全相同內容去重。
+ */
+export function selectBlocksForAiClean(blocks: TextBlock[]): {
+  candidates: AiCleanCandidate[];
+  duplicateGroups: Map<string, string[]>;
+} {
+  const pageFirst = new Map<number, string>();
+  const pageLast = new Map<number, string>();
+  for (const b of blocks) {
+    if (b.pageNumber === undefined || (b.ruleRole === 'noise' && b.skipped)) continue;
+    if (!pageFirst.has(b.pageNumber)) pageFirst.set(b.pageNumber, b.id);
+    pageLast.set(b.pageNumber, b.id);
+  }
+  const pageEdgeIds = new Set<string>([...pageFirst.values(), ...pageLast.values()]);
+
+  const candidates: AiCleanCandidate[] = [];
+  const keyToRepId = new Map<string, string>();
+  const duplicateGroups = new Map<string, string[]>();
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (isDefinitelyNotNeedingAi(block, i, blocks.length, pageEdgeIds)) continue;
+    const preview = block.text.slice(0, AI_PREVIEW_CHARS);
+    const key = `${block.role}|${preview}`;
+    const repId = keyToRepId.get(key);
+    if (repId) {
+      duplicateGroups.get(repId)!.push(block.id);
+      continue;
+    }
+    keyToRepId.set(key, block.id);
+    duplicateGroups.set(block.id, [block.id]);
+    candidates.push({
+      id: block.id,
+      currentRole: block.role,
+      preview,
+      charCount: block.text.length,
+    });
+  }
+
+  return { candidates, duplicateGroups };
+}
+
+/**
+ * 將代表區塊的 AI 決策展開至所有內容相同的重複區塊。
+ */
+export function expandAiDecisions(
+  decisions: { id: string; role: BlockRole }[],
+  duplicateGroups: Map<string, string[]>
+): { id: string; role: BlockRole }[] {
+  const expanded: { id: string; role: BlockRole }[] = [];
+  for (const d of decisions) {
+    const ids = duplicateGroups.get(d.id) ?? [d.id];
+    for (const id of ids) {
+      expanded.push({ id, role: d.role });
+    }
+  }
+  return expanded;
 }
 
 /**

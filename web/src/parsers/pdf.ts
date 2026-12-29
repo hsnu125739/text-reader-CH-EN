@@ -12,6 +12,7 @@ import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   BIBLE_VERSE_LINE_RE,
   CHAPTER_HEADING_RE,
+  collapseCjkSpaces,
   isTocLeaderLine,
 } from '../core/cleaner';
 import {
@@ -1275,8 +1276,25 @@ export interface PdfParseOptions {
 }
 
 function sampleTextFromPage(page: PageData, maxChars?: number): string {
-  const joined = page.items.map((it) => it.str).join(' ').replace(/\s{2,}/g, ' ').trim();
+  const joined = collapseCjkSpaces(
+    page.items.map((it) => it.str).join(' ').replace(/\s{2,}/g, ' ').trim()
+  );
   return maxChars !== undefined ? joined.slice(0, maxChars) : joined;
+}
+
+function buildDocumentClassifySample(pages: PageData[], maxTotalChars = 1500): string {
+  const picked = pages.slice(0, 3);
+  if (picked.length === 0) return '';
+  const parts: string[] = [];
+  let remaining = maxTotalChars;
+  for (let i = 0; i < picked.length && remaining > 0; i++) {
+    const cap = i === 0 && picked.length >= 2 ? Math.min(750, remaining) : remaining;
+    const text = sampleTextFromPage(picked[i], cap);
+    if (!text) continue;
+    parts.push(text);
+    remaining -= text.length + 1;
+  }
+  return parts.join('\n').slice(0, maxTotalChars);
 }
 
 async function renderFirstPageThumbnail(
@@ -1416,7 +1434,7 @@ export async function parsePdfFile(
     if (!options?.category && !pageCategories && options?.classifyPages) {
       onProgress?.({ stage: 'analyzing', message: '正在逐頁辨識文件類別…' });
       const samples = nonEmptyPages
-        .map((p) => ({ pageNumber: p.pageNumber, sampleText: sampleTextFromPage(p, 500) }))
+        .map((p) => ({ pageNumber: p.pageNumber, sampleText: sampleTextFromPage(p, 350) }))
         .filter((s) => s.sampleText.length > 0);
       if (samples.length > 0) {
         try {
@@ -1427,12 +1445,7 @@ export async function parsePdfFile(
       }
     } else if (!options?.category && !pageCategories && options?.classify) {
       onProgress?.({ stage: 'analyzing', message: '正在辨識文件類別…' });
-      const sampleText = nonEmptyPages
-        .slice(0, 2)
-        .map((p) => sampleTextFromPage(p))
-        .filter(Boolean)
-        .join('\n')
-        .slice(0, 1500);
+      const sampleText = buildDocumentClassifySample(nonEmptyPages, 1500);
       if (sampleText) {
         try {
           const thumb = await renderFirstPageThumbnail(pdfDoc);

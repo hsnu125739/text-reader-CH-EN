@@ -167,20 +167,38 @@ export async function synthesizeTts(
   return { blob, mimeType, charsCharged, tierRemaining };
 }
 
-export async function aiClean(blocks: AiCleanBlockInput[]): Promise<AiCleanDecision[]> {
-  const BATCH_SIZE = 80;
-  const MAX_PREVIEW_CHARS = 160;
+export async function aiClean(
+  blocks: AiCleanBlockInput[],
+  onStatus?: (message: string) => void,
+): Promise<AiCleanDecision[]> {
+  const BATCH_SIZE = 60;
+  const MAX_PREVIEW_CHARS = 100;
+  const RETRY_DELAY_MS = 15_000;
+  const totalBatches = Math.ceil(blocks.length / BATCH_SIZE);
   const allDecisions: AiCleanDecision[] = [];
+
   for (let i = 0; i < blocks.length; i += BATCH_SIZE) {
+    const batchNo = Math.floor(i / BATCH_SIZE) + 1;
     const chunk = blocks.slice(i, i + BATCH_SIZE).map((b) => ({
       ...b,
       preview: b.preview.slice(0, MAX_PREVIEW_CHARS),
     }));
-    const res = await apiFetch('/api/ai-clean', {
-      method: 'POST',
-      body: JSON.stringify({ blocks: chunk }),
-    });
-    const data = (await res.json()) as { decisions: AiCleanDecision[] };
+    const payload = JSON.stringify({ blocks: chunk });
+
+    let data: { decisions: AiCleanDecision[] };
+    try {
+      const res = await apiFetch('/api/ai-clean', { method: 'POST', body: payload });
+      data = (await res.json()) as { decisions: AiCleanDecision[] };
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'RATE_LIMITED') {
+        onStatus?.(`AI 速率限制中，15 秒後自動重試第 ${batchNo}/${totalBatches} 批…`);
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        const retryRes = await apiFetch('/api/ai-clean', { method: 'POST', body: payload });
+        data = (await retryRes.json()) as { decisions: AiCleanDecision[] };
+      } else {
+        throw err;
+      }
+    }
     allDecisions.push(...data.decisions);
   }
   return allDecisions;

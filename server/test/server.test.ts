@@ -475,12 +475,15 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(capturedUrl, 'https://generativelanguage.googleapis.com/v1beta/decisions');
     assert.equal(capturedBody!.model, 'gemini-decision-2');
     assert.equal(typeof capturedBody!.input, 'string');
+    // 共用定義只出現在 input 頂端一次，單題 criteria 維持精簡標籤以壓低 TPM
+    assert.ok((capturedBody!.input as string).startsWith('角色定義：'));
     assert.equal(capturedBody!.questions?.q_0?.type, 'choice');
     assert.equal(capturedBody!.questions?.q_1?.type, 'choice');
     assert.deepEqual(
       Object.keys(capturedBody!.questions?.q_0?.criteria ?? {}).sort(),
       ['body', 'h1', 'h2', 'h3', 'noise', 'quote']
     );
+    assert.equal(capturedBody!.questions?.q_0?.criteria?.noise, '雜訊');
     assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
   });
 

@@ -24,7 +24,9 @@ import { UnlockView } from './components/UnlockView';
 import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/player';
 import {
   applyAiDecisions,
+  expandAiDecisions,
   restoreRuleRoles,
+  selectBlocksForAiClean,
   updateDocumentBlocks,
   updateDocumentMixedLangMode,
 } from './core/pipeline';
@@ -239,21 +241,25 @@ export function App() {
 
   const handleAiClean = async () => {
     if (!activeDoc || aiBusy) return;
+    const { candidates, duplicateGroups } = selectBlocksForAiClean(activeDoc.blocks);
+    if (candidates.length === 0) {
+      setAiNotice({ type: 'info', message: '所有區塊皆已明確分類，無需呼叫 AI 整理。' });
+      return;
+    }
     setAiBusy(true);
     setAiNotice(null);
     try {
-      const allDecisions = await aiClean(
-        activeDoc.blocks.map((b) => ({
-          id: b.id,
-          currentRole: b.role,
-          preview: b.text,
-          charCount: b.text.length,
-        }))
+      const repDecisions = await aiClean(candidates, (msg) =>
+        setAiNotice({ type: 'info', message: msg })
       );
+      const allDecisions = expandAiDecisions(repDecisions, duplicateGroups);
       const updated = applyAiDecisions(activeDoc, allDecisions, settings.mixedLangMode);
       await saveDocument(updated);
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-      setAiNotice({ type: 'info', message: 'AI 智慧整理完成（原文內容未變動，可隨時還原規則判斷）。' });
+      setAiNotice({
+        type: 'info',
+        message: `AI 智慧整理完成（僅判斷 ${candidates.length} / ${activeDoc.blocks.length} 個關鍵區塊，原文內容未變動，可隨時還原規則判斷）。`,
+      });
       void refreshQuota();
     } catch (err) {
       const message =
