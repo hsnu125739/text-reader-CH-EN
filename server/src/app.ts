@@ -192,12 +192,9 @@ export function createApp(deps: AppDeps): Hono {
       if (!item || typeof item !== 'object') {
         throw new HttpError(400, 'INVALID_INPUT', 'blocks 元素格式錯誤。');
       }
-      const { id, currentRole, preview, charCount } = item as Record<string, unknown>;
+      const { id, preview, charCount, pageNumber, prevTail } = item as Record<string, unknown>;
       if (typeof id !== 'string' || id.length === 0) {
         throw new HttpError(400, 'INVALID_INPUT', '區塊缺少有效 id。');
-      }
-      if (!isValidBlockRole(currentRole)) {
-        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 currentRole 無效。`);
       }
       if (typeof preview !== 'string') {
         throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 缺少有效 preview。`);
@@ -205,7 +202,22 @@ export function createApp(deps: AppDeps): Hono {
       if (typeof charCount !== 'number' || !Number.isFinite(charCount) || charCount < 0) {
         throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 charCount 無效。`);
       }
-      return { id, currentRole, preview, charCount };
+      if (
+        pageNumber !== undefined &&
+        (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 pageNumber 無效。`);
+      }
+      if (prevTail !== undefined && typeof prevTail !== 'string') {
+        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 prevTail 無效。`);
+      }
+      return {
+        id,
+        preview,
+        charCount,
+        ...(pageNumber !== undefined ? { pageNumber } : {}),
+        ...(prevTail !== undefined ? { prevTail } : {}),
+      };
     });
 
     const decisions = await classifyBlocksWithGemini(blocks, {

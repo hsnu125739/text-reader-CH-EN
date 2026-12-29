@@ -605,4 +605,56 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       ['body', '2004 夏季訓練標語'],
     ]);
   });
+
+  it('滿行行尾遇句號／分號不誤切段；短行結尾或接段首縮排仍正確換段', async () => {
+    const ops: PdfTextDrawOp[] = [
+      // 三條排滿整行（前兩行尾分別為「。」與「；」），無段距／無縮排 → 應合併為同一段
+      { text: 'This is a full first line ending cleanly with period.', x: 72, y: 700, fontSize: 12 },
+      { text: 'This second line also fills width and ends with colon;', x: 72, y: 682, fontSize: 12 },
+      { text: 'Short third line ends paragraph.', x: 72, y: 664, fontSize: 12 },
+      // 上一行明顯未排滿且以句號結尾 → 即使行距相同也應切開新段
+      { text: 'Fourth line starts a new paragraph after short line end.', x: 72, y: 646, fontSize: 12 },
+      // 下一行段首縮排 → 即使上一行滿行也應切開新段
+      { text: 'Fifth line indents and starts the third paragraph.', x: 96, y: 628, fontSize: 12 },
+      { text: 'Sixth line returns to left margin cleanly.', x: 72, y: 610, fontSize: 12 },
+    ];
+    const pdfBytes = buildPdfBytes([{ ops }]);
+
+    for (const category of ['prose', 'bible_outline'] as const) {
+      const doc = await parseLocalFile(makeFile(pdfBytes, `wrap-${category}.pdf`), undefined, {
+        category,
+      });
+      const texts = doc.blocks.filter((b) => !b.skipped).map((b) => b.text);
+      expect(texts).toEqual([
+        'This is a full first line ending cleanly with period. This second line also fills width and ends with colon; Short third line ends paragraph.',
+        'Fourth line starts a new paragraph after short line end.',
+        'Fifth line indents and starts the third paragraph. Sixth line returns to left margin cleanly.',
+      ]);
+    }
+  });
+
+  it('bible_outline：正文末行後接向左凸排大點不誤切殘句；短行括號經文後接無空白中點正確切為 h2', async () => {
+    const ops: PdfTextDrawOp[] = [
+      { text: '壹 羅馬書啟示在創造裏的神：', x: 36, y: 720, fontSize: 12, font: 'cjk' },
+      { text: '一 有神具體的創造給人確鑿的啟示。', x: 48, y: 700, fontSize: 12, font: 'cjk' },
+      { text: '第三中點說，有神具體的創造給人這樣確鑿的啟示，人就沒有藉口說他不', x: 96, y: 684, fontSize: 12, font: 'cjk' },
+      { text: '能曉得神。', x: 72, y: 668, fontSize: 12, font: 'cjk' },
+      { text: '貳 羅馬書啟示在定罪裏的神：', x: 36, y: 646, fontSize: 12, font: 'cjk' },
+      { text: '第三中點說，', x: 96, y: 620, fontSize: 12, font: 'cjk' },
+      { text: '審判之下。（羅三19）', x: 72, y: 604, fontSize: 12, font: 'cjk' },
+      { text: '四『沒有義人，連一個也沒有；』——10節。', x: 48, y: 588, fontSize: 12, font: 'cjk' },
+    ];
+    const doc = await parseLocalFile(makeFile(buildPdfBytes([{ ops }]), 'outline-edge.pdf'), undefined, {
+      category: 'bible_outline',
+    });
+    const active = doc.blocks.filter((b) => !b.skipped);
+    expect(active.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '壹 羅馬書啟示在創造裏的神：'],
+      ['h2', '一 有神具體的創造給人確鑿的啟示。'],
+      ['body', '第三中點說，有神具體的創造給人這樣確鑿的啟示，人就沒有藉口說他不能曉得神。'],
+      ['h1', '貳 羅馬書啟示在定罪裏的神：'],
+      ['body', '第三中點說，審判之下。（羅三19）'],
+      ['h2', '四 『沒有義人，連一個也沒有；』——10節。'],
+    ]);
+  });
 });

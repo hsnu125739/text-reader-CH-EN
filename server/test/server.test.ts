@@ -437,7 +437,8 @@ describe('AC-07: Gemini AI clean proxy', () => {
         answers: {
           q_0: { type: 'choice', choice: 'h1', confidence: 0.99 },
           q_1: { type: 'choice', choice: 'noise', confidence: 0.97 },
-          q_2: { type: 'choice', choice: 'invalid-role' },
+          q_2: { type: 'choice', choice: 'none', confidence: 0.9 },
+          q_3: { type: 'choice', choice: 'invalid-role' },
           unknown_key: { type: 'choice', choice: 'h2' },
         },
         usage: { total_input_tokens: 120, total_output_tokens: 0, total_tokens: 120 },
@@ -458,9 +459,10 @@ describe('AC-07: Gemini AI clean proxy', () => {
       headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         blocks: [
-          { id: 'b-1', currentRole: 'body', preview: '第一章', charCount: 3 },
-          { id: 'b-2', currentRole: 'body', preview: '- 1 -', charCount: 5 },
-          { id: 'b-3', currentRole: 'body', preview: '保留段落', charCount: 4 },
+          { id: 'b-1', preview: '第一章', charCount: 3, pageNumber: 1 },
+          { id: 'b-2', preview: '- 1 -', charCount: 5, pageNumber: 2, prevTail: '…上一段末尾。' },
+          { id: 'b-3', preview: '混合區塊', charCount: 4, pageNumber: 2 },
+          { id: 'b-4', preview: '保留段落', charCount: 4 },
         ],
       }),
     });
@@ -475,15 +477,21 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(capturedUrl, 'https://generativelanguage.googleapis.com/v1beta/decisions');
     assert.equal(capturedBody!.model, 'gemini-decision-2');
     assert.equal(typeof capturedBody!.input, 'string');
-    // 共用定義只出現在 input 頂端一次，單題 criteria 維持精簡標籤以壓低 TPM
-    assert.ok((capturedBody!.input as string).startsWith('角色定義：'));
+    const sentInput = capturedBody!.input as string;
+    // 明定格式與自然語言鍵值、不含舊 currentRole 縮寫括號
+    assert.ok(sentInput.includes('角色定義：'));
+    assert.ok(sentInput.includes('每筆格式：'));
+    assert.ok(sentInput.includes('第1頁 全段3字 | 本段開頭：第一章'));
+    assert.ok(sentInput.includes('第2頁 全段5字 | 前段末尾：…上一段末尾。 | 本段開頭：- 1 -'));
+    assert.ok(!sentInput.includes('(body,'));
     assert.equal(capturedBody!.questions?.q_0?.type, 'choice');
     assert.equal(capturedBody!.questions?.q_1?.type, 'choice');
     assert.deepEqual(
       Object.keys(capturedBody!.questions?.q_0?.criteria ?? {}).sort(),
-      ['body', 'h1', 'h2', 'h3', 'noise', 'quote']
+      ['body', 'h1', 'h2', 'h3', 'noise', 'none', 'quote']
     );
     assert.equal(capturedBody!.questions?.q_0?.criteria?.noise, '雜訊');
+    assert.equal(capturedBody!.questions?.q_0?.criteria?.none, '無法判別或混合角色');
     assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
   });
 
@@ -504,7 +512,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
       method: 'POST',
       headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        blocks: [{ id: 'b-1', currentRole: 'body', preview: 'Hi', charCount: 2 }],
+        blocks: [{ id: 'b-1', preview: 'Hi', charCount: 2 }],
       }),
     });
     assert.equal(res.status, 500);
@@ -524,7 +532,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
       method: 'POST',
       headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        blocks: [{ id: 'b-1', currentRole: 'body', preview: 'Hi', charCount: 2 }],
+        blocks: [{ id: 'b-1', preview: 'Hi', charCount: 2 }],
       }),
     });
     assert.equal(rateRes.status, 429);
@@ -539,7 +547,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
       method: 'POST',
       headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        blocks: [{ id: 'b-1', currentRole: 'body', preview: 'Hi', charCount: 2 }],
+        blocks: [{ id: 'b-1', preview: 'Hi', charCount: 2 }],
       }),
     });
     assert.equal(missingRes.status, 500);

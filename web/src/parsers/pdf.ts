@@ -28,13 +28,16 @@ const CJK_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const CJK_OR_PUNCT_RE =
   /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF，。！？；：、（）「」『』《》【】—…]/;
 const SENTENCE_END_RE = /[。！？…!?.;:：]$/;
+const STRICT_SENTENCE_END_RE = /[。！？!?.](?:[」』”"'）)\]]+)?$/;
+const SHORT_LINE_BREAK_RE =
+  /(?:[。！？!?.:：]|[（(][^（）()]{1,24}\d[^（）()]{0,8}[）)])(?:[」』”"'）)\]]+)?$/;
 const HEADING_DISALLOWED_END_RE = /[。！？!?.]$/;
 const HEADING_DISALLOWED_END_ALLOW_Q_RE = /[。！!.]$/;
 const SECTION_MARKER_RE = /^[（(][一二三四五六七八九十副\d]+[）)]/;
 const LIST_ITEM_START_RE =
   /^(?:[a-zａ-ｚ]\s+\S|\d{1,2}(?:[、.)]\s*|\s+)\S|[一二三四五六七八九十]+(?:[、.]\s*|\s+)\S|[（(][一二三四五六七八九十\d]+[）)]\s*\S)/;
 const OUTLINE_MAJOR_RE = /^[壹貳參叁肆伍陸柒捌玖拾]+\s*\S/;
-const OUTLINE_MID_RE = /^[一二三四五六七八九十]+(?:\s+(?!\d)|(?=[\u4E00-\u9FFF]))/;
+const OUTLINE_MID_RE = /^[一二三四五六七八九十]+(?:\s+(?!\d)|(?=[\u4E00-\u9FFF「『（(《]))/;
 const OUTLINE_SMALL_RE = /^\d{1,2}\s+\S/;
 const OUTLINE_SUB_RE = /^[a-zａ-ｚ]\s+\S/;
 const OUTLINE_WEEKDAY_RE = /^週\s*[一二三四五六日]$/;
@@ -935,8 +938,9 @@ function assembleBlocks(
     (l) => !l.isNoise && l.category === 'bible_outline'
   )?.pageNumber;
 
-  // 計算每種 (page, colId) 的眾數行長（取前 75% 百分位）與左緣基準
+  // 計算每種 (page, colId) 的左緣基準、行長基準（第 75 百分位）與右緣基準（僅計未縮排左緣橫排行，第 75 百分位）
   const colLengths = new Map<string, number[]>();
+  const colRightEdges = new Map<string, number[]>();
   const colMinX = new Map<string, number>();
   for (const line of lines) {
     if (line.isNoise || line.layout !== 'horizontal') continue;
@@ -952,6 +956,18 @@ function assembleBlocks(
       colMinX.set(key, line.x);
     }
   }
+  for (const line of lines) {
+    if (line.isNoise || line.layout !== 'horizontal' || line.width <= 0) continue;
+    const key = `${line.pageNumber}:${line.colId}`;
+    const minX = colMinX.get(key);
+    if (minX === undefined || line.x > minX + line.fontSize * 0.8) continue;
+    let edges = colRightEdges.get(key);
+    if (!edges) {
+      edges = [];
+      colRightEdges.set(key, edges);
+    }
+    edges.push(line.x + line.width);
+  }
 
   const colRefLen = new Map<string, number>();
   for (const [key, arr] of colLengths) {
@@ -960,17 +976,55 @@ function assembleBlocks(
     colRefLen.set(key, p75);
   }
 
+  const colRightEdge = new Map<string, number>();
+  for (const [key, arr] of colRightEdges) {
+    const sorted = [...arr].sort((a, b) => a - b);
+    const p75 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
+    colRightEdge.set(key, p75);
+  }
+
+  const isLineFilled = (line: PageLine): boolean => {
+    if (line.layout === 'vertical') return true;
+    const key = `${line.pageNumber}:${line.colId}`;
+    const rightEdge = colRightEdge.get(key);
+    const reachedRight =
+      rightEdge !== undefined &&
+      line.width > 0 &&
+      line.x + line.width >= rightEdge - Math.max(line.fontSize * 2.5, 22);
+    const refLen = colRefLen.get(key) ?? 0;
+    const nearRefLen = refLen === 0 || line.text.length >= refLen * 0.78;
+    return reachedRight || nearRefLen;
+  };
+
   const isFirstLineIndent = (idx: number): boolean => {
     const line = lines[idx];
     if (line.isNoise || line.layout !== 'horizontal') return false;
-    const minX = colMinX.get(`${line.pageNumber}:${line.colId}`);
-    if (minX === undefined || line.x - minX < line.fontSize * 1.1) return false;
-    // 次行回到左緣附近才視為段首縮排（避免將綱目懸掛縮排誤判為新段）
+    // 若與前一行左緣相同，表示仍在同一段落或清單折行中
+    for (let j = idx - 1; j >= 0; j--) {
+      const prev = lines[j];
+      if (prev.isNoise) continue;
+      if (prev.pageNumber !== line.pageNumber || prev.colId !== line.colId) break;
+      if (Math.abs(prev.x - line.x) <= line.fontSize * 0.5) return false;
+      break;
+    }
+    // 下一行須為同字級非綱目折行且左緣明顯更靠左，才視為中文段首縮排
     for (let j = idx + 1; j < lines.length; j++) {
       const next = lines[j];
       if (next.isNoise) continue;
       if (next.pageNumber !== line.pageNumber || next.colId !== line.colId) return false;
-      return next.x <= minX + line.fontSize * 0.6;
+      if (Math.abs(next.fontSize - line.fontSize) > 1.2) return false;
+      const nextTrimmed = next.text.trim();
+      if (
+        OUTLINE_MAJOR_RE.test(nextTrimmed) ||
+        OUTLINE_MID_RE.test(nextTrimmed) ||
+        OUTLINE_SMALL_RE.test(nextTrimmed) ||
+        OUTLINE_SUB_RE.test(nextTrimmed) ||
+        BIBLE_VERSE_LINE_RE.test(nextTrimmed)
+      ) {
+        return false;
+      }
+      const indentDelta = line.x - next.x;
+      return indentDelta >= line.fontSize * 1.1 && indentDelta <= line.fontSize * 3.5;
     }
     return false;
   };
@@ -1048,7 +1102,7 @@ function assembleBlocks(
         current &&
         current.lastLine.category === line.category &&
         (current.role === 'body' || (policy.bibleOutlineMode && !current.isCover)) &&
-        !SENTENCE_END_RE.test(current.text.trimEnd())
+        (isLineFilled(current.lastLine) || !STRICT_SENTENCE_END_RE.test(current.text.trimEnd()))
       ) {
         pendingNoise.push(line);
       } else {
@@ -1080,6 +1134,8 @@ function assembleBlocks(
         current &&
           !line.isParagraphBreak &&
           !firstLineIndent &&
+          line.x > current.lastLine.x - line.fontSize * 0.8 &&
+          !(!isLineFilled(current.lastLine) && SHORT_LINE_BREAK_RE.test(current.lastLine.text.trimEnd())) &&
           !SENTENCE_END_RE.test(current.text.trimEnd()) &&
           Math.abs(line.fontSize - current.lastLine.fontSize) <= 1.0
       );
@@ -1130,16 +1186,19 @@ function assembleBlocks(
       const prevLine = current.lastLine;
       const sameFont =
         Math.abs(line.fontSize - prevLine.fontSize) <= Math.max(1.2, categoryBaseSize * 0.12);
-      const prevEndsSentence = SENTENCE_END_RE.test(current.text.trimEnd());
+      const prevLineFilled = isLineFilled(prevLine);
+      const prevEndedBlock =
+        !prevLineFilled && SHORT_LINE_BREAK_RE.test(prevLine.text.trimEnd());
       const isHeadingToBodyBreak = current.role !== 'body' && (line.isParagraphBreak || firstLineIndent);
+      const withinLimit = current.role === 'body' || current.text.length + line.text.length <= 320;
       const canContinue =
         !isItemStart &&
         !current.isCover &&
         !isHeadingToBodyBreak &&
         sameFont &&
-        !prevEndsSentence &&
+        !prevEndedBlock &&
         !line.isParagraphBreak &&
-        current.text.length + line.text.length <= 320;
+        withinLimit;
 
       if (canContinue) {
         current.text = joinLinesSmart(current.text, line.text);
@@ -1217,15 +1276,11 @@ function assembleBlocks(
       continue;
     }
 
-    // 正文智慧斷行合併（支援跨雜訊行接續未結束句子）
+    // 正文智慧斷行合併（滿行折行即使行尾遇句號／分號／冒號仍續接；短行結尾或段首縮排才換段）
     const isHyphenWrap =
       /[A-Za-z]-$/.test(prevLine.text.trimEnd()) && /^[a-z]/.test(line.text.trimStart());
-    const prevEndsSentence = SENTENCE_END_RE.test(prevLine.text.trimEnd());
-    const refLen = colRefLen.get(`${prevLine.pageNumber}:${prevLine.colId}`) ?? 0;
-    const prevNearFullLine =
-      line.layout === 'vertical'
-        ? !line.isParagraphBreak
-        : refLen === 0 || prevLine.text.length >= refLen * 0.75;
+    const prevLineFilled = isLineFilled(prevLine);
+    const prevEndedSentence = STRICT_SENTENCE_END_RE.test(prevLine.text.trimEnd());
 
     const isListStart = LIST_ITEM_START_RE.test(line.text.trim());
     const shouldMerge =
@@ -1235,8 +1290,8 @@ function assembleBlocks(
       sameFlow &&
       sameFont &&
       (hadPendingNoise
-        ? !prevEndsSentence
-        : !line.isParagraphBreak && (isHyphenWrap || (!prevEndsSentence && prevNearFullLine)));
+        ? prevLineFilled || !prevEndedSentence
+        : !line.isParagraphBreak && (isHyphenWrap || prevLineFilled));
 
     if (shouldMerge) {
       current.text = joinLinesSmart(current.text, line.text);

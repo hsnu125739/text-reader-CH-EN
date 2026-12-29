@@ -59,9 +59,10 @@ export interface TtsResponse {
 
 export interface AiCleanBlockInput {
   id: string;
-  currentRole: BlockRole;
   preview: string;
   charCount: number;
+  pageNumber?: number;
+  prevTail?: string;
 }
 
 export interface AiCleanDecision {
@@ -172,7 +173,8 @@ export async function aiClean(
   onStatus?: (message: string) => void,
 ): Promise<AiCleanDecision[]> {
   const BATCH_SIZE = 60;
-  const MAX_PREVIEW_CHARS = 100;
+  const MAX_PREVIEW_CHARS = 50;
+  const MAX_PREV_TAIL_CHARS = 25;
   const RETRY_DELAY_MS = 15_000;
   const totalBatches = Math.ceil(blocks.length / BATCH_SIZE);
   const allDecisions: AiCleanDecision[] = [];
@@ -182,6 +184,7 @@ export async function aiClean(
     const chunk = blocks.slice(i, i + BATCH_SIZE).map((b) => ({
       ...b,
       preview: b.preview.slice(0, MAX_PREVIEW_CHARS),
+      ...(b.prevTail !== undefined ? { prevTail: b.prevTail.slice(-MAX_PREV_TAIL_CHARS) } : {}),
     }));
     const payload = JSON.stringify({ blocks: chunk });
 

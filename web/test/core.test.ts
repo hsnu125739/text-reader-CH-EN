@@ -396,8 +396,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       { id: 'b-08', order: 7, role: 'h2' as const, ruleRole: 'h2' as const, text: '一 神是看不見的', pageNumber: 2, skipped: false },
       // 中段疑似引言（引號開頭）仍應送 AI
       { id: 'b-09', order: 8, role: 'body' as const, ruleRole: 'body' as const, text: `「${longBody}`, pageNumber: 2, skipped: false },
-      // 頁尾邊緣長正文仍應送 AI
-      { id: 'b-10', order: 9, role: 'body' as const, ruleRole: 'body' as const, text: longBody, pageNumber: 2, skipped: false },
+      // 頁尾邊緣長正文（>=100 字）不應再被誤送 AI
+      { id: 'b-10', order: 9, role: 'body' as const, ruleRole: 'body' as const, text: `${longBody}再補一段字數讓這塊超過一百字元以確認不會誤送。`, pageNumber: 2, skipped: false },
       // 尾端 5 塊保留
       { id: 'b-11', order: 10, role: 'body' as const, ruleRole: 'body' as const, text: '短結語一', pageNumber: 3, skipped: false },
       { id: 'b-12', order: 11, role: 'body' as const, ruleRole: 'body' as const, text: '短結語二', pageNumber: 3, skipped: false },
@@ -408,18 +408,26 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
 
     const { candidates, duplicateGroups } = selectBlocksForAiClean(blocks);
     const ids = candidates.map((c) => c.id);
-    // 規則 noise、明確 h1/h2、附經文、非邊緣長正文均應被排除
+    // 規則 noise、明確 h1/h2、附經文、非邊緣長正文及 >=100 字頁緣長正文均應被排除
     expect(ids).not.toContain('b-01');
     expect(ids).not.toContain('b-02');
     expect(ids).not.toContain('b-06');
     expect(ids).not.toContain('b-07');
     expect(ids).not.toContain('b-08');
-    // 重複頁首只送 1 筆代表，疑似引言與頁邊緣保留
+    expect(ids).not.toContain('b-10');
+    // 重複頁首只送 1 筆代表，疑似引言保留
     expect(ids).toContain('b-03');
     expect(ids).toContain('b-04');
     expect(ids).not.toContain('b-05');
     expect(ids).toContain('b-09');
-    expect(ids).toContain('b-10');
+
+    // 驗證 50 字預覽、pageNumber 與跨 noise 擷取的 prevTail
+    const c3 = candidates.find((c) => c.id === 'b-03')!;
+    expect(c3.prevTail).toBe('壹 羅馬書啟示在創造裏的神');
+    const c9 = candidates.find((c) => c.id === 'b-09')!;
+    expect(c9.preview.length).toBe(50);
+    expect(c9.pageNumber).toBe(2);
+    expect(c9.prevTail).toBe('一 神是看不見的');
 
     const expanded = expandAiDecisions([{ id: 'b-04', role: 'noise' }], duplicateGroups);
     expect(expanded).toEqual([

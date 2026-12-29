@@ -3,9 +3,10 @@ import { HttpError } from './errors.js';
 
 export interface AiCleanBlockInput {
   id: string;
-  currentRole: BlockRole;
   preview: string;
   charCount: number;
+  pageNumber?: number;
+  prevTail?: string;
 }
 
 export interface AiCleanDecision {
@@ -25,7 +26,8 @@ const VALID_ROLES = new Set<BlockRole>(['h1', 'h2', 'h3', 'body', 'quote', 'nois
 const VALID_CATEGORIES = new Set<DocCategory>(DOC_CATEGORIES.map((c) => c.id));
 export const MAX_BLOCKS_PER_BATCH = 80;
 export const MAX_PAGES_PER_BATCH = 40;
-export const MAX_PREVIEW_CHARS = 100;
+export const MAX_PREVIEW_CHARS = 50;
+export const MAX_PREV_TAIL_CHARS = 25;
 export const MAX_CLASSIFY_TEXT_CHARS = 2000;
 export const MAX_PAGE_SAMPLE_CHARS = 500;
 
@@ -84,16 +86,19 @@ function resolveDecisionModel(options: GeminiClientOptions): { apiKey: string; m
   return { apiKey: options.apiKey, model };
 }
 
-const ROLE_GUIDE =
-  '角色定義：h1=主標題/書名/大點；h2=副標題/章節/中點；h3=小標題；body=一般正文；quote=引言/經文引用；noise=頁首頁尾/頁碼/導覽/廣告/版權/時間戳/和弦/裝飾線等非正文雜訊。';
+const ROLE_GUIDE = [
+  '角色定義：h1=主標題/書名/大點；h2=副標題/章節/中點；h3=小標題；body=一般正文；quote=引言/經文引用；noise=頁首頁尾/頁碼/導覽/廣告/版權/時間戳/和弦/裝飾線等非正文雜訊；none=無法判別或混合兩種以上角色。',
+  '每筆格式：[編號] 頁碼(若有) 全段字數 | 前段末尾：前一區塊的最後一小段(若有) | 本段開頭：待判斷區塊前50字',
+].join('\n');
 
-const COMPACT_ROLE_CRITERIA: Record<BlockRole, string> = {
+const COMPACT_ROLE_CRITERIA: Record<BlockRole | 'none', string> = {
   h1: '主標',
   h2: '副標',
   h3: '小標',
   body: '正文',
   quote: '引言',
   noise: '雜訊',
+  none: '無法判別或混合角色',
 };
 
 const CATEGORY_GUIDE = `類別定義：${DOC_CATEGORIES.map((c) => `${c.id}=${c.decisionCriteria}`).join('；')}`;
@@ -161,10 +166,12 @@ export async function classifyBlocksWithGemini(
 
   const input = [
     ROLE_GUIDE,
-    ...blocks.map(
-      (b, i) =>
-        `[q_${i}](${b.currentRole},${b.charCount}) ${b.preview.slice(0, MAX_PREVIEW_CHARS)}`
-    ),
+    ...blocks.map((b, i) => {
+      const pagePart = b.pageNumber !== undefined ? `第${b.pageNumber}頁 ` : '';
+      const tail = b.prevTail ? b.prevTail.slice(-MAX_PREV_TAIL_CHARS).trim() : '';
+      const tailPart = tail ? ` | 前段末尾：${tail}` : '';
+      return `[q_${i}] ${pagePart}全段${b.charCount}字${tailPart} | 本段開頭：${b.preview.slice(0, MAX_PREVIEW_CHARS)}`;
+    }),
   ].join('\n');
 
   const questions: Record<string, unknown> = {};

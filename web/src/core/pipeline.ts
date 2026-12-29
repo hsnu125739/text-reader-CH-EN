@@ -289,7 +289,8 @@ export function updateDocumentMixedLangMode(
   return rebuildDocument(doc, doc.blocks, mixedLangMode);
 }
 
-const AI_PREVIEW_CHARS = 100;
+const AI_PREVIEW_CHARS = 50;
+const AI_PREV_TAIL_CHARS = 25;
 const DEFINITE_HEADING_PREFIX_RE =
   /^(?:[壹貳參叁肆伍陸柒捌玖拾]+[\s、]|[一二三四五六七八九十]+[\s、.]|第.{1,5}[部篇卷章節回]|Chapter\s+\d+|Part\s+\d+)/i;
 const SUSPICIOUS_PROSE_RE =
@@ -300,9 +301,17 @@ const NOISE_SYMBOL_OR_DIGIT_RE = /[0-9|｜•·─━—–_=+*/\\<>[\]{}#@$%^&~
 
 export interface AiCleanCandidate {
   id: string;
-  currentRole: BlockRole;
   preview: string;
   charCount: number;
+  pageNumber?: number;
+  prevTail?: string;
+}
+
+function extractPrevTail(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= AI_PREV_TAIL_CHARS) return trimmed;
+  return `…${trimmed.slice(-(AI_PREV_TAIL_CHARS - 1))}`;
 }
 
 function isDefinitelyNotNeedingAi(
@@ -328,8 +337,9 @@ function isDefinitelyNotNeedingAi(
   // 3. 縮排附經文或讀經行維持一般正文
   if (BIBLE_VERSE_LINE_RE.test(trimmed)) return true;
 
-  // 4. 非文件首尾、非每頁邊緣且無異常特徵的長正文段落
-  if (index < 5 || index >= total - 5 || pageEdgeIds.has(block.id)) return false;
+  // 4. 非文件首尾、非短頁邊緣且無異常特徵的長正文段落
+  if (index < 5 || index >= total - 5) return false;
+  if (pageEdgeIds.has(block.id) && trimmed.length < 100) return false;
   if (trimmed.length < 65) return false;
   if (!/[。！？.!?]/.test(trimmed)) return false;
   if (LEADING_QUOTE_RE.test(trimmed)) return false;
@@ -359,9 +369,15 @@ export function selectBlocksForAiClean(blocks: TextBlock[]): {
   const candidates: AiCleanCandidate[] = [];
   const keyToRepId = new Map<string, string>();
   const duplicateGroups = new Map<string, string[]>();
+  let lastValidText = '';
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
+    const isConfirmedNoise = block.ruleRole === 'noise' && block.skipped;
+    const prevTail = extractPrevTail(lastValidText);
+    if (!isConfirmedNoise) {
+      lastValidText = block.text;
+    }
     if (isDefinitelyNotNeedingAi(block, i, blocks.length, pageEdgeIds)) continue;
     const preview = block.text.slice(0, AI_PREVIEW_CHARS);
     const key = `${block.role}|${preview}`;
@@ -374,9 +390,10 @@ export function selectBlocksForAiClean(blocks: TextBlock[]): {
     duplicateGroups.set(block.id, [block.id]);
     candidates.push({
       id: block.id,
-      currentRole: block.role,
       preview,
       charCount: block.text.length,
+      ...(block.pageNumber !== undefined ? { pageNumber: block.pageNumber } : {}),
+      ...(prevTail ? { prevTail } : {}),
     });
   }
 
