@@ -355,8 +355,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       { name: 'cmn-CN-Chirp3-HD-Kore', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
       { name: 'cmn-CN-Chirp3-HD-Leda', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
       { name: 'cmn-CN-Chirp3-HD-Charon', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
-      { name: 'cmn-CN-Chirp3-HD-Fenrir', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
-      { name: 'cmn-CN-Chirp3-HD-Puck', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
+      { name: 'cmn-CN-Chirp3-HD-Orus', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
+      { name: 'cmn-CN-Chirp3-HD-Iapetus', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
       { name: 'cmn-CN-Chirp3-HD-Zubenelgenubi', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
       { name: 'en-US-Wavenet-D', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'MALE' },
       { name: 'en-US-Neural2-D', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'MALE' },
@@ -379,8 +379,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       'cmn-CN-Chirp3-HD-Kore',
       'cmn-CN-Chirp3-HD-Leda',
       'cmn-CN-Chirp3-HD-Charon',
-      'cmn-CN-Chirp3-HD-Fenrir',
-      'cmn-CN-Chirp3-HD-Puck',
+      'cmn-CN-Chirp3-HD-Orus',
+      'cmn-CN-Chirp3-HD-Iapetus',
     ]);
 
     const enGroups = buildVoiceGroups(gcpVoices, 'en-US');

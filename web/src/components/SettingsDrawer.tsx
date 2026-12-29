@@ -22,8 +22,8 @@ const CURATED_CHIRP3_SUFFIXES = [
   'Kore',
   'Leda',
   'Charon',
-  'Fenrir',
-  'Puck',
+  'Orus',
+  'Iapetus',
 ] as const;
 
 const FALLBACK_VOICES: readonly VoiceOption[] = [
