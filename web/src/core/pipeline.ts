@@ -51,7 +51,8 @@ async function resolveCategory(
   if (!options?.classify || !sample.sampleText.trim()) return 'prose';
   try {
     return await options.classify(sample);
-  } catch {
+  } catch (err) {
+    console.warn('文件分類失敗，降級為一般文章規則：', err);
     return 'prose';
   }
 }

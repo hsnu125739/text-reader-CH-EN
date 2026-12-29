@@ -724,6 +724,11 @@ progress.app-progress::-moz-progress-bar {
   margin-bottom: 12px;
 }
 
+.edit-block--current {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--highlight-bg) 55%, var(--bg-surface));
+}
+
 .edit-block-controls {
   display: flex;
   flex-wrap: wrap;

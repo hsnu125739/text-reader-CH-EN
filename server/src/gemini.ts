@@ -212,12 +212,11 @@ export async function classifyDocumentCategoryWithGemini(
     input.imageBase64 && input.imageMimeType
       ? [
           {
-            inline_data: {
-              mime_type: input.imageMimeType,
-              data: input.imageBase64,
-            },
+            type: 'image',
+            data: input.imageBase64,
+            mime_type: input.imageMimeType,
           },
-          { text: trimmedText },
+          { type: 'text', text: trimmedText },
         ]
       : trimmedText;
 

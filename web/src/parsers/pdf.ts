@@ -1483,7 +1483,8 @@ export async function parsePdfFile(
       if (samples.length > 0) {
         try {
           pageCategories = await options.classifyPages(samples);
-        } catch {
+        } catch (err) {
+          console.warn('PDF 逐頁分類失敗，降級為一般文章規則：', err);
           pageCategories = undefined;
         }
       }
@@ -1497,7 +1498,8 @@ export async function parsePdfFile(
             sampleText,
             ...(thumb ?? {}),
           });
-        } catch {
+        } catch (err) {
+          console.warn('PDF 文件分類失敗，降級為一般文章規則：', err);
           category = 'prose';
         }
       }

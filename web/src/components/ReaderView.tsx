@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   DOC_CATEGORY_LABELS,
   type BlockRole,
@@ -103,6 +111,8 @@ export function ReaderView({
   const sentenceRefs = useRef(new Map<number, HTMLSpanElement>());
   const blockRefs = useRef(new Map<string, HTMLElement>());
   const programmaticScrollUntil = useRef(0);
+  const pendingAnchorRef = useRef<{ blockId: string; offsetTop: number } | null>(null);
+  const skipAutoFollowOnceRef = useRef(false);
 
   useEffect(() => {
     const mq = window.matchMedia(TOC_WIDE_QUERY);
@@ -149,9 +159,65 @@ export function ReaderView({
   // Auto-follow active sentence when playing or index changes
   useEffect(() => {
     if (!autoFollow || editMode) return;
+    if (skipAutoFollowOnceRef.current) {
+      skipAutoFollowOnceRef.current = false;
+      return;
+    }
     const el = sentenceRefs.current.get(playerState.currentIndex);
     if (el) scrollToElement(el);
   }, [playerState.currentIndex, autoFollow, editMode]);
+
+  function findVisibleAnchorBlock(): { blockId: string; offsetTop: number } | null {
+    const clampOffset = (top: number) =>
+      Math.max(72, Math.min(Math.max(72, window.innerHeight - 180), top));
+
+    if (!editMode && autoFollow && currentSentence) {
+      const currentEl = blockRefs.current.get(currentSentence.blockId);
+      if (currentEl) {
+        const rect = currentEl.getBoundingClientRect();
+        if (rect.bottom > 54 && rect.top < window.innerHeight) {
+          return { blockId: currentSentence.blockId, offsetTop: clampOffset(rect.top) };
+        }
+      }
+    }
+
+    const threshold = Math.max(72, window.innerHeight * 0.25);
+    let lastValid: { blockId: string; offsetTop: number } | null = null;
+    for (const block of doc.blocks) {
+      const el = blockRefs.current.get(block.id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      lastValid = { blockId: block.id, offsetTop: clampOffset(rect.top) };
+      if (rect.bottom >= threshold) {
+        return lastValid;
+      }
+    }
+    return lastValid;
+  }
+
+  function handleToggleEditMode() {
+    pendingAnchorRef.current = findVisibleAnchorBlock();
+    if (editMode) {
+      skipAutoFollowOnceRef.current = true;
+    }
+    setEditMode((v) => !v);
+  }
+
+  // 切換閱讀／編輯模式後，於繪製前立即對齊同一區塊位置
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    if (!anchor) return;
+    const el = blockRefs.current.get(anchor.blockId);
+    if (!el) return;
+    programmaticScrollUntil.current = Date.now() + 900;
+    const targetTop = Math.max(0, window.scrollY + el.getBoundingClientRect().top - anchor.offsetTop);
+    window.scrollTo({ top: targetTop, behavior: 'instant' });
+    if (!editMode && autoFollow && currentSentence && anchor.blockId !== currentSentence.blockId) {
+      setAutoFollow(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editMode]);
 
   // Detect manual user scroll to pause auto-follow
   useEffect(() => {
@@ -224,7 +290,7 @@ export function ReaderView({
           <button
             type="button"
             className={`btn btn-sm${editMode ? ' btn-active' : ' btn-ghost'}`}
-            onClick={() => setEditMode((v) => !v)}
+            onClick={handleToggleEditMode}
             aria-pressed={editMode}
             title="編輯／跳過模式"
           >
@@ -343,8 +409,13 @@ export function ReaderView({
           };
 
           if (editMode) {
+            const isCurrentBlock = block.id === currentSentence?.blockId;
             return (
-              <div ref={registerRef} className="edit-block" key={block.id}>
+              <div
+                ref={registerRef}
+                className={`edit-block${isCurrentBlock ? ' edit-block--current' : ''}`}
+                key={block.id}
+              >
                 <div className="edit-block-controls">
                   <select
                     className="select"
@@ -368,6 +439,9 @@ export function ReaderView({
                   >
                     {block.skipped ? '已跳過（點此恢復）' : '跳過此段'}
                   </button>
+                  {isCurrentBlock && (
+                    <span className="badge badge-accent">目前朗讀處</span>
+                  )}
                   {block.pageNumber !== undefined && (
                     <span className="badge">第 {block.pageNumber} 頁</span>
                   )}
@@ -386,7 +460,7 @@ export function ReaderView({
           if (block.skipped || block.role === 'noise') {
             const expanded = expandedSkipped.has(block.id);
             return (
-              <div className="reader-block" key={block.id}>
+              <div ref={registerRef} className="reader-block" key={block.id}>
                 <div className="skipped-chip">
                   <span className="skipped-preview">已跳過：{block.text}</span>
                   <button
@@ -462,13 +536,17 @@ export function ReaderView({
         })}
       </article>
 
-      {!autoFollow && !editMode && (
+      {currentSentence && (editMode || !autoFollow) && (
         <button
           type="button"
           className="btn btn-primary follow-fab"
           onClick={() => {
-            setAutoFollow(true);
-            scrollToElement(sentenceRefs.current.get(playerState.currentIndex));
+            if (editMode) {
+              scrollToElement(blockRefs.current.get(currentSentence.blockId));
+            } else {
+              setAutoFollow(true);
+              scrollToElement(sentenceRefs.current.get(playerState.currentIndex));
+            }
           }}
         >
           回到目前朗讀處

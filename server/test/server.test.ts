@@ -588,7 +588,10 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { category: 'sheet_music', confidence: 0.96 });
     assert.equal(capturedBody?.model, 'gemini-decision-2');
-    assert.ok(Array.isArray(capturedBody?.input));
+    assert.deepEqual(capturedBody?.input, [
+      { type: 'image', data: 'ZmFrZS1qcGVn', mime_type: 'image/jpeg' },
+      { type: 'text', text: '合一進美地 G 大調 3/4 G D Em Bm' },
+    ]);
     assert.equal(capturedBody?.questions?.doc_category?.type, 'choice');
     assert.deepEqual(
       Object.keys(capturedBody?.questions?.doc_category?.criteria ?? {}).sort(),
