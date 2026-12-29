@@ -6,10 +6,10 @@
     "noise": 3
   },
   "sentenceCount": 3,
-  "totalBillableChars": 216,
+  "totalBillableChars": 277,
   "sentenceHashes": [
     "3d149e6354a9a4f5f6522b656a1b9345ea07484dc815c0412ef1215c3a26e9e3",
-    "650eb3157a3879601dafc7efddcfece2253aaa668c69d9b36b6a4b90f1928a53",
-    "647b8a4b292e5141030785c10f8e13040681d34ede981bf5a6ceab601a0ce834"
+    "38620db4d594f4552f58708fa32b9073d8340bb317786afbecfd8bf5752cc115",
+    "97694a21442f32af5bf304e127ec0698581046aaffcc64538241de155f0eb971"
   ]
 }

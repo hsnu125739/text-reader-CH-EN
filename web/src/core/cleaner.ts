@@ -161,6 +161,13 @@ const BULLET_PREFIX_RE = /^[•▪▫▸►➢➤◆◇●○■□]\s+/;
 /** 版權聲明行（© 2026 ... / Copyright ...） */
 const COPYRIGHT_LINE_RE = /^(?:©\s*\d{4}|Copyright\b)/i;
 
+/** 短圖表說明行（圖1：…、表 2.1 …、Figure 3: …、Fig. 1 …、Table 2 …） */
+const CAPTION_LINE_RE =
+  /^(?:圖|表|附圖|附表|Figure|Fig\.?|Table)\s*[一二三四五六七八九十\d]+(?:[.\-]\d+)?(?:\s*[:：.\s]\s*\S|\s*$)/i;
+
+/** 歌譜作者與中繼資訊行（詞：…、曲：…、調：… 等） */
+const SHEET_MUSIC_META_RE = /^(?:詞|曲|詞曲|作詞|作曲|編曲|譯詞|原曲|調)\s*[:：]/;
+
 /** 聖經 66 卷繁體中文標準簡稱與全名對照表（含異體字「啓」） */
 export const BIBLE_BOOK_FULL_NAMES: Record<string, string> = {
   // 舊約 39 卷
@@ -504,4 +511,22 @@ export function isAcademicMetadataNoise(text: string): boolean {
  */
 export function stripBulletPrefix(text: string): string {
   return text.replace(BULLET_PREFIX_RE, '').trim();
+}
+
+/**
+ * 判斷是否為短圖表說明行（<= 140 字）。
+ */
+export function isCaptionLine(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 140) return false;
+  return CAPTION_LINE_RE.test(trimmed);
+}
+
+/**
+ * 判斷是否為歌譜作者／曲調等中繼資訊行。
+ */
+export function isSheetMusicMetaLine(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return SHEET_MUSIC_META_RE.test(trimmed);
 }

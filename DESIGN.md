@@ -1,7 +1,7 @@
 # 文字朗讀器（中英文 PWA）— 完整系統規格書
 
-> 版本：v1.2.0（已完成 Milestone 1–4 與架構演進 P0–P5）  
-> 狀態：P0–P5 全數完成（P5 待總驗收）  
+> 版本：v1.3.0（已完成 Milestone 1–4 與架構演進 P0–P8）  
+> 狀態：P0–P8 全數完成（P7–P8 待總驗收）  
 > 語言：繁體中文（產品支援繁/簡中文與英文）
 
 ---
@@ -384,6 +384,20 @@ export interface ApiError {
 - **來源保留與重跑（P3，`web/src/core/reanalyze.ts`）**：`finalizeDocument` 自動補上 `anchor` 與 `analysis.pipelineVersion`。編輯模式修改 `role`/`skipped`/`text` 時以 `recordUserOverride()` 記錄覆寫；`reanalyzeDocument()` 有原始檔時完整重跑階段 ①～⑤（`mode: 'full'`），無原始檔時降級重套規則（`mode: 'rules_only'`），並保留單層 `previousSnapshot` 供一鍵還原；區塊邊界變動時依精準錨點或同頁前 12 字前綴轉移 `role`/`skipped`，無法確定的文字編輯列入 `unmatchedOverrides` 不靜默丟棄。設定頁支援 `saveSourceLocally` 開關、用量顯示與全部清除。
 - **信心與範本指紋（P4，`web/src/core/confidence.ts`、`templates.ts`）**：保留 `/api/ai-clean` 回傳的 `confidence` 與 `'none'` 旗標；`detectBlockQualityFlags()` 產生 `low_confidence`（暫定門檻 `0.72`）、`heading_too_long` 與經文綱目 `outline_sequence_break`（大／中／小點序列檢查），透過 `getReviewQueueBlocks()` 驅動閱讀頁「待確認 N 處」導覽條。PDF 與 URL 匯入時提取 `fingerprintSignature`，**同一簽章同類別連續兩次無人修正即自動生效為範本**（命中時跳過 AI 分類並標示「範本沿用」）；使用者手動改分類立即呼叫 `invalidateTemplateOnUserOverride()` 停用舊範本，絕不覆蓋手動決定。未開啟 `perPageClassify` 時，整份分類低信心（`< 0.72`）之多頁 PDF 會自動升級呼叫 `classifyPages`。
 - **文字正規化與發音詞典（P5，`web/src/core/speech/normalizer.ts`、`lexicon.ts`）**：依 P0b 發音探針真實聽測（對 175 · 可接受 22 · 錯 42）實作零額外 SSML 字元的文字層修正——66 卷全名冒號章節（`羅馬書8:28`→`羅馬書8章28節`）、千分位逗號與 `NT$` 貨幣、版本號（`v2.1.0`→`版本2點1點0`）、耗時（`00:45:12`）、比分（`勝率 2:0`）、評分斜線（`4/5 顆星`）、序數羅馬數字（`第IV節`）、整千年份（`2000年`→`兩千年`）、台灣單位（`kg`/`cm²`/`m²`/`cm`/`km`）、台灣市話／手機、代碼逐位讀、獨立大寫序號 `參`→`三`；內建 4 筆實測同音詞條（`使徒行傳`→`使徒行撰`、`帖撒羅尼迦`→`鐵撒羅尼迦`、`為人`→`維人`、`重達`→`眾達`），並支援 IDB `lexicon` store 使用者覆寫（`replace` / `phoneme` / `sub`，純文字模式安全降級）、朗讀稿行內「修正發音」與設定頁詞典管理。`READING_OPTIONS` 註冊 `speech.normalize` 與 `speech.lexicon`（皆預設開啟）；對全 10 案黃金測試集計費字元增量為 **+0 字元**。
+
+### 6.6 細緻區塊角色、內建結構真值與類別專屬韻律（P6–P8）
+- **管線版本與角色擴充（P6，`shared/types.ts`、`options.ts`）**：`CURRENT_PIPELINE_VERSION` 升至 `3`；`BlockRole` 新增 `'verse' | 'caption' | 'sidenote' | 'meta' | 'toc'`（共 14 角色，`AiCleanRole` 仍鎖定 6 角色），預設跳過角色統一由 `isDefaultSkippedRole()` 管理（`noise | code | footnote | toc | meta`），`selectBlocksForAiClean` 略過 `verse`/`toc`/`meta`。註冊 `reading.preset`（`full` / `focused` / `skim` 僅標題 / `verses_only` 僅經文，跨文件不適用時自動退回 `full`）與 `role.verse` / `role.caption` / `role.footnote` / `role.code` / `role.sidenote` / `role.meta`（`announce` 僅於 `-s0` 以 `zhVoiceName` 朗讀中文提示）；預設 `DEFAULT_PROSODY_BY_ROLE.verse` 採輕量 `{ blockEndBreak: '320ms' }`，僅選 `soft` 時套用 `rate="90%"` 與前後停頓。`isBlockIncludedByPolicy()` 為單一真相來源，確保非預設跳過角色手動 `skipped: true` 絕不被角色政策覆蓋。`UserSettings` 新增 `dialogueVoiceName`（預設 `''`）。
+- **內建結構真值與跨格式序列驗證（P7，`parsers/*.ts`、`confidence.ts`、`rule-registry.ts`）**：
+  - **PDF**：讀取書籤樹 `pdfDoc.getOutline()` 遞迴鎖定 `h1`/`h2`/`h3`（不受 60 字上限降級）；讀取 Tagged PDF `page.getStructTree()` 輔助標記 `H1`–`H6`/`Caption`/`Note`/`TOC`/`Artifact`（跳過 `bible_outline` 避免 Word 匯出雜訊標籤誤覆寫）；直排還原過濾 `fontSize <= medianFontSize * 0.58` 之注音／著重號小字。
+  - **DOCX**：`Caption`/`圖表標題`/`題註` → `caption`、`TOC 1–3`/`TOC Heading`/`目錄` → `toc`（`skipped: true`）；`docProps/core.xml` 讀取非泛用作者／日期補 1 筆 `meta`（`skipped: true`）。
+  - **HTML / Google Docs**：`<figcaption>` → `caption`、`<nav role="doc-toc">`/`.toc`/`#toc` → `toc`（`skipped: true`）、主文短 `<aside>`（`<= 200` 字、無 `<nav>`/`<form>`）→ `sidenote`、Readability `article.byline`（+ `publishedTime`）→ `meta`（`skipped: true`）。
+  - **EPUB**：解析 EPUB3 `nav` 與 EPUB2 `toc.ncx` 升格章節標題並標記目錄頁為 `toc`（`skipped: true`）。
+  - **跨格式序列檢查**：非 `bible_outline` 檢查 `第N章`/`Chapter N`/`N.`/`N.M` 標題跳號（`outline_sequence_break`）；`non-outline.demote-short-list-headings` 將冒號引導段後的連續短中文序號 `h2`（`<= 40` 字）降回 `body`。
+- **類別專屬韻律與閱讀稿提升（P8，`rule-registry.ts`、`sentences.ts`、`speech/*`、`ssml.ts`）**：
+  - **歌譜（`sheet_music`）**：保留逐行節奏（`preserveShortLines: true` + 跨和弦續接），`body` 韻律 `{ afterBreak: '220ms', rate: '92%', blockEndBreak: '550ms' }`（段末優先輸出 `blockEndBreak` 避免雙重 `<break>`）；朗讀稿層 `（一）`→`第一節，`，`（副）`/`副歌：`→`副歌，`；註冊 `sheet.repeatChorus`（預設 `false`），開啟時於 `（二）`/`（三）`…後附加副歌句子（獨立 ID）。
+  - **簡報（`slides`）**：新增 `slides.dedup-progressive-pages`（相鄰動畫漸進頁去重只唸完整頁）；`body` 韻律 `{ afterBreak: '280ms' }`；註冊 `slides.announcePage`（預設 `false`），換頁首句加 `第N頁。` 與 `500ms` 換張停頓。
+  - **小說／散文（`prose` + `dialogue`）**：裝飾分隔線（`***`/`---` 等）於前段末句標記 `sceneBreakAfter: true` 並輸出 `900ms` 停頓；註冊 `prose.dialogueProsody`（預設 `true`），引號對白套用 `{ beforeBreak: '160ms', afterBreak: '160ms', rate: '103%' }`（無 `pitch`，Chirp 3 相容）；設定 `dialogueVoiceName` 時自動切換對白聲線並推斷語系與等級。
+  - **經文綱目（`bible_outline`）**：註冊 `bible.headingStyle`（預設 `'original'` 保留原樣並於序號後插入 `<break time="220ms"/>`；可切換 `'spoken_level'` 展開為 `第一大點，`／`第二中點，`／`第N小點，`）；行首 `讀經：` 於朗讀稿層轉為 `本篇讀經：`（畫面原文不變）。
 
 ---
 

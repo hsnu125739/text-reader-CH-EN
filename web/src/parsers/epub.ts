@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { ImportProgress, ParseResult, TextBlock } from '@reader/shared';
+import type { BlockRole, ImportProgress, ParseResult, TextBlock } from '@reader/shared';
 import {
   cleanTextForSpeech,
   detectSimpleHeadingRole,
@@ -84,6 +84,120 @@ async function detectDrm(zip: JSZip): Promise<boolean> {
   return false;
 }
 
+interface EpubTocEntry {
+  title: string;
+  level: 'h1' | 'h2' | 'h3';
+}
+
+function normalizeMatchText(text: string): string {
+  return text.replace(/[\s\u00A0\u3000.,;:!?，。；：！？、（）()「」『』《》—–-]+/g, '').toLowerCase();
+}
+
+function depthToHeadingLevel(depth: number): 'h1' | 'h2' | 'h3' {
+  if (depth <= 0) return 'h1';
+  if (depth === 1) return 'h2';
+  return 'h3';
+}
+
+function addTocEntry(
+  map: Map<string, EpubTocEntry[]>,
+  chapterPath: string,
+  title: string,
+  depth: number
+): void {
+  const cleanTitle = title.replace(/\s+/g, ' ').trim();
+  if (!chapterPath || !cleanTitle) return;
+  const list = map.get(chapterPath);
+  const entry: EpubTocEntry = { title: cleanTitle, level: depthToHeadingLevel(depth) };
+  if (list) list.push(entry);
+  else map.set(chapterPath, [entry]);
+}
+
+function parseNavXhtmlToc(
+  xhtml: string,
+  navPath: string
+): { tocByPath: Map<string, EpubTocEntry[]>; tocPaths: Set<string> } {
+  const tocByPath = new Map<string, EpubTocEntry[]>();
+  const tocPaths = new Set<string>();
+  const navDir = navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/')) : '';
+  const parser = new DOMParser();
+  let doc = parser.parseFromString(xhtml, 'application/xhtml+xml');
+  if (doc.getElementsByTagName('parsererror').length > 0) {
+    doc = parser.parseFromString(xhtml, 'text/html');
+  }
+
+  const navs = getElementsByLocalName(doc, 'nav');
+  const tocNav = navs.find((el) => {
+    const epubType = el.getAttribute('epub:type') ?? el.getAttribute('type') ?? '';
+    return epubType.split(/\s+/).includes('toc');
+  });
+  if (tocNav) {
+    const walkList = (listEl: Element, depth: number) => {
+      for (const li of Array.from(listEl.children)) {
+        if (li.localName.toLowerCase() !== 'li') continue;
+        const a = Array.from(li.children).find((c) => c.localName.toLowerCase() === 'a');
+        if (a) {
+          const href = a.getAttribute('href') ?? '';
+          if (href) {
+            addTocEntry(tocByPath, resolveZipPath(navDir, href), a.textContent ?? '', depth);
+          }
+        }
+        for (const sub of Array.from(li.children)) {
+          if (sub.localName.toLowerCase() === 'ol' || sub.localName.toLowerCase() === 'ul') {
+            walkList(sub, depth + 1);
+          }
+        }
+      }
+    };
+    const rootList = Array.from(tocNav.children).find(
+      (c) => c.localName.toLowerCase() === 'ol' || c.localName.toLowerCase() === 'ul'
+    );
+    if (rootList) walkList(rootList, 0);
+  }
+
+  const landmarksNav = navs.find((el) => {
+    const epubType = el.getAttribute('epub:type') ?? el.getAttribute('type') ?? '';
+    return epubType.split(/\s+/).includes('landmarks');
+  });
+  if (landmarksNav) {
+    for (const a of getElementsByLocalName(landmarksNav, 'a')) {
+      const epubType = a.getAttribute('epub:type') ?? a.getAttribute('type') ?? '';
+      const href = a.getAttribute('href') ?? '';
+      if (href && epubType.split(/\s+/).includes('toc')) {
+        tocPaths.add(resolveZipPath(navDir, href));
+      }
+    }
+  }
+
+  return { tocByPath, tocPaths };
+}
+
+function parseNcxToc(ncxXml: string, ncxPath: string): Map<string, EpubTocEntry[]> {
+  const tocByPath = new Map<string, EpubTocEntry[]>();
+  const ncxDir = ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/')) : '';
+  const doc = parseXml(ncxXml);
+  const navMap = getElementsByLocalName(doc, 'navMap')[0];
+  if (!navMap) return tocByPath;
+
+  const walkPoint = (parent: Element, depth: number) => {
+    for (const child of Array.from(parent.children)) {
+      if (child.localName.toLowerCase() !== 'navpoint') continue;
+      const labelEl = Array.from(child.children).find((c) => c.localName.toLowerCase() === 'navlabel');
+      const textEl = labelEl
+        ? Array.from(labelEl.children).find((c) => c.localName.toLowerCase() === 'text')
+        : undefined;
+      const contentEl = Array.from(child.children).find((c) => c.localName.toLowerCase() === 'content');
+      const src = contentEl?.getAttribute('src') ?? '';
+      if (src && textEl?.textContent) {
+        addTocEntry(tocByPath, resolveZipPath(ncxDir, src), textEl.textContent, depth);
+      }
+      walkPoint(child, depth + 1);
+    }
+  };
+  walkPoint(navMap, 0);
+  return tocByPath;
+}
+
 /**
  * 解析 `.epub` 電子書：
  * - 偵測 `META-INF/encryption.xml` 非字型加密內容並回報 DRM 友善錯誤
@@ -135,13 +249,41 @@ export async function parseEpubFile(
   const titleEl = getElementsByLocalName(opfDoc, 'title')[0];
   const bookTitle = titleEl?.textContent?.trim() || stripFileExtension(fileName);
 
-  const manifest = new Map<string, { href: string; mediaType: string }>();
+  const manifest = new Map<string, { href: string; mediaType: string; properties: string }>();
+  let navHref: string | undefined;
+  let ncxHref: string | undefined;
   for (const item of getElementsByLocalName(opfDoc, 'item')) {
     const id = item.getAttribute('id');
     const href = item.getAttribute('href');
     const mediaType = item.getAttribute('media-type') ?? '';
+    const properties = item.getAttribute('properties') ?? '';
     if (id && href) {
-      manifest.set(id, { href, mediaType });
+      manifest.set(id, { href, mediaType, properties });
+      if (!navHref && properties.split(/\s+/).includes('nav')) {
+        navHref = href;
+      }
+      if (!ncxHref && mediaType === 'application/x-dtbncx+xml') {
+        ncxHref = href;
+      }
+    }
+  }
+
+  let tocByPath = new Map<string, EpubTocEntry[]>();
+  const tocPaths = new Set<string>();
+  if (navHref) {
+    const navPath = resolveZipPath(opfDir, navHref);
+    const navXml = await zip.file(navPath)?.async('string');
+    if (navXml) {
+      const parsedNav = parseNavXhtmlToc(navXml, navPath);
+      tocByPath = parsedNav.tocByPath;
+      for (const p of parsedNav.tocPaths) tocPaths.add(p);
+    }
+  }
+  if (tocByPath.size === 0 && ncxHref) {
+    const ncxPath = resolveZipPath(opfDir, ncxHref);
+    const ncxXml = await zip.file(ncxPath)?.async('string');
+    if (ncxXml) {
+      tocByPath = parseNcxToc(ncxXml, ncxPath);
     }
   }
 
@@ -178,7 +320,38 @@ export async function parseEpubFile(
     if (!root) continue;
 
     const chapterBlocks = extractBlocksFromElement(root, i + 1);
-    allBlocks.push(...chapterBlocks);
+    const baseName = chapterPath.split('/').pop() ?? '';
+    const isTocChapter = tocPaths.has(chapterPath) || /\btoc\b/i.test(baseName);
+    if (isTocChapter) {
+      allBlocks.push(
+        ...chapterBlocks.map((b) => ({
+          ...b,
+          role: 'toc' as BlockRole,
+          ruleRole: 'toc' as BlockRole,
+          skipped: true,
+        }))
+      );
+      continue;
+    }
+
+    const chapterTocEntries = tocByPath.get(chapterPath);
+    if (chapterTocEntries && chapterTocEntries.length > 0) {
+      const tocLevelMap = new Map<string, 'h1' | 'h2' | 'h3'>();
+      for (const t of chapterTocEntries) {
+        const key = normalizeMatchText(t.title);
+        if (key && !tocLevelMap.has(key)) tocLevelMap.set(key, t.level);
+      }
+      for (const b of chapterBlocks) {
+        const level = b.role === 'body' ? tocLevelMap.get(normalizeMatchText(b.text)) : undefined;
+        if (level) {
+          allBlocks.push({ ...b, role: level, ruleRole: level });
+        } else {
+          allBlocks.push(b);
+        }
+      }
+    } else {
+      allBlocks.push(...chapterBlocks);
+    }
   }
 
   const blocks: TextBlock[] = allBlocks.map((b, idx) => {

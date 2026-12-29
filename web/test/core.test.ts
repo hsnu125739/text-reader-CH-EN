@@ -45,8 +45,10 @@ import {
   parsePastedTextAsync,
   restoreRuleRoles,
   selectBlocksForAiClean,
+  updateDocumentBlocks,
   updateDocumentCategory,
   updateDocumentMixedLangMode,
+  updateDocumentReadingOptions,
 } from '../src/core/pipeline';
 import {
   applyOverridesToBlocks,
@@ -744,7 +746,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(skipped.edits.map((e) => e.spanType)).toEqual(['citation_dash', 'footnote_mark']);
     expect(skipped.billableChars).toBe('主耶穌是榜樣。'.length);
 
-    // 3. expandRefs=false：不展開書卷簡稱
+    // 3. expandRefs=false：不展開書卷簡稱（bible_outline 仍轉為「本篇讀經：」）
     const noExpandProfile = resolveReadingProfile('bible_outline', {
       readingOptions: { 'bible.skipCitations': false, 'bible.expandRefs': false },
     });
@@ -753,7 +755,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       noExpandProfile,
       { ssmlEnabled: false }
     );
-    expect(noExpand.spoken).toBe('讀經：羅5:12');
+    expect(noExpand.spoken).toBe('本篇讀經：羅5:12');
     expect(noExpand.edits).toEqual([]);
 
     // 4. 純出處句略過後無可唸字元 → spoken='' 且 billableChars=0
@@ -778,7 +780,22 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
   });
 
   it('型別化 SSML 建構器：全角色與三種語音等級輸出皆通過 DOMParser well-formed 驗證', () => {
-    const roles: BlockRole[] = ['h1', 'h2', 'h3', 'body', 'quote', 'table', 'code', 'footnote', 'noise'];
+    const roles: BlockRole[] = [
+      'h1',
+      'h2',
+      'h3',
+      'body',
+      'quote',
+      'table',
+      'code',
+      'footnote',
+      'noise',
+      'verse',
+      'caption',
+      'sidenote',
+      'meta',
+      'toc',
+    ];
     const tiers: VoiceTier[] = ['wavenet', 'neural2', 'chirp3_hd'];
 
     for (const role of roles) {
@@ -859,20 +876,35 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(explicitOff.skipBibleCitations).toBe(false);
     expect(getReadingOption(explicitOff, 'bible.skipCitations')).toBe(false);
 
-    // 4. 動態適用選項查詢（prose 具備通用正規化與發音詞典，bible_outline 額外具備經文選項）
+    // 4. 動態適用選項查詢（prose 具備朗讀模式、通用正規化與發音詞典，bible_outline 額外具備經文選項）
     expect(getApplicableReadingOptions({ category: 'prose' }).map((o) => o.id)).toEqual([
+      'reading.preset',
       'speech.normalize',
       'speech.lexicon',
     ]);
     expect(
       getApplicableReadingOptions({ category: 'bible_outline' }).map((o) => o.id)
-    ).toEqual(['bible.skipCitations', 'bible.expandRefs', 'speech.normalize', 'speech.lexicon']);
+    ).toEqual([
+      'reading.preset',
+      'bible.skipCitations',
+      'bible.expandRefs',
+      'bible.headingStyle',
+      'speech.normalize',
+      'speech.lexicon',
+    ]);
     expect(
       getApplicableReadingOptions({
         category: 'prose',
         pageCategories: { 1: 'prose', 2: 'bible_outline' },
       }).map((o) => o.id)
-    ).toEqual(['bible.skipCitations', 'bible.expandRefs', 'speech.normalize', 'speech.lexicon']);
+    ).toEqual([
+      'reading.preset',
+      'bible.skipCitations',
+      'bible.expandRefs',
+      'bible.headingStyle',
+      'speech.normalize',
+      'speech.lexicon',
+    ]);
   });
 
   it('renderDocumentScript 輸出純文字朗讀稿且總計費字元與 prepareSentenceSpeech 完全一致', () => {
@@ -959,6 +991,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(proseWithRef.category).toBe('prose');
     expect(proseWithRef.features).toContain('bible_refs');
     expect(getApplicableReadingOptions(proseWithRef).map((o) => o.id)).toEqual([
+      'reading.preset',
       'bible.skipCitations',
       'bible.expandRefs',
       'speech.normalize',
@@ -1390,5 +1423,626 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(plainPrepared?.inputType).toBe('text');
     expect(plainPrepared?.content).toBe('我們為仁要喜樂，並呼叫 應用程式介面。');
     expect(plainPrepared?.content).not.toContain('<phoneme');
+  });
+
+  it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 3 與 dialogueVoiceName 遷移', () => {
+    expect(CURRENT_PIPELINE_VERSION).toBe(3);
+    expect(DEFAULT_SETTINGS.dialogueVoiceName).toBe('');
+    expect(migrateSettings({ skipBibleCitations: false }).dialogueVoiceName).toBe('');
+    expect(
+      migrateSettings({ dialogueVoiceName: 'cmn-TW-Wavenet-B' }).dialogueVoiceName
+    ).toBe('cmn-TW-Wavenet-B');
+
+    // 1. 通用角色：toc 與 caption
+    const proseDoc = parsePastedText(
+      [
+        '第一章 總覽',
+        '',
+        '1.1 系統架構 . . . . . . . 12',
+        '',
+        '圖 1：系統資料流程示意圖',
+        '',
+        'Figure 2.1: Latency distribution across tiers.',
+        '',
+        '這是一段正常正文段落。',
+      ].join('\n'),
+      '架構文件',
+      { category: 'prose' }
+    );
+    expect(proseDoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['h1', false, '第一章 總覽'],
+      ['toc', true, '1.1 系統架構 . . . . . . . 12'],
+      ['caption', false, '圖 1：系統資料流程示意圖'],
+      ['caption', false, 'Figure 2.1: Latency distribution across tiers.'],
+      ['body', false, '這是一段正常正文段落。'],
+    ]);
+
+    // 2. sheet_music：meta 角色預設跳過
+    const musicDoc = parsePastedText(
+      ['詞：王小明', '', '曲：陳大華', '', '調：G 大調', '', '（一）神 渴 望 進 美 地。'].join('\n'),
+      '詩歌',
+      { category: 'sheet_music' }
+    );
+    expect(musicDoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['meta', true, '詞：王小明'],
+      ['meta', true, '曲：陳大華'],
+      ['meta', true, '調：G 大調'],
+      ['body', false, '（一）神渴望進美地。'],
+    ]);
+
+    // 3. bible_outline：verse 與 sidenote 拆分（且不誤拆括號出處與長續句）
+    const outlineDoc = parsePastedText(
+      [
+        '讀經：羅一 1，15',
+        '',
+        '羅1:1 基督耶穌的奴僕保羅，蒙召的使徒。',
+        '',
+        '二 人的奧祕也是神——創一 26，亞十二 1，林前二 11。神格的奧秘-基督',
+        '',
+        '三 括號續引不拆——林後一 9。（18～20。）',
+      ].join('\n'),
+      '綱目',
+      { category: 'bible_outline' }
+    );
+    expect(outlineDoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['verse', false, '讀經：羅一 1，15'],
+      ['verse', false, '羅1:1 基督耶穌的奴僕保羅，蒙召的使徒。'],
+      ['body', false, '二 人的奧祕也是神——創一 26，亞十二 1，林前二 11。'],
+      ['sidenote', false, '神格的奧秘-基督'],
+      ['body', false, '三 括號續引不拆——林後一 9。（18～20。）'],
+    ]);
+
+    // 4. selectBlocksForAiClean 不送 verse / toc / meta 浪費 AI 額度
+    const aiPick = selectBlocksForAiClean([
+      ...proseDoc.blocks,
+      ...musicDoc.blocks.slice(0, 1),
+      ...outlineDoc.blocks.slice(0, 2),
+    ]);
+    const pickedRoles = new Set(
+      aiPick.candidates.map(
+        (c) =>
+          [...proseDoc.blocks, ...musicDoc.blocks, ...outlineDoc.blocks].find(
+            (b) => b.id === c.id
+          )?.role
+      )
+    );
+    expect(pickedRoles.has('verse')).toBe(false);
+    expect(pickedRoles.has('toc')).toBe(false);
+    expect(pickedRoles.has('meta')).toBe(false);
+  });
+
+  it('P6 角色政策、朗讀模式預設（full / focused / skim / verses_only）與動態選項過濾', () => {
+    const baseDoc = parsePastedText('第一章 測試\n\n正文一句。', '測試', {
+      category: 'bible_outline',
+    });
+    const doc = {
+      ...baseDoc,
+      category: 'bible_outline' as const,
+      blocks: [
+        { id: 'b-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 主標題——創一 1。', skipped: false },
+        { id: 'b-2', order: 1, role: 'verse' as const, ruleRole: 'verse' as const, text: '羅1:1 附經文內容。', skipped: false },
+        { id: 'b-3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '一般正文說明。', skipped: false },
+        { id: 'b-4', order: 3, role: 'caption' as const, ruleRole: 'caption' as const, text: '圖 1：示意圖。', skipped: false },
+        { id: 'b-5', order: 4, role: 'sidenote' as const, ruleRole: 'sidenote' as const, text: '神格的奧秘', skipped: false },
+        { id: 'b-6', order: 5, role: 'code' as const, ruleRole: 'code' as const, text: 'const x = 1;\nconsole.log(x);', skipped: true },
+        { id: 'b-7', order: 6, role: 'footnote' as const, ruleRole: 'footnote' as const, text: '[1] 補充註腳。', skipped: true },
+        { id: 'b-8', order: 7, role: 'meta' as const, ruleRole: 'meta' as const, text: '詞：王小明', skipped: true },
+      ],
+    };
+
+    // 動態選項與 choices 過濾：plain prose 隱藏 verses_only 與無關角色選項
+    const plainProse = parsePastedText('一般文章正文內容。', '散文', { category: 'prose' });
+    const plainOpts = getApplicableReadingOptions(plainProse);
+    const plainPreset = plainOpts.find((o) => o.id === 'reading.preset');
+    expect(plainPreset?.choices?.map((c) => c.value)).toEqual(['full', 'focused', 'skim']);
+    expect(plainOpts.some((o) => o.id.startsWith('role.'))).toBe(false);
+
+    // 豐富文件顯示對應角色選項與 verses_only
+    const richOpts = getApplicableReadingOptions(doc);
+    expect(richOpts.find((o) => o.id === 'reading.preset')?.choices?.map((c) => c.value)).toEqual([
+      'full',
+      'focused',
+      'skim',
+      'verses_only',
+    ]);
+    expect(richOpts.map((o) => o.id)).toEqual(
+      expect.arrayContaining([
+        'role.verse',
+        'role.caption',
+        'role.footnote',
+        'role.code',
+        'role.sidenote',
+        'role.meta',
+      ])
+    );
+
+    const makeSettings = (readingOptions: Record<string, boolean | string>) => ({
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: false,
+      readingOptions: {
+        ...DEFAULT_SETTINGS.readingOptions,
+        ...readingOptions,
+      },
+    });
+
+    // 1. full（預設）：唸 h1 / verse / body / caption / sidenote，略過 code / footnote / meta
+    const fullDoc = updateDocumentReadingOptions(doc, { 'reading.preset': 'full' }, 'auto_per_sentence');
+    const fullScript = renderDocumentScript(fullDoc, makeSettings({ 'reading.preset': 'full' }));
+    expect(fullScript.plainText).toContain('壹 主標題');
+    expect(fullScript.plainText).toContain('羅馬書1章1節 附經文內容。');
+    expect(fullScript.plainText).toContain('一般正文說明。');
+    expect(fullScript.plainText).toContain('圖 1：示意圖。');
+    expect(fullScript.plainText).toContain('神格的奧秘');
+    expect(fullScript.plainText).not.toContain('const x = 1');
+    expect(fullScript.plainText).not.toContain('補充註腳');
+    expect(fullScript.plainText).not.toContain('王小明');
+
+    // 2. focused（精讀）：略過 caption / sidenote / footnote / code / meta 並強制省略引用經文出處
+    const focusedSettings = makeSettings({ 'reading.preset': 'focused' });
+    const focusedScript = renderDocumentScript(fullDoc, focusedSettings);
+    expect(focusedScript.plainText).toContain('壹 主標題。');
+    expect(focusedScript.plainText).not.toContain('創世記');
+    expect(focusedScript.plainText).toContain('附經文內容');
+    expect(focusedScript.plainText).toContain('一般正文說明');
+    expect(focusedScript.plainText).not.toContain('圖 1');
+    expect(focusedScript.plainText).not.toContain('神格的奧秘');
+
+    // 3. skim（速覽）：僅唸 h1 / h2 / h3
+    const skimSettings = makeSettings({ 'reading.preset': 'skim' });
+    const skimScript = renderDocumentScript(fullDoc, skimSettings);
+    expect(skimScript.plainText).toContain('壹 主標題');
+    expect(skimScript.plainText).not.toContain('附經文內容');
+    expect(skimScript.plainText).not.toContain('一般正文說明');
+    expect(skimScript.plainText).not.toContain('圖 1');
+    expect(
+      prepareSentenceSpeech(
+        fullDoc,
+        fullDoc.sentences.find((s) => s.role === 'body')!,
+        skimSettings
+      )
+    ).toBeNull();
+
+    // 4. verses_only（僅讀經文）：僅唸 verse
+    const versesSettings = makeSettings({ 'reading.preset': 'verses_only' });
+    const versesScript = renderDocumentScript(fullDoc, versesSettings);
+    expect(versesScript.plainText).toBe('羅馬書1章1節 附經文內容。');
+
+    // 5. 角色細部覆寫：code='announce'、caption='announce'、footnote='read'、meta='read'、verse='soft'
+    const customOptions = {
+      'reading.preset': 'full',
+      'role.code': 'announce',
+      'role.caption': 'announce',
+      'role.footnote': 'read',
+      'role.meta': 'read',
+      'role.verse': 'soft',
+    };
+    const rebuilt = updateDocumentReadingOptions(doc, customOptions, 'auto_per_sentence');
+    const customSettings = {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+      readingOptions: {
+        ...DEFAULT_SETTINGS.readingOptions,
+        ...customOptions,
+      },
+    };
+    const customScript = renderDocumentScript(rebuilt, customSettings);
+    expect(customScript.plainText).toContain('此處有一段程式碼。');
+    expect(customScript.plainText).toContain('此處有一張圖表說明。');
+    expect(customScript.plainText).toContain('補充註腳。');
+    expect(customScript.plainText).toContain('詞：王小明');
+    // 多行 code 僅首句（-s0）提示，次句（-s1）回傳空字串不重複提示
+    const codeS0 = rebuilt.sentences.find((s) => s.id === 'b-6-s0')!;
+    const codeS1 = rebuilt.sentences.find((s) => s.id === 'b-6-s1')!;
+    const codeS0Prepared = prepareSentenceSpeech(rebuilt, codeS0, customSettings);
+    expect(codeS0Prepared?.voiceName).toBe(customSettings.zhVoiceName);
+    expect(codeS0Prepared?.content).toContain('此處有一段程式碼。');
+    expect(prepareSentenceSpeech(rebuilt, codeS1, customSettings)).toBeNull();
+
+    // 預設 verse 採輕量 blockEndBreak（不額外包 prosody/前後 break 以節省計費字元）
+    const verseSentence = rebuilt.sentences.find((s) => s.role === 'verse')!;
+    const defaultVersePrepared = prepareSentenceSpeech(rebuilt, verseSentence, {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+    });
+    expect(defaultVersePrepared?.content).toBe('<speak>羅馬書1章1節 附經文內容。<break time="320ms"/></speak>');
+
+    // verse='soft' 套用柔和前／後停頓並降速至 90%
+    const softVersePrepared = prepareSentenceSpeech(rebuilt, verseSentence, customSettings);
+    expect(softVersePrepared?.content).toContain('<break time="180ms"/>');
+    expect(softVersePrepared?.content).toContain('rate="90%"');
+    expect(softVersePrepared?.content).toContain('<break time="260ms"/>');
+
+    // totalBillableChars 與逐句 prepareSentenceSpeech 加總完全一致
+    const sumCustom = rebuilt.sentences.reduce((sum, s) => {
+      const p = prepareSentenceSpeech(rebuilt, s, customSettings);
+      return sum + (p ? p.content.length : 0);
+    }, 0);
+    expect(customScript.totalBillableChars).toBe(sumCustom);
+
+    // 6. role.verse = 'skip' 時 prepareSentenceSpeech 回傳 null
+    expect(
+      prepareSentenceSpeech(
+        rebuilt,
+        verseSentence,
+        makeSettings({ 'reading.preset': 'full', 'role.verse': 'skip' })
+      )
+    ).toBeNull();
+
+    // 7. 使用者手動跳過（roleSource: 'user'）的 footnote 即使 role.footnote='read' 仍維持跳過
+    const userSkippedDoc = {
+      ...doc,
+      blocks: doc.blocks.map((b) =>
+        b.id === 'b-7' ? { ...b, roleSource: 'user' as const, skipped: true } : b
+      ),
+    };
+    const rebuiltUserSkip = updateDocumentReadingOptions(
+      userSkippedDoc,
+      { 'role.footnote': 'read' },
+      'auto_per_sentence'
+    );
+    expect(rebuiltUserSkip.sentences.some((s) => s.blockId === 'b-7')).toBe(false);
+
+    // 8. 非經文 prose 文件遇到全域 reading.preset='verses_only' 時自動退回 'full' 不鎖死
+    const proseWithBodySkip = parsePastedText(
+      ['第一章 標題', '', '保留正文段落。', '', '被手動跳過的段落。'].join('\n'),
+      '一般文章',
+      { category: 'prose' }
+    );
+    const versesOnProseSettings = makeSettings({ 'reading.preset': 'verses_only' });
+    const versesOnProseScript = renderDocumentScript(proseWithBodySkip, versesOnProseSettings);
+    expect(versesOnProseScript.plainText).toContain('保留正文段落。');
+    expect(
+      prepareSentenceSpeech(
+        proseWithBodySkip,
+        proseWithBodySkip.sentences.find((s) => s.role === 'body')!,
+        versesOnProseSettings
+      )
+    ).not.toBeNull();
+
+    // 9. 非預設跳過角色（body）若 skipped=true（即使 roleSource 為 'rule' 或 undefined）仍須維持跳過
+    const skippedBodyDoc = {
+      ...proseWithBodySkip,
+      blocks: proseWithBodySkip.blocks.map((b, i) =>
+        i === 2 ? { ...b, skipped: true, roleSource: 'rule' as const } : b
+      ),
+    };
+    const rebuiltSkippedBody = updateDocumentReadingOptions(
+      skippedBodyDoc,
+      { 'reading.preset': 'full' },
+      'auto_per_sentence'
+    );
+    expect(
+      rebuiltSkippedBody.sentences.some((s) => s.text.includes('被手動跳過的段落'))
+    ).toBe(false);
+    const skippedBodyNoSource = {
+      ...proseWithBodySkip,
+      blocks: proseWithBodySkip.blocks.map((b, i) =>
+        i === 2 ? { ...b, skipped: true, roleSource: undefined } : b
+      ),
+    };
+    expect(
+      updateDocumentReadingOptions(
+        skippedBodyNoSource,
+        { 'reading.preset': 'full' },
+        'auto_per_sentence'
+      ).sentences.some((s) => s.text.includes('被手動跳過的段落'))
+    ).toBe(false);
+  });
+
+  it('P7 跨格式標題編號序列檢查與正文短清單降回 body（不影響 bible_outline）', () => {
+    // 1. 非 bible_outline 標題跳號（第一章→第三章、Chapter 1→3、1.→3.、1.1→1.3）
+    const zhFlagged = detectBlockQualityFlags(
+      [
+        { id: 'c1', order: 0, role: 'h1', ruleRole: 'h1', text: '第一章 序論', skipped: false },
+        { id: 'c2', order: 1, role: 'h1', ruleRole: 'h1', text: '第三章 跳號', skipped: false },
+      ],
+      'prose'
+    );
+    expect(zhFlagged[0].flags).toBeUndefined();
+    expect(zhFlagged[1].flags).toContain('outline_sequence_break');
+
+    const enFlagged = detectBlockQualityFlags(
+      [
+        { id: 'c3', order: 0, role: 'h1', ruleRole: 'h1', text: 'Chapter 1 Intro', skipped: false },
+        { id: 'c4', order: 1, role: 'h1', ruleRole: 'h1', text: 'Chapter 3 Jump', skipped: false },
+        { id: 'c5', order: 2, role: 'h2', ruleRole: 'h2', text: '1. 第一點', skipped: false },
+        { id: 'c6', order: 3, role: 'h2', ruleRole: 'h2', text: '3. 跳號點', skipped: false },
+        { id: 'c7', order: 4, role: 'h3', ruleRole: 'h3', text: '1.1 子項一', skipped: false },
+        { id: 'c8', order: 5, role: 'h3', ruleRole: 'h3', text: '1.3 跳號子項', skipped: false },
+      ],
+      'prose'
+    );
+    expect(enFlagged[0].flags).toBeUndefined();
+    expect(enFlagged[1].flags).toContain('outline_sequence_break');
+    expect(enFlagged[2].flags).toBeUndefined();
+    expect(enFlagged[3].flags).toContain('outline_sequence_break');
+    expect(enFlagged[4].flags).toBeUndefined();
+    expect(enFlagged[5].flags).toContain('outline_sequence_break');
+
+    // 2. prose 冒號引導段後方連續短「一、／二、／三、」h2 降回 body，有正文子段則不降級
+    const listBlocks = [
+      { id: 'l1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '主要有以下三點：', skipped: false },
+      { id: 'l2', order: 1, role: 'h2' as const, ruleRole: 'h2' as const, text: '一、簡單', skipped: false },
+      { id: 'l3', order: 2, role: 'h2' as const, ruleRole: 'h2' as const, text: '二、穩定', skipped: false },
+      { id: 'l4', order: 3, role: 'h2' as const, ruleRole: 'h2' as const, text: '三、安全', skipped: false },
+    ];
+    const demoted = applyRulesForCategory(listBlocks, 'prose');
+    expect(demoted.slice(1).map((b) => [b.role, b.ruleRole])).toEqual([
+      ['body', 'body'],
+      ['body', 'body'],
+      ['body', 'body'],
+    ]);
+
+    // bible_outline 豁免
+    const outlineKept = applyRulesForCategory(listBlocks, 'bible_outline');
+    expect(outlineKept.slice(1).map((b) => b.role)).toEqual(['h2', 'h2', 'h2']);
+  });
+
+  it('P8 類別專屬韻律與朗讀稿：歌譜節序／副歌重複、簡報去重／報頁、小說場景分隔／對白聲線、經文綱目序號停頓與口語層級', () => {
+    // 1. 歌譜（sheet_music）：節序口語化、副歌預設不重複、開啟 sheet.repeatChorus 後於各節後重複
+    const songDoc = parsePastedText(
+      [
+        '（一）神渴望進人裏。',
+        '',
+        '（副）脫世界進美地。',
+        '',
+        '（二）基督作我生命。',
+        '',
+        '（三）建造神的家園。',
+      ].join('\n'),
+      '進美地',
+      { category: 'sheet_music' }
+    );
+    expect(songDoc.blocks.map((b) => b.text)).toEqual([
+      '（一）神渴望進人裏。',
+      '（副）脫世界進美地。',
+      '（二）基督作我生命。',
+      '（三）建造神的家園。',
+    ]);
+    const songOpts = getApplicableReadingOptions(songDoc).map((o) => o.id);
+    expect(songOpts).toContain('sheet.repeatChorus');
+    expect(getReadingOption(DEFAULT_SETTINGS, 'sheet.repeatChorus')).toBe(false);
+
+    // 預設 repeatChorus=false：照原文順序且口語化節序／副歌（不改畫面原文）
+    const defaultSongScript = renderDocumentScript(songDoc, {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: false,
+    });
+    expect(defaultSongScript.plainText).toBe(
+      ['第一節，神渴望進人裏。', '副歌，脫世界進美地。', '第二節，基督作我生命。', '第三節，建造神的家園。'].join('\n\n')
+    );
+
+    // SSML 驗證：歌譜 body 含 rate="92%" 與段末 550ms 停頓且合法 XML
+    const songSsml = prepareSentenceSpeech(songDoc, songDoc.sentences[0], {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+    });
+    expect(songSsml?.content).toContain('rate="92%"');
+    expect(songSsml?.content).toContain('<break time="550ms"/>');
+    expect(validateSsmlWellFormed(songSsml!.content).valid).toBe(true);
+
+    // 開啟 sheet.repeatChorus=true：於（二）與（三）後各附加一次副歌
+    const repeatSongDoc = updateDocumentReadingOptions(
+      songDoc,
+      { ...DEFAULT_SETTINGS.readingOptions, 'sheet.repeatChorus': true },
+      'auto_per_sentence'
+    );
+    const repeatSongScript = renderDocumentScript(repeatSongDoc, {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: false,
+      readingOptions: { ...DEFAULT_SETTINGS.readingOptions, 'sheet.repeatChorus': true },
+    });
+    expect(repeatSongScript.sentences.map((s) => s.spoken)).toEqual([
+      '第一節，神渴望進人裏。',
+      '副歌，脫世界進美地。',
+      '第二節，基督作我生命。',
+      '副歌，脫世界進美地。',
+      '第三節，建造神的家園。',
+      '副歌，脫世界進美地。',
+    ]);
+    expect(repeatSongDoc.sentences.filter((s) => s.id.includes('-rep')).length).toBe(2);
+
+    // 多首歌譜合輯（含第二首副歌在（一）前）：h1 結算並重置副歌模板，（一）結束副歌收集，不跨首串染
+    const anthologyDoc = updateDocumentBlocks(
+      { ...songDoc, category: 'sheet_music' },
+      [
+        { id: 'a1', order: 0, role: 'h1', ruleRole: 'h1', text: '第一首歌', skipped: false },
+        { id: 'a2', order: 1, role: 'body', ruleRole: 'body', text: '（一）甲歌一節。', skipped: false },
+        { id: 'a3', order: 2, role: 'body', ruleRole: 'body', text: '（副）甲歌副歌。', skipped: false },
+        { id: 'a4', order: 3, role: 'body', ruleRole: 'body', text: '（二）甲歌二節。', skipped: false },
+        { id: 'b1', order: 4, role: 'h1', ruleRole: 'h1', text: '第二首歌', skipped: false },
+        { id: 'b2', order: 5, role: 'body', ruleRole: 'body', text: '（副）乙歌副歌。', skipped: false },
+        { id: 'b3', order: 6, role: 'body', ruleRole: 'body', text: '（一）乙歌一節。', skipped: false },
+        { id: 'b4', order: 7, role: 'body', ruleRole: 'body', text: '（二）乙歌二節。', skipped: false },
+      ],
+      'auto_per_sentence',
+      { ...DEFAULT_SETTINGS.readingOptions, 'sheet.repeatChorus': true }
+    );
+    const anthologySpoken = renderDocumentScript(anthologyDoc, {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: false,
+      readingOptions: { ...DEFAULT_SETTINGS.readingOptions, 'sheet.repeatChorus': true },
+    }).sentences.map((s) => s.spoken);
+    expect(anthologySpoken).toEqual([
+      '第一首歌',
+      '第一節，甲歌一節。',
+      '副歌，甲歌副歌。',
+      '第二節，甲歌二節。',
+      '副歌，甲歌副歌。',
+      '第二首歌',
+      '副歌，乙歌副歌。',
+      '第一節，乙歌一節。',
+      '第二節，乙歌二節。',
+      '副歌，乙歌副歌。',
+    ]);
+
+    // 2. 簡報（slides）：漸進動畫重複頁去重 + 條列 280ms 停頓 + slides.announcePage 報頁與 500ms 換張停頓
+    const progressiveSlideBlocks = [
+      { id: 'p1-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '專案架構設計重點', pageNumber: 1, skipped: false },
+      { id: 'p1-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '第一點：完全本機解析', pageNumber: 1, skipped: false },
+      { id: 'p2-1', order: 2, role: 'h1' as const, ruleRole: 'h1' as const, text: '專案架構設計重點', pageNumber: 2, skipped: false },
+      { id: 'p2-2', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '第一點：完全本機解析', pageNumber: 2, skipped: false },
+      { id: 'p2-3', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '第二點：支援離線音訊快取', pageNumber: 2, skipped: false },
+      { id: 'p3-1', order: 5, role: 'h1' as const, ruleRole: 'h1' as const, text: '下階段規劃', pageNumber: 3, skipped: false },
+    ];
+    const dedupSlides = applyRulesForCategory(progressiveSlideBlocks, 'slides');
+    expect(dedupSlides[0].role).toBe('noise');
+    expect(dedupSlides[0].skipped).toBe(true);
+    expect(dedupSlides[1].role).toBe('noise');
+    expect(dedupSlides[2].skipped).toBe(false);
+    expect(dedupSlides[4].skipped).toBe(false);
+
+    const slideDoc = updateDocumentBlocks(
+      { ...parsePastedText('臨時', '簡報', { category: 'slides' }), category: 'slides' },
+      dedupSlides,
+      'auto_per_sentence'
+    );
+    expect(getApplicableReadingOptions(slideDoc).map((o) => o.id)).toContain('slides.announcePage');
+    const slideAnnounceSettings = {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+      readingOptions: { ...DEFAULT_SETTINGS.readingOptions, 'slides.announcePage': true },
+    };
+    const slideScript = renderDocumentScript(slideDoc, slideAnnounceSettings);
+    expect(slideScript.sentences[0].spoken).toBe('第2頁。專案架構設計重點');
+    expect(slideScript.sentences[1].spoken).toBe('第一點：完全本機解析');
+    expect(slideScript.sentences[3].spoken).toBe('第3頁。下階段規劃');
+    const slidePageStartSsml = prepareSentenceSpeech(
+      slideDoc,
+      slideDoc.sentences[0],
+      slideAnnounceSettings
+    );
+    expect(slidePageStartSsml?.content).toContain('<break time="500ms"/>');
+    expect(slidePageStartSsml?.content).toContain('第2頁。');
+    expect(validateSsmlWellFormed(slidePageStartSsml!.content).valid).toBe(true);
+    const slideBulletSsml = prepareSentenceSpeech(
+      slideDoc,
+      slideDoc.sentences[1],
+      slideAnnounceSettings
+    );
+    expect(slideBulletSsml?.content).toContain('<break time="280ms"/>');
+    expect(validateSsmlWellFormed(slideBulletSsml!.content).valid).toBe(true);
+
+    // 3. 小說／散文（prose + dialogue）：場景分隔 900ms 停頓、對白韻律（無 pitch）與第二聲線切換
+    const novelDoc = parsePastedText(
+      [
+        '夜色漸深，兩人站在車站前。',
+        '',
+        '「你真的決定今晚出發嗎？」',
+        '',
+        '「是的，我已經把行囊都準備好了。」',
+        '',
+        '「路上務必小心！」',
+        '',
+        '「放心，到站後我立刻聯絡你。」',
+        '',
+        '***',
+        '',
+        '隔天清晨，列車緩緩駛進山谷。',
+      ].join('\n'),
+      '小說測試',
+      { category: 'prose' }
+    );
+    expect(novelDoc.features).toContain('dialogue');
+    expect(getApplicableReadingOptions(novelDoc).map((o) => o.id)).toContain('prose.dialogueProsody');
+
+    // 場景分隔前一句標記 sceneBreakAfter=true 並輸出 900ms 長停頓
+    const beforeScene = novelDoc.sentences.find((s) => s.text.includes('到站後我立刻聯絡你'))!;
+    expect(beforeScene.sceneBreakAfter).toBe(true);
+    const sceneSsml = prepareSentenceSpeech(novelDoc, beforeScene, {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+    });
+    expect(sceneSsml?.content).toContain('<break time="900ms"/>');
+    expect(validateSsmlWellFormed(sceneSsml!.content).valid).toBe(true);
+
+    // 引號對白句套用對白韻律（Chirp 3 無 pitch）且預設 dialogueVoiceName='' 維持主聲線
+    const dialogueSent = novelDoc.sentences.find((s) => s.text.includes('決定今晚出發'))!;
+    const narratorSent = novelDoc.sentences.find((s) => s.text.includes('夜色漸深'))!;
+    const chirpSettings = {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+      zhVoiceName: 'cmn-CN-Chirp3-HD-Aoede',
+      dialogueVoiceName: '',
+    };
+    const defaultDialogue = prepareSentenceSpeech(novelDoc, dialogueSent, chirpSettings);
+    expect(defaultDialogue?.voiceName).toBe('cmn-CN-Chirp3-HD-Aoede');
+    expect(defaultDialogue?.content).toContain('rate="103%"');
+    expect(defaultDialogue?.content).toContain('<break time="160ms"/>');
+    expect(defaultDialogue?.content).not.toContain('pitch=');
+    expect(validateSsmlWellFormed(defaultDialogue!.content).valid).toBe(true);
+
+    // 設定第二聲線時，對白句自動改用 dialogueVoiceName、敘述句維持主聲線
+    const dualVoiceSettings = {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+      zhVoiceName: 'cmn-TW-Wavenet-A',
+      dialogueVoiceName: 'cmn-CN-Chirp3-HD-Charon',
+    };
+    const dualDialogue = prepareSentenceSpeech(novelDoc, dialogueSent, dualVoiceSettings);
+    const dualNarrator = prepareSentenceSpeech(novelDoc, narratorSent, dualVoiceSettings);
+    expect(dualDialogue?.voiceName).toBe('cmn-CN-Chirp3-HD-Charon');
+    expect(dualDialogue?.languageCode).toBe('cmn-CN');
+    expect(dualDialogue?.tier).toBe('chirp3_hd');
+    expect(dualDialogue?.cacheKeyInput.startsWith('cmn-CN-Chirp3-HD-Charon|')).toBe(true);
+    expect(dualNarrator?.voiceName).toBe('cmn-TW-Wavenet-A');
+
+    // 4. 經文綱目（bible_outline）：original（序號後 220ms 停頓）、spoken_level（第一大點…）與 讀經：→本篇讀經：
+    const outlineDoc = updateDocumentBlocks(
+      { ...parsePastedText('臨時', '綱目', { category: 'bible_outline' }), category: 'bible_outline' },
+      [
+        { id: 'o-0', order: 0, role: 'verse', ruleRole: 'verse', text: '讀經：羅一1', skipped: false },
+        { id: 'o-1', order: 1, role: 'h1', ruleRole: 'h1', text: '參 羅馬書啟示救贖', skipped: false },
+        { id: 'o-2', order: 2, role: 'h2', ruleRole: 'h2', text: '二 基督是我們的生命', skipped: false },
+        { id: 'o-3', order: 3, role: 'h3', ruleRole: 'h3', text: '3 在靈裏行事為人', skipped: false },
+      ],
+      'auto_per_sentence'
+    );
+
+    // 預設 original：讀經→本篇讀經、參→三、序號後插入 <break time="220ms"/>
+    const origRead = prepareSentenceSpeech(outlineDoc, outlineDoc.sentences[0], {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: false,
+    });
+    expect(origRead?.content).toBe('本篇讀經：羅馬書一章1節');
+
+    const origH1 = prepareSentenceSpeech(outlineDoc, outlineDoc.sentences[1], {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+    });
+    expect(origH1?.content).toContain('三<break time="220ms"/>羅馬書啟示救贖');
+    expect(validateSsmlWellFormed(origH1!.content).valid).toBe(true);
+
+    const origH2 = prepareSentenceSpeech(outlineDoc, outlineDoc.sentences[2], {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+    });
+    expect(origH2?.content).toContain('二<break time="220ms"/>基督是我們的生命');
+    expect(validateSsmlWellFormed(origH2!.content).valid).toBe(true);
+
+    const origH3 = prepareSentenceSpeech(outlineDoc, outlineDoc.sentences[3], {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+    });
+    expect(origH3?.content).toContain('3<break time="220ms"/>在靈裏行事維人');
+    expect(validateSsmlWellFormed(origH3!.content).valid).toBe(true);
+
+    // spoken_level：第一大點／第二中點／第3小點 + 220ms 停頓，且畫面 TextBlock.text 維持原文
+    const spokenLevelSettings = {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: true,
+      readingOptions: { ...DEFAULT_SETTINGS.readingOptions, 'bible.headingStyle': 'spoken_level' },
+    };
+    const spokenScript = renderDocumentScript(outlineDoc, spokenLevelSettings);
+    expect(spokenScript.sentences.map((s) => s.spoken)).toEqual([
+      '本篇讀經：羅馬書一章1節',
+      '第三大點，羅馬書啟示救贖',
+      '第二中點，基督是我們的生命',
+      '第3小點，在靈裏行事維人',
+    ]);
+    expect(outlineDoc.blocks[1].text).toBe('參 羅馬書啟示救贖');
+    const spokenH1 = prepareSentenceSpeech(outlineDoc, outlineDoc.sentences[1], spokenLevelSettings);
+    expect(spokenH1?.content).toContain('第三大點，<break time="220ms"/>羅馬書啟示救贖');
+    expect(validateSsmlWellFormed(spokenH1!.content).valid).toBe(true);
   });
 });

@@ -127,10 +127,10 @@ export function buildRoleSsmlNodes(
   } else {
     nodes.push(...innerNodes);
   }
-  if (prosody.afterBreak) {
-    nodes.push({ type: 'break', time: prosody.afterBreak });
-  } else if (isBlockEnd && prosody.blockEndBreak) {
+  if (isBlockEnd && prosody.blockEndBreak) {
     nodes.push({ type: 'break', time: prosody.blockEndBreak });
+  } else if (prosody.afterBreak) {
+    nodes.push({ type: 'break', time: prosody.afterBreak });
   }
   return nodes;
 }

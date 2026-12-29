@@ -1,4 +1,5 @@
 import type {
+  BlockRole,
   DocumentRecord,
   LexiconEntry,
   SentenceItem,
@@ -22,12 +23,12 @@ import {
   PAREN_CITATION_RE,
   TRAILING_DASH_CITATION_RE,
 } from '../cleaner';
-import { detectDocumentFeatures } from '../features';
 import { getEffectiveCategory } from '../rule-registry';
 import { applyReplaceLexiconToText, scanLexiconSpans } from './lexicon';
 import { scanNormalizerSpans } from './normalizer';
 import {
   DEFAULT_PROSODY_BY_ROLE,
+  getDocOptionContext,
   resolveReadingProfile,
   type ReadingProfile,
   type SpanActionKind,
@@ -85,6 +86,90 @@ export interface DocumentScript {
 export interface RenderSentenceOptions {
   ssmlEnabled?: boolean;
   tier?: VoiceTier;
+  slidePageNumber?: number;
+  isSlidePageStart?: boolean;
+}
+
+const DIALOGUE_WRAP_RE = /^(?:「[^」]+」|『[^』]+』|“[^”]+”|"[^"]+")$/;
+const DIALOGUE_SEGMENT_RE = /[「『“][^」』”]+[」』”]|"[^"]+"/g;
+const SHEET_VERSE_PREFIX_RE = /^[（(]([一二三四五六七八九十]+|\d+)[）)]\s*/;
+const SHEET_CHORUS_PREFIX_RE = /^(?:[（(]副[）)]\s*|副歌\s*[:：]\s*|副歌\s+)/;
+const BIBLE_READ_PREFIX_RE = /^讀經\s*[:：]\s*/;
+const BIBLE_H1_PREFIX_RE = /^([壹貳參叁肆伍陸柒捌玖拾]+)\s*/;
+const BIBLE_H2_PREFIX_RE = /^([一二三四五六七八九十]+)(?:\s+|(?=[\u4E00-\u9FFF「『（(《]))/;
+const BIBLE_H3_PREFIX_RE = /^(\d{1,2})\s+/;
+const LEGAL_TO_SIMPLE_NUM: Record<string, string> = {
+  壹: '一',
+  貳: '二',
+  參: '三',
+  叁: '三',
+  肆: '四',
+  伍: '五',
+  陸: '六',
+  柒: '七',
+  捌: '八',
+  玖: '九',
+  拾: '十',
+  拾壹: '十一',
+  拾貳: '十二',
+  拾參: '十三',
+  拾肆: '十四',
+  拾伍: '十五',
+};
+
+/** 判斷句子是否為獨立引號對白（整句引號包裹或引號內容佔比 >= 70%） */
+export function isDialogueSentence(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 3) return false;
+  if (DIALOGUE_WRAP_RE.test(trimmed)) return true;
+  const matches = trimmed.match(DIALOGUE_SEGMENT_RE);
+  if (!matches) return false;
+  const quotedChars = matches.reduce((sum, m) => sum + Math.max(0, m.length - 2), 0);
+  const speakableLen = trimmed.replace(/[\s「」『』“”"，。！？；：、,.!?;:]/g, '').length;
+  return speakableLen > 0 && quotedChars / speakableLen >= 0.7;
+}
+
+function matchBibleHeadingPrefix(
+  role: BlockRole,
+  text: string,
+  headingStyle: 'original' | 'spoken_level',
+  normalizeEnabled: boolean
+): { rawPrefixLen: number; displayPrefix: string; spokenPrefix: string } | null {
+  if (role === 'h1') {
+    const m = text.match(BIBLE_H1_PREFIX_RE);
+    if (!m) return null;
+    const rawNum = m[1];
+    const spokenNum = LEGAL_TO_SIMPLE_NUM[rawNum] ?? rawNum;
+    return {
+      rawPrefixLen: m[0].length,
+      displayPrefix: m[0],
+      spokenPrefix:
+        headingStyle === 'spoken_level'
+          ? `第${spokenNum}大點，`
+          : normalizeEnabled && (rawNum === '參' || rawNum === '叁')
+            ? '三'
+            : rawNum,
+    };
+  }
+  if (role === 'h2') {
+    const m = text.match(BIBLE_H2_PREFIX_RE);
+    if (!m) return null;
+    return {
+      rawPrefixLen: m[0].length,
+      displayPrefix: m[0],
+      spokenPrefix: headingStyle === 'spoken_level' ? `第${m[1]}中點，` : m[1],
+    };
+  }
+  if (role === 'h3') {
+    const m = text.match(BIBLE_H3_PREFIX_RE);
+    if (!m) return null;
+    return {
+      rawPrefixLen: m[0].length,
+      displayPrefix: m[0],
+      spokenPrefix: headingStyle === 'spoken_level' ? `第${m[1]}小點，` : m[1],
+    };
+  }
+  return null;
 }
 
 /** 供 UI 朗讀稿檢視顯示的標註類型說明 */
@@ -344,6 +429,13 @@ function normalizeInlineSsmlNodes(
   return merged;
 }
 
+const ANNOUNCE_NOTICE_BY_ROLE: Partial<Record<BlockRole, string>> = {
+  code: '此處有一段程式碼。',
+  caption: '此處有一張圖表說明。',
+  table: '此處有一個表格。',
+  footnote: '此處有一則註腳。',
+};
+
 /**
  * 依朗讀政策將單句螢幕文字渲染為朗讀稿（含差異編輯紀錄、SSML 節點樹與實際計費字元數）。
  */
@@ -352,9 +444,52 @@ export function renderSentenceScript(
   profile: ReadingProfile,
   options?: RenderSentenceOptions
 ): SpokenSentence {
-  const spans = annotateText(sentence.text, profile.spanPolicy, profile.lexicon);
   const ssmlEnabled = options?.ssmlEnabled ?? true;
   const tier: VoiceTier = options?.tier ?? 'wavenet';
+  const roleAction = profile.rolePolicy[sentence.role] ?? 'read';
+
+  if (roleAction === 'skip') {
+    return {
+      sentenceId: sentence.id,
+      blockId: sentence.blockId,
+      display: sentence.text,
+      spoken: '',
+      edits: [],
+      billableChars: 0,
+    };
+  }
+
+  if (roleAction === 'announce') {
+    const notice = sentence.id.endsWith('-s0')
+      ? (ANNOUNCE_NOTICE_BY_ROLE[sentence.role] ?? '')
+      : '';
+    if (!notice) {
+      return {
+        sentenceId: sentence.id,
+        blockId: sentence.blockId,
+        display: sentence.text,
+        spoken: '',
+        edits: [],
+        billableChars: 0,
+      };
+    }
+    const prosody = profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+    const ssmlNodes = buildRoleSsmlNodes(notice, prosody, true);
+    const billableChars = ssmlEnabled
+      ? serializeSsml(ssmlNodes, tier).length
+      : notice.length;
+    return {
+      sentenceId: sentence.id,
+      blockId: sentence.blockId,
+      display: sentence.text,
+      spoken: notice,
+      edits: [],
+      billableChars,
+      ssmlNodes,
+    };
+  }
+
+  const spans = annotateText(sentence.text, profile.spanPolicy, profile.lexicon);
 
   let cursor = 0;
   const chunks: string[] = [];
@@ -362,6 +497,57 @@ export function renderSentenceScript(
   const edits: SpanEdit[] = [];
   let droppedCitation = false;
   let hasRichSsmlNodes = false;
+  let prefixNodes: SsmlNode[] = [];
+  let prefixText = '';
+  let bodyStartOffset = 0;
+  let slidePageNotice = '';
+
+  const isFirstInBlock = sentence.id.endsWith('-s0');
+  if (
+    profile.category === 'slides' &&
+    profile.announceSlidePage &&
+    options?.isSlidePageStart &&
+    options.slidePageNumber !== undefined
+  ) {
+    slidePageNotice = `第${options.slidePageNumber}頁。`;
+  }
+
+  if (profile.category === 'sheet_music' && isFirstInBlock) {
+    const chorusMatch = sentence.text.match(SHEET_CHORUS_PREFIX_RE);
+    const verseMatch = !chorusMatch ? sentence.text.match(SHEET_VERSE_PREFIX_RE) : null;
+    if (chorusMatch) {
+      prefixText = '副歌，';
+      bodyStartOffset = chorusMatch[0].length;
+    } else if (verseMatch) {
+      prefixText = `第${verseMatch[1]}節，`;
+      bodyStartOffset = verseMatch[0].length;
+    }
+  } else if (profile.category === 'bible_outline' && isFirstInBlock) {
+    const readMatch = sentence.text.match(BIBLE_READ_PREFIX_RE);
+    if (readMatch) {
+      prefixText = '本篇讀經：';
+      bodyStartOffset = readMatch[0].length;
+    } else {
+      const hp = matchBibleHeadingPrefix(
+        sentence.role,
+        sentence.text,
+        profile.bibleHeadingStyle,
+        profile.spanPolicy.normalizer === 'replace'
+      );
+      if (hp && hp.rawPrefixLen < sentence.text.length) {
+        prefixText =
+          profile.bibleHeadingStyle === 'original' ? `${hp.spokenPrefix} ` : hp.spokenPrefix;
+        bodyStartOffset = hp.rawPrefixLen;
+        if (ssmlEnabled) {
+          hasRichSsmlNodes = true;
+          prefixNodes = [
+            { type: 'text', text: hp.spokenPrefix },
+            { type: 'break', time: '220ms' },
+          ];
+        }
+      }
+    }
+  }
 
   const pushPlain = (text: string) => {
     if (!text) return;
@@ -369,15 +555,28 @@ export function renderSentenceScript(
     rawInlineNodes.push({ type: 'text', text });
   };
 
+  if (slidePageNotice) {
+    pushPlain(slidePageNotice);
+  }
+  if (prefixNodes.length > 0) {
+    chunks.push(prefixText);
+    rawInlineNodes.push(...prefixNodes);
+  } else if (prefixText) {
+    pushPlain(prefixText);
+  }
+  cursor = bodyStartOffset;
+
   for (const span of spans) {
+    if (span.end <= bodyStartOffset) continue;
+    const spanStart = Math.max(span.start, bodyStartOffset);
     const action = profile.spanPolicy[span.type];
     if (action === 'keep') continue;
 
-    if (span.start > cursor) {
-      pushPlain(sentence.text.slice(cursor, span.start));
+    if (spanStart > cursor) {
+      pushPlain(sentence.text.slice(cursor, spanStart));
     }
 
-    const from = sentence.text.slice(span.start, span.end);
+    const from = sentence.text.slice(spanStart, span.end);
 
     if (span.type === 'lexicon' && span.lexiconAction === 'phoneme' && span.lexiconValue) {
       // 純文字模式安全略過 phoneme 標籤；SSML 模式透過節點樹輸出 <phoneme>
@@ -474,7 +673,23 @@ export function renderSentenceScript(
     };
   }
 
-  const prosody = profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+  const baseProsody = profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+  let prosody = baseProsody;
+  if (profile.hasDialogue && profile.dialogueProsodyEnabled && isDialogueSentence(sentence.text)) {
+    prosody = {
+      beforeBreak: '160ms',
+      afterBreak: '160ms',
+      rate: '103%',
+      ...(baseProsody.blockEndBreak ? { blockEndBreak: baseProsody.blockEndBreak } : {}),
+    };
+  }
+  if (slidePageNotice) {
+    prosody = { ...prosody, beforeBreak: '500ms' };
+  }
+  if (sentence.sceneBreakAfter) {
+    prosody = { ...prosody, afterBreak: undefined, blockEndBreak: '900ms' };
+  }
+
   const inlineContent: string | readonly SsmlNode[] = hasRichSsmlNodes
     ? normalizeInlineSsmlNodes(rawInlineNodes, droppedCitation)
     : spoken;
@@ -500,13 +715,17 @@ export function renderSentenceScript(
 export function renderDocumentScript(
   doc: Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks' | 'sentences' | 'features'>,
   settings: Pick<UserSettings, 'ssmlEnabled' | 'zhVoiceName' | 'enVoiceName' | 'defaultTier'> &
-    Partial<Pick<UserSettings, 'skipBibleCitations' | 'readingOptions'>>,
+    Partial<Pick<UserSettings, 'skipBibleCitations' | 'readingOptions' | 'dialogueVoiceName'>>,
   userLexicon?: readonly LexiconEntry[]
 ): DocumentScript {
-  const features = doc.features ?? detectDocumentFeatures(doc.blocks, doc.category);
+  const docCtx = getDocOptionContext(doc);
+  const features = docCtx.features;
+  const blockPageMap = new Map<string, number | undefined>();
+  for (const b of doc.blocks) blockPageMap.set(b.id, b.pageNumber);
   const profileCache = new Map<string, ReadingProfile>();
   const sentences: SpokenSentence[] = [];
   let totalBillableChars = 0;
+  let prevSlidePage: number | undefined;
 
   const blockOrder: string[] = [];
   const spokenByBlock = new Map<string, Array<{ spoken: string; lang: SentenceItem['lang'] }>>();
@@ -515,14 +734,32 @@ export function renderDocumentScript(
     const category = getEffectiveCategory(doc, sentence.blockId);
     let profile = profileCache.get(category);
     if (!profile) {
-      profile = resolveReadingProfile(category, settings, features, userLexicon);
+      profile = resolveReadingProfile(category, settings, features, userLexicon, docCtx);
       profileCache.set(category, profile);
     }
-    const voiceName = sentence.lang === 'en' ? settings.enVoiceName : settings.zhVoiceName;
+    const pageNumber = blockPageMap.get(sentence.blockId);
+    const isSlidePageStart =
+      profile.category === 'slides' && pageNumber !== undefined && pageNumber !== prevSlidePage;
+    if (profile.category === 'slides' && pageNumber !== undefined) {
+      prevSlidePage = pageNumber;
+    }
+    const isAnnounce = profile.rolePolicy[sentence.role] === 'announce';
+    const useDialogueVoice =
+      !isAnnounce &&
+      profile.hasDialogue &&
+      Boolean(settings.dialogueVoiceName) &&
+      isDialogueSentence(sentence.text);
+    const voiceName = useDialogueVoice
+      ? settings.dialogueVoiceName!
+      : !isAnnounce && sentence.lang === 'en'
+        ? settings.enVoiceName
+        : settings.zhVoiceName;
     const tier = inferVoiceTier(voiceName, settings.defaultTier);
     const rendered = renderSentenceScript(sentence, profile, {
       ssmlEnabled: settings.ssmlEnabled,
       tier,
+      slidePageNumber: pageNumber,
+      isSlidePageStart,
     });
     sentences.push(rendered);
     totalBillableChars += rendered.billableChars;

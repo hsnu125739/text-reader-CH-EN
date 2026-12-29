@@ -6,6 +6,10 @@ import { stripFileExtension } from './txt';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const QUOTE_STYLE_NAME_RE = /^(?:經文|引文|強調引文|Quote|Intense Quote)$/i;
+const HEADING_STYLE_NAME_RE = /^(?:heading\s*([1-6])|標題\s*([1-6]))$/i;
+const CAPTION_STYLE_NAME_RE = /^(?:caption|圖表標題|題註)$/i;
+const TOC_STYLE_NAME_RE = /^(?:toc\s*(?:[1-9]|heading)|目錄)$/i;
+const GENERIC_CREATOR_RE = /^(?:microsoft(?:\s+office|\s+word)?|office|user|admin|administrator|author|unknown|anonymous)$/i;
 const SKIP_XML_ELEMENTS = new Set(['del', 'instrText', 'fldChar', 'pPr', 'rPr']);
 const CHINESE_LEGAL_DIGITS = ['零', '壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖'];
 const CHINESE_SIMPLE_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
@@ -388,11 +392,22 @@ async function enrichBlocksFromDocxXml(
   const medianFontSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : undefined;
 
   const metas: DocxParagraphMeta[] = rawMetas.map((m, idx) => {
+    const trimmedStyle = m.styleName?.trim() ?? '';
+    const headingStyleMatch = trimmedStyle ? trimmedStyle.match(HEADING_STYLE_NAME_RE) : null;
+    const headingStyleLvl = headingStyleMatch
+      ? Number.parseInt(headingStyleMatch[1] || headingStyleMatch[2], 10)
+      : undefined;
+
     let inferredRole: BlockRole | null = null;
     if (m.outlineLvl === 0) inferredRole = 'h1';
     else if (m.outlineLvl === 1) inferredRole = 'h2';
     else if (m.outlineLvl === 2) inferredRole = 'h3';
-    else if (m.styleName && QUOTE_STYLE_NAME_RE.test(m.styleName.trim())) inferredRole = 'quote';
+    else if (headingStyleLvl === 1) inferredRole = 'h1';
+    else if (headingStyleLvl === 2) inferredRole = 'h2';
+    else if (headingStyleLvl !== undefined && headingStyleLvl >= 3) inferredRole = 'h3';
+    else if (trimmedStyle && TOC_STYLE_NAME_RE.test(trimmedStyle)) inferredRole = 'toc';
+    else if (trimmedStyle && CAPTION_STYLE_NAME_RE.test(trimmedStyle)) inferredRole = 'caption';
+    else if (trimmedStyle && QUOTE_STYLE_NAME_RE.test(trimmedStyle)) inferredRole = 'quote';
     else if (
       m.listFmt === 'chineseLegalSimplified' &&
       m.text.length <= 40 &&
@@ -440,9 +455,10 @@ async function enrichBlocksFromDocxXml(
     const promoteRole = block.role === 'body' && matched.inferredRole !== null;
     const role = promoteRole ? matched.inferredRole! : block.role;
     const ruleRole = promoteRole ? matched.inferredRole! : block.ruleRole;
-    return text === block.text && role === block.role
+    const skipped = role === 'toc' ? true : block.skipped;
+    return text === block.text && role === block.role && skipped === block.skipped
       ? block
-      : { ...block, text, role, ruleRole };
+      : { ...block, text, role, ruleRole, skipped };
   });
 }
 
@@ -489,6 +505,30 @@ async function extractDocxNotes(zip: JSZip, startSeq: number): Promise<TextBlock
   const footnotes = extractNotesFromXml(footnotesXml, 'footnote', startSeq);
   const endnotes = extractNotesFromXml(endnotesXml, 'endnote', startSeq + footnotes.length);
   return [...footnotes, ...endnotes];
+}
+
+async function extractDocxMetaBlock(zip: JSZip): Promise<TextBlock | null> {
+  const coreXml = await zip.file('docProps/core.xml')?.async('string');
+  if (!coreXml) return null;
+  const doc = new DOMParser().parseFromString(coreXml, 'application/xml');
+  const creator =
+    doc.getElementsByTagNameNS('*', 'creator')[0]?.textContent?.trim() ?? '';
+  if (!creator || GENERIC_CREATOR_RE.test(creator)) return null;
+
+  const rawDate =
+    doc.getElementsByTagNameNS('*', 'created')[0]?.textContent?.trim() ||
+    doc.getElementsByTagNameNS('*', 'modified')[0]?.textContent?.trim() ||
+    '';
+  const dateMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
+  const text = dateMatch ? `作者：${creator}（${dateMatch[1]}）` : `作者：${creator}`;
+  return {
+    id: '',
+    order: 0,
+    role: 'meta',
+    ruleRole: 'meta',
+    text,
+    skipped: true,
+  };
 }
 
 const OLD_DOC_ERROR =
@@ -580,8 +620,22 @@ export async function parseDocxFile(
 
   const zip = await JSZip.loadAsync(buffer);
   const enrichedBlocks = await enrichBlocksFromDocxXml(zip, extractedBlocks);
+  const metaBlock = await extractDocxMetaBlock(zip);
   const noteBlocks = await extractDocxNotes(zip, enrichedBlocks.length);
-  const blocks = noteBlocks.length > 0 ? [...enrichedBlocks, ...noteBlocks] : enrichedBlocks;
+  const combined = noteBlocks.length > 0 ? [...enrichedBlocks, ...noteBlocks] : enrichedBlocks;
+  let blocks = combined;
+  if (metaBlock) {
+    const insertAt = combined[0]?.role === 'h1' ? 1 : 0;
+    blocks = [
+      ...combined.slice(0, insertAt),
+      metaBlock,
+      ...combined.slice(insertAt),
+    ].map((b, idx) => ({
+      ...b,
+      id: `b-${String(idx + 1).padStart(3, '0')}`,
+      order: idx,
+    }));
+  }
 
   if (blocks.length === 0) {
     throw new Error('此 .docx 檔案未包含可讀取的文字內容。');

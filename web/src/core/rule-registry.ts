@@ -6,12 +6,19 @@ import type {
   TextBlock,
 } from '@reader/shared';
 import {
+  BIBLE_VERSE_LINE_RE,
   cleanTextForSpeech,
   collapseCjkSpaces,
+  HAS_CITATION_CUE_RE,
+  hasSpeakableContent,
+  INLINE_DASH_CITATION_RE,
   isAcademicMetadataNoise,
+  isCaptionLine,
   isCopyrightLineNoise,
   isDecorativeSeparator,
   isMusicalNotationNoise,
+  isPureCitationList,
+  isSheetMusicMetaLine,
   isTocLeaderLine,
   stripBulletPrefix,
 } from './cleaner';
@@ -64,7 +71,7 @@ export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
     enableTwoColumnSplit: false,
     mergeAcrossNoise: true,
     splitOnSectionMarkers: true,
-    preserveShortLines: false,
+    preserveShortLines: true,
     isExtraNoiseLine: isMusicalNotationNoise,
   },
   slides: {
@@ -88,7 +95,9 @@ export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
 
 function markNoiseWhere(blocks: TextBlock[], predicate: (text: string) => boolean): TextBlock[] {
   return blocks.map((block) => {
-    if (block.role === 'noise' || !predicate(block.text.trim())) return block;
+    if (block.role === 'noise' || block.role === 'toc' || !predicate(block.text.trim())) {
+      return block;
+    }
     return {
       ...block,
       role: 'noise' as BlockRole,
@@ -98,22 +107,183 @@ function markNoiseWhere(blocks: TextBlock[], predicate: (text: string) => boolea
   });
 }
 
+function splitBibleSidenote(block: TextBlock): TextBlock[] {
+  if (
+    block.role === 'noise' ||
+    block.role === 'toc' ||
+    block.role === 'sidenote' ||
+    block.role === 'verse'
+  ) {
+    return [block];
+  }
+  const text = block.text;
+  let splitIndex = -1;
+  for (const m of text.matchAll(INLINE_DASH_CITATION_RE)) {
+    if (m.index === undefined) continue;
+    const [full, candidate, trailingPunct] = m;
+    if (trailingPunct !== '。') continue;
+    if (!HAS_CITATION_CUE_RE.test(candidate) || !isPureCitationList(candidate)) continue;
+    splitIndex = m.index + full.length;
+  }
+  if (splitIndex <= 0 || splitIndex >= text.length) return [block];
+
+  const head = text.slice(0, splitIndex).trimEnd();
+  const suffix = text.slice(splitIndex).trim();
+  if (!suffix || suffix.length > 40 || !hasSpeakableContent(suffix)) return [block];
+
+  const strippedParens = suffix.replace(/^[（(]|[）)]$/g, '');
+  if (
+    isPureCitationList(suffix) ||
+    isPureCitationList(strippedParens) ||
+    BIBLE_VERSE_LINE_RE.test(suffix)
+  ) {
+    return [block];
+  }
+
+  const sidenote: TextBlock = {
+    id: block.id ? `${block.id}-sn` : '',
+    order: block.order,
+    role: 'sidenote',
+    ruleRole: 'sidenote',
+    text: suffix,
+    ...(block.pageNumber !== undefined ? { pageNumber: block.pageNumber } : {}),
+    skipped: false,
+  };
+  return [{ ...block, text: head }, sidenote];
+}
+
+const SHORT_ZH_LIST_HEADING_RE = /^[一二三四五六七八九十]+、/;
+
+function demoteShortListHeadings(blocks: TextBlock[]): TextBlock[] {
+  const result = [...blocks];
+  let i = 0;
+  while (i < result.length) {
+    const lead = result[i];
+    if (lead.role === 'noise' || lead.role === 'toc' || !/[：:]$/.test(lead.text.trim())) {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < result.length) {
+      const b = result[j];
+      if (
+        b.role === 'h2' &&
+        b.text.trim().length <= 40 &&
+        SHORT_ZH_LIST_HEADING_RE.test(b.text.trim())
+      ) {
+        j++;
+      } else {
+        break;
+      }
+    }
+    if (j - (i + 1) >= 2) {
+      for (let k = i + 1; k < j; k++) {
+        result[k] = {
+          ...result[k],
+          role: 'body',
+          ruleRole: 'body',
+        };
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  return result;
+}
+
+function normalizeSlideText(text: string): string {
+  return text.replace(/[\s\u00A0\u3000.,;:!?，。；：！？•▪▫▸►]+/g, '').toLowerCase();
+}
+
+function dedupProgressiveSlidePages(blocks: TextBlock[]): TextBlock[] {
+  const pageIndices = new Map<number, number[]>();
+  blocks.forEach((b, idx) => {
+    if (b.pageNumber === undefined || b.role === 'noise' || b.role === 'toc' || b.skipped) {
+      return;
+    }
+    const list = pageIndices.get(b.pageNumber);
+    if (list) list.push(idx);
+    else pageIndices.set(b.pageNumber, [idx]);
+  });
+
+  const duplicateIds = new Set<number>();
+  for (const [pageNum, prevIdxs] of pageIndices) {
+    const nextIdxs = pageIndices.get(pageNum + 1);
+    if (!nextIdxs || prevIdxs.length === 0 || nextIdxs.length === 0) continue;
+
+    const prevNorm = prevIdxs.map((i) => normalizeSlideText(blocks[i].text)).join('');
+    const nextNorm = nextIdxs.map((i) => normalizeSlideText(blocks[i].text)).join('');
+    if (prevNorm.length < 10 || nextNorm.length <= prevNorm.length) continue;
+
+    const isPrefix = nextNorm.startsWith(prevNorm);
+    let overlapOk = isPrefix;
+    if (!overlapOk) {
+      const nextLineSet = new Set(
+        nextIdxs.map((i) => normalizeSlideText(blocks[i].text)).filter(Boolean)
+      );
+      const prevLines = prevIdxs
+        .map((i) => normalizeSlideText(blocks[i].text))
+        .filter(Boolean);
+      const matched = prevLines.filter((l) => nextLineSet.has(l)).length;
+      overlapOk = prevLines.length > 0 && matched / prevLines.length >= 0.85;
+    }
+    if (overlapOk) {
+      for (const idx of prevIdxs) duplicateIds.add(idx);
+    }
+  }
+
+  if (duplicateIds.size === 0) return blocks;
+  return blocks.map((b, idx) =>
+    duplicateIds.has(idx)
+      ? { ...b, role: 'noise' as BlockRole, ruleRole: 'noise' as BlockRole, skipped: true }
+      : b
+  );
+}
+
 /**
  * 宣告式區塊規則註冊表：先套用全部 'common' 規則，再依類別套用專屬規則。
  */
 export const BLOCK_RULES: readonly BlockRule[] = [
   {
+    id: 'common.toc-leader',
+    description: '將目錄點狀／刪節號導引線接頁碼區塊標記為 toc 角色並預設略過',
+    appliesTo: 'common',
+    apply: (blocks) =>
+      blocks.map((block) => {
+        if (block.role === 'toc' || !isTocLeaderLine(block.text)) return block;
+        return {
+          ...block,
+          role: 'toc' as BlockRole,
+          ruleRole: 'toc' as BlockRole,
+          skipped: true,
+        };
+      }),
+  },
+  {
     id: 'common.decorative-and-empty',
-    description: '過濾裝飾分隔線、目錄導引線與清理長網址／註腳後無可朗讀文字的區塊',
+    description: '過濾裝飾分隔線與清理長網址／註腳後無可朗讀文字的區塊',
     appliesTo: 'common',
     apply: (blocks) =>
       markNoiseWhere(
         blocks,
-        (trimmed) =>
-          isDecorativeSeparator(trimmed) ||
-          isTocLeaderLine(trimmed) ||
-          cleanTextForSpeech(trimmed).length === 0
+        (trimmed) => isDecorativeSeparator(trimmed) || cleanTextForSpeech(trimmed).length === 0
       ),
+  },
+  {
+    id: 'common.caption-role',
+    description: '將短圖表說明區塊標記為 caption 角色',
+    appliesTo: 'common',
+    apply: (blocks) =>
+      blocks.map((block) => {
+        if (block.role !== 'body' || !isCaptionLine(block.text)) return block;
+        return {
+          ...block,
+          role: 'caption' as BlockRole,
+          ruleRole: 'caption' as BlockRole,
+          skipped: false,
+        };
+      }),
   },
   {
     id: 'sheet_music.notation-noise',
@@ -127,9 +297,27 @@ export const BLOCK_RULES: readonly BlockRule[] = [
     appliesTo: ['sheet_music'],
     apply: (blocks) =>
       blocks.map((block) => {
-        if (block.role === 'noise') return block;
+        if (block.role === 'noise' || block.role === 'toc') return block;
         const text = collapseCjkSpaces(block.text);
         return text === block.text ? block : { ...block, text };
+      }),
+  },
+  {
+    id: 'sheet_music.meta-role',
+    description: '將歌譜詞曲作者與曲調等中繼資訊標記為 meta 角色並預設略過',
+    appliesTo: ['sheet_music'],
+    apply: (blocks) =>
+      blocks.map((block) => {
+        if (block.role === 'noise' || block.role === 'toc' || block.role === 'meta') {
+          return block;
+        }
+        if (!isSheetMusicMetaLine(block.text)) return block;
+        return {
+          ...block,
+          role: 'meta' as BlockRole,
+          ruleRole: 'meta' as BlockRole,
+          skipped: true,
+        };
       }),
   },
   {
@@ -139,12 +327,18 @@ export const BLOCK_RULES: readonly BlockRule[] = [
     apply: (blocks) => markNoiseWhere(blocks, isAcademicMetadataNoise),
   },
   {
+    id: 'slides.dedup-progressive-pages',
+    description: '濾除簡報逐步動畫產生的前頁重複快照，僅朗讀最完整頁面',
+    appliesTo: ['slides'],
+    apply: dedupProgressiveSlidePages,
+  },
+  {
     id: 'slides.strip-bullet-prefix',
     description: '移除簡報條列開頭的裝飾性項目符號以利自然朗讀',
     appliesTo: ['slides'],
     apply: (blocks) =>
       blocks.map((block) => {
-        if (block.role === 'noise') return block;
+        if (block.role === 'noise' || block.role === 'toc') return block;
         const text = stripBulletPrefix(block.text);
         return text && text !== block.text ? { ...block, text } : block;
       }),
@@ -154,6 +348,24 @@ export const BLOCK_RULES: readonly BlockRule[] = [
     description: '濾除經文綱目頁尾版權聲明行',
     appliesTo: ['bible_outline'],
     apply: (blocks) => markNoiseWhere(blocks, isCopyrightLineNoise),
+  },
+  {
+    id: 'bible_outline.verse-role',
+    description: '將讀經行與縮排附經文標記為 verse 角色',
+    appliesTo: ['bible_outline'],
+    apply: (blocks) =>
+      blocks.map((block) => {
+        if (block.role === 'noise' || block.role === 'toc' || block.role === 'verse') {
+          return block;
+        }
+        if (!BIBLE_VERSE_LINE_RE.test(block.text.trim())) return block;
+        return {
+          ...block,
+          role: 'verse' as BlockRole,
+          ruleRole: 'verse' as BlockRole,
+          skipped: false,
+        };
+      }),
   },
   {
     id: 'bible_outline.heading-space',
@@ -168,6 +380,18 @@ export const BLOCK_RULES: readonly BlockRule[] = [
             : block.text.replace(/^([一二三四五六七八九十]+)(?=[\u4E00-\u9FFF「『（(])/, '$1 ');
         return text === block.text ? block : { ...block, text };
       }),
+  },
+  {
+    id: 'bible_outline.split-sidenote',
+    description: '將破折號經文出處句號後的短旁註拆分為緊隨的 sidenote 區塊',
+    appliesTo: ['bible_outline'],
+    apply: (blocks) => blocks.flatMap(splitBibleSidenote),
+  },
+  {
+    id: 'non-outline.demote-short-list-headings',
+    description: '將冒號引導段後方連續的短中文序號 h2 清單降回 body，避免灌爆章節目錄',
+    appliesTo: ['prose', 'academic', 'sheet_music', 'slides'],
+    apply: demoteShortListHeadings,
   },
 ];
 

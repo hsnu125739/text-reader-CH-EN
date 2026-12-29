@@ -1,11 +1,13 @@
 import type {
+  BlockRole,
+  DocCategory,
   MixedLangMode,
   SentenceItem,
   SentenceLang,
   TextBlock,
 } from '@reader/shared';
-import { cleanTextForSpeech } from './cleaner';
-import { annotateText, type Span } from './speech';
+import { cleanTextForSpeech, isDecorativeSeparator } from './cleaner';
+import { annotateText, isBlockIncludedByPolicy, type RolePolicyAction, type Span } from './speech';
 
 function cutsInsideSpan(pos: number, spans: readonly Span[]): boolean {
   return spans.some((span) => span.start < pos && pos < span.end);
@@ -305,41 +307,138 @@ export function splitTextIntoSentences(text: string): string[] {
   return finalSentences;
 }
 
+const SHEET_CHORUS_START_RE = /^(?:[（(]副[）)]|副歌\s*[:：]?)/;
+const SHEET_FIRST_VERSE_RE = /^[（(](?:一|1)[）)]/;
+const SHEET_LATER_VERSE_RE = /^[（(](?:[二三四五六七八九十]|[2-9]|\d{2,})[）)]/;
+
+export interface BuildSentencesOptions {
+  category?: DocCategory;
+  repeatChorus?: boolean;
+}
+
 /**
  * 從 TextBlock[] 重建完整朗讀句子列表與預估總秒數。
  */
 export function buildSentencesFromBlocks(
   blocks: TextBlock[],
   primaryLang: SentenceLang,
-  mixedLangMode: MixedLangMode
+  mixedLangMode: MixedLangMode,
+  rolePolicy?: Readonly<Record<BlockRole, RolePolicyAction>>,
+  options?: BuildSentencesOptions
 ): { sentences: SentenceItem[]; totalEstimatedSeconds: number } {
   const sentences: SentenceItem[] = [];
   let totalSeconds = 0;
 
-  for (const block of blocks) {
-    if (block.skipped) continue;
+  const isIncluded = (block: TextBlock): boolean =>
+    rolePolicy ? isBlockIncludedByPolicy(block, rolePolicy) : !block.skipped;
 
+  const emitBlockSentences = (
+    block: TextBlock,
+    idPrefix: string,
+    sceneBreakAfter: boolean
+  ): SentenceItem[] => {
     const parts = splitTextIntoSentences(block.text).filter(
       (part) => cleanTextForSpeech(part).length > 0
     );
-
+    const created: SentenceItem[] = [];
     parts.forEach((part, partIndex) => {
       const speakable = cleanTextForSpeech(part);
       const lang = detectSentenceLang(speakable, primaryLang, mixedLangMode);
       const estimatedSeconds = estimateSentenceSeconds(speakable, lang);
+      const isLast = partIndex === parts.length - 1;
       totalSeconds += estimatedSeconds;
 
-      sentences.push({
-        id: `${block.id}-s${partIndex}`,
+      const item: SentenceItem = {
+        id: `${idPrefix}-s${partIndex}`,
         blockId: block.id,
         index: sentences.length,
         text: part,
         lang,
         role: block.role,
-        isBlockEnd: partIndex === parts.length - 1,
+        isBlockEnd: isLast,
+        ...(isLast && sceneBreakAfter ? { sceneBreakAfter: true } : {}),
         estimatedSeconds,
-      });
+      };
+      sentences.push(item);
+      created.push(item);
     });
+    return created;
+  };
+
+  const repeatChorus =
+    options?.category === 'sheet_music' && Boolean(options?.repeatChorus);
+  let chorusTemplate: Array<{ block: TextBlock; items: SentenceItem[] }> = [];
+  let collectingChorus = false;
+  let inLaterVerse = false;
+  let repeatCount = 0;
+
+  const appendChorusRepeat = () => {
+    if (chorusTemplate.length === 0) return;
+    repeatCount++;
+    for (const entry of chorusTemplate) {
+      for (let k = 0; k < entry.items.length; k++) {
+        const src = entry.items[k];
+        totalSeconds += src.estimatedSeconds;
+        sentences.push({
+          ...src,
+          id: `${entry.block.id}-rep${repeatCount}-s${k}`,
+          index: sentences.length,
+        });
+      }
+    }
+  };
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (!isIncluded(block)) continue;
+
+    // 偵測此區塊後是否緊鄰裝飾分隔線（場景分隔），且後方仍有可朗讀區塊
+    let hasSceneSep = false;
+    let sawSeparator = false;
+    for (let j = i + 1; j < blocks.length; j++) {
+      const next = blocks[j];
+      if (!isIncluded(next)) {
+        if (isDecorativeSeparator(next.text)) sawSeparator = true;
+        continue;
+      }
+      if (sawSeparator) hasSceneSep = true;
+      break;
+    }
+
+    const trimmed = block.text.trim();
+    if (repeatChorus) {
+      if (block.role === 'h1') {
+        if (inLaterVerse) appendChorusRepeat();
+        inLaterVerse = false;
+        collectingChorus = false;
+        chorusTemplate = [];
+      } else if (SHEET_FIRST_VERSE_RE.test(trimmed)) {
+        if (inLaterVerse) appendChorusRepeat();
+        inLaterVerse = false;
+        collectingChorus = false;
+      } else if (SHEET_LATER_VERSE_RE.test(trimmed)) {
+        if (collectingChorus) collectingChorus = false;
+        if (inLaterVerse) appendChorusRepeat();
+        inLaterVerse = true;
+      } else if (SHEET_CHORUS_START_RE.test(trimmed)) {
+        if (inLaterVerse) {
+          // 原文已出現下一段副歌，避免重複附加
+          inLaterVerse = false;
+        }
+        if (chorusTemplate.length === 0) {
+          collectingChorus = true;
+        }
+      }
+    }
+
+    const emitted = emitBlockSentences(block, block.id, hasSceneSep);
+    if (repeatChorus && collectingChorus && emitted.length > 0) {
+      chorusTemplate.push({ block, items: emitted });
+    }
+  }
+
+  if (repeatChorus && inLaterVerse) {
+    appendChorusRepeat();
   }
 
   return {

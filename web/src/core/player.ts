@@ -83,6 +83,14 @@ export function createDefaultPlayerAdapters(): PlayerAdapters {
 }
 
 function sameSpeechOptions(prev: UserSettings, next: UserSettings): boolean {
+  if (
+    prev.zhVoiceName !== next.zhVoiceName ||
+    prev.enVoiceName !== next.enVoiceName ||
+    prev.dialogueVoiceName !== next.dialogueVoiceName ||
+    prev.ssmlEnabled !== next.ssmlEnabled
+  ) {
+    return false;
+  }
   const keys = new Set([
     ...Object.keys(prev.readingOptions ?? {}),
     ...Object.keys(next.readingOptions ?? {}),

@@ -45,8 +45,218 @@ const OUTLINE_MID_RE = /^[一二三四五六七八九十]+(?:\s+(?!\d)|(?=[\u4E0
 const OUTLINE_SMALL_RE = /^\d{1,2}\s+\S/;
 const OUTLINE_SUB_RE = /^[a-zａ-ｚ]\s+\S/;
 const OUTLINE_WEEKDAY_RE = /^週\s*[一二三四五六日]$/;
+const BOPOMOFO_OR_EMPHASIS_RE = /^(?:[\u3105-\u312F\u02CA\u02C7\u02CB\u02D9\s]+|[•·・●○、。]+)$/;
 const BAD_META_TITLE_RE =
   /^(?:<[0-9A-Fa-f\s]+>|(?:Microsoft Word|PowerPoint)\b.*|.*\.(?:docx?|pptx?|rtf|pdf|txt))$/i;
+
+interface PdfOutlineHint {
+  pageNumber: number;
+  titleNorm: string;
+  role: 'h1' | 'h2' | 'h3';
+}
+
+interface PdfStructHint {
+  pageNumber: number;
+  textNorm: string;
+  role: BlockRole;
+}
+
+function normalizeStructureText(text: string): string {
+  return text.replace(/[\s\u00A0\u3000.,;:!?，。；：！？、（）()「」『』《》—–-]+/g, '').toLowerCase();
+}
+
+function mapStructRole(structRole: string): BlockRole | null {
+  const r = structRole.toUpperCase();
+  if (r === 'H1') return 'h1';
+  if (r === 'H2') return 'h2';
+  if (r === 'H3' || r === 'H4' || r === 'H5' || r === 'H6') return 'h3';
+  if (r === 'CAPTION') return 'caption';
+  if (r === 'NOTE') return 'footnote';
+  if (r === 'TOC' || r === 'TOCI') return 'toc';
+  if (r === 'ARTIFACT') return 'noise';
+  return null;
+}
+
+async function extractPdfOutlineHints(
+  pdfDoc: PdfjsType.PDFDocumentProxy
+): Promise<PdfOutlineHint[]> {
+  let outline: Awaited<ReturnType<PdfjsType.PDFDocumentProxy['getOutline']>>;
+  try {
+    outline = await pdfDoc.getOutline();
+  } catch {
+    return [];
+  }
+  if (!outline || outline.length === 0) return [];
+
+  const hints: PdfOutlineHint[] = [];
+  const walk = async (nodes: typeof outline, depth: number) => {
+    const role: 'h1' | 'h2' | 'h3' = depth <= 0 ? 'h1' : depth === 1 ? 'h2' : 'h3';
+    for (const item of nodes) {
+      try {
+        const titleNorm = normalizeStructureText(item.title ?? '');
+        if (titleNorm && item.dest) {
+          const dest =
+            typeof item.dest === 'string'
+              ? await pdfDoc.getDestination(item.dest)
+              : item.dest;
+          if (Array.isArray(dest) && dest[0]) {
+            const pageIndex = await pdfDoc.getPageIndex(dest[0] as never);
+            if (Number.isInteger(pageIndex) && pageIndex >= 0) {
+              hints.push({ pageNumber: pageIndex + 1, titleNorm, role });
+            }
+          }
+        }
+      } catch {
+        // 單一書籤目標解析失敗時安全忽略
+      }
+      if (item.items && item.items.length > 0) {
+        await walk(item.items, depth + 1);
+      }
+    }
+  };
+  await walk(outline, 0);
+  return hints;
+}
+
+type PdfStructNode = Awaited<ReturnType<PdfjsType.PDFPageProxy['getStructTree']>>;
+type PdfStructChild = PdfStructNode['children'][number];
+
+async function extractPageStructHints(
+  page: PdfjsType.PDFPageProxy,
+  pageNumber: number
+): Promise<PdfStructHint[]> {
+  let tree: PdfStructNode | null = null;
+  try {
+    tree = await page.getStructTree();
+  } catch {
+    return [];
+  }
+  if (!tree || !tree.children || tree.children.length === 0) return [];
+
+  const mcidText = new Map<string, string>();
+  try {
+    const mc = await page.getTextContent({ includeMarkedContent: true });
+    let activeId: string | null = null;
+    for (const item of mc.items) {
+      if ('type' in item) {
+        if (item.type === 'beginMarkedContentProps' || item.type === 'beginMarkedContent') {
+          activeId = 'id' in item && typeof item.id === 'string' ? item.id : null;
+        } else if (item.type === 'endMarkedContent') {
+          activeId = null;
+        }
+      } else if (activeId && 'str' in item && item.str) {
+        mcidText.set(activeId, (mcidText.get(activeId) ?? '') + item.str);
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  const hints: PdfStructHint[] = [];
+  const collectText = (node: PdfStructChild): string => {
+    if ('type' in node) {
+      return node.type === 'content' && node.id ? (mcidText.get(node.id) ?? '') : '';
+    }
+    return (node.children ?? []).map(collectText).join('');
+  };
+
+  const walk = (node: PdfStructChild) => {
+    if ('type' in node) return;
+    const mapped = mapStructRole(node.role ?? '');
+    if (mapped) {
+      const textNorm = normalizeStructureText(collectText(node));
+      if (textNorm) {
+        hints.push({ pageNumber, textNorm, role: mapped });
+      }
+    }
+    for (const child of node.children ?? []) {
+      walk(child);
+    }
+  };
+  walk(tree);
+  return hints;
+}
+
+function applyPdfStructureHints(
+  blocks: TextBlock[],
+  outlineHints: readonly PdfOutlineHint[],
+  structHints: readonly PdfStructHint[],
+  category: DocCategory = 'prose',
+  pageCategories?: Record<number, DocCategory>
+): TextBlock[] {
+  if (outlineHints.length === 0 && structHints.length === 0) return blocks;
+
+  const outlineByPage = new Map<number, Map<string, 'h1' | 'h2' | 'h3'>>();
+  for (const h of outlineHints) {
+    let map = outlineByPage.get(h.pageNumber);
+    if (!map) {
+      map = new Map();
+      outlineByPage.set(h.pageNumber, map);
+    }
+    if (!map.has(h.titleNorm)) map.set(h.titleNorm, h.role);
+  }
+
+  const structByPage = new Map<number, Map<string, BlockRole>>();
+  for (const s of structHints) {
+    let map = structByPage.get(s.pageNumber);
+    if (!map) {
+      map = new Map();
+      structByPage.set(s.pageNumber, map);
+    }
+    if (!map.has(s.textNorm)) map.set(s.textNorm, s.role);
+  }
+
+  return blocks.map((block) => {
+    if (block.pageNumber === undefined) return block;
+    const norm = normalizeStructureText(block.text);
+    if (!norm) return block;
+
+    // 書籤真值優先鎖定 h1/h2/h3（不受 60 字上限降回 body，但不覆寫已辨識的 verse / noise / toc）
+    const outlineRole = outlineByPage.get(block.pageNumber)?.get(norm);
+    if (outlineRole) {
+      if (block.role === 'verse' || block.role === 'noise' || block.role === 'toc') {
+        return block;
+      }
+      return {
+        ...block,
+        role: outlineRole,
+        ruleRole: outlineRole,
+        skipped: false,
+      };
+    }
+
+    const structRole = structByPage.get(block.pageNumber)?.get(norm);
+    if (structRole) {
+      if (block.role === 'verse' || block.role === 'noise' || block.role === 'toc') {
+        return block;
+      }
+      const isStructHeading =
+        structRole === 'h1' || structRole === 'h2' || structRole === 'h3';
+      const pageCat = pageCategories?.[block.pageNumber] ?? category;
+      if (
+        isStructHeading &&
+        (pageCat === 'bible_outline' ||
+          block.role === 'h1' ||
+          block.role === 'h2' ||
+          block.role === 'h3')
+      ) {
+        return block;
+      }
+      const skipped =
+        structRole === 'noise' || structRole === 'toc' || structRole === 'footnote'
+          ? true
+          : block.skipped;
+      return {
+        ...block,
+        role: structRole,
+        ruleRole: structRole,
+        skipped,
+      };
+    }
+
+    return block;
+  });
+}
 
 interface RawGlyph {
   str: string;
@@ -575,13 +785,18 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
 
   const medianFontSize = median(items.map((i) => i.fontSize)) || 12;
 
-  // 先抽離頂/底 10% 的獨立頁碼，避免混入直排正文欄
+  // 先抽離頂/底 10% 的獨立頁碼，並過濾細小直排注音／著重號避免重複唸
   const bandItems: RawGlyph[] = [];
   const bodyItems: RawGlyph[] = [];
   for (const item of items) {
     const band = getBand(item.y, pageHeight);
     if ((band === 'top' || band === 'bottom') && isStandalonePageNumber(item.str, band)) {
       bandItems.push(item);
+    } else if (
+      item.fontSize <= medianFontSize * 0.58 &&
+      BOPOMOFO_OR_EMPHASIS_RE.test(item.str)
+    ) {
+      continue;
     } else {
       bodyItems.push(item);
     }
@@ -1042,11 +1257,12 @@ function assembleBlocks(
     const text = noiseLine.text.trim();
     if (!text) return;
     seq++;
+    const role: BlockRole = isTocLeaderLine(text) ? 'toc' : 'noise';
     blocks.push({
       id: `b-${String(seq).padStart(3, '0')}`,
       order: seq - 1,
-      role: 'noise',
-      ruleRole: 'noise',
+      role,
+      ruleRole: role,
       text,
       pageNumber: noiseLine.pageNumber,
       skipped: true,
@@ -1164,6 +1380,7 @@ function assembleBlocks(
       if (isCoverLine || isMajorStart) lineRole = 'h1';
       else if (isMidStart || isWeekday) lineRole = 'h2';
       else if (isSmallStart) lineRole = 'h3';
+      else if (isVerseStart) lineRole = 'verse';
 
       if (!current) {
         current = {
@@ -1182,8 +1399,13 @@ function assembleBlocks(
       const prevLineFilled = isLineFilled(prevLine);
       const prevEndedBlock =
         !prevLineFilled && SHORT_LINE_BREAK_RE.test(prevLine.text.trimEnd());
-      const isHeadingToBodyBreak = current.role !== 'body' && (line.isParagraphBreak || firstLineIndent);
-      const withinLimit = current.role === 'body' || current.text.length + line.text.length <= 320;
+      const isHeadingToBodyBreak =
+        (current.role === 'h1' || current.role === 'h2' || current.role === 'h3') &&
+        (line.isParagraphBreak || firstLineIndent);
+      const withinLimit =
+        current.role === 'body' ||
+        current.role === 'verse' ||
+        current.text.length + line.text.length <= 320;
       const canContinue =
         !isItemStart &&
         !current.isCover &&
@@ -1276,15 +1498,18 @@ function assembleBlocks(
     const prevEndedSentence = STRICT_SENTENCE_END_RE.test(prevLine.text.trimEnd());
 
     const isListStart = LIST_ITEM_START_RE.test(line.text.trim());
+    const canBridgeNoise =
+      policy.mergeAcrossNoise && hadPendingNoise && (prevLineFilled || !prevEndedSentence);
     const shouldMerge =
-      !policy.preserveShortLines &&
       !isListStart &&
       !firstLineIndent &&
       sameFlow &&
       sameFont &&
       (hadPendingNoise
-        ? prevLineFilled || !prevEndedSentence
-        : !line.isParagraphBreak && (isHyphenWrap || prevLineFilled));
+        ? canBridgeNoise
+        : !policy.preserveShortLines &&
+          !line.isParagraphBreak &&
+          (isHyphenWrap || prevLineFilled));
 
     if (shouldMerge) {
       current.text = joinLinesSmart(current.text, line.text);
@@ -1501,6 +1726,7 @@ export async function parsePdfFile(
   try {
     const numPages = pdfDoc.numPages;
     const pages: PageData[] = [];
+    const structHints: PdfStructHint[] = [];
     let totalEffectiveChars = 0;
 
     for (let pageNum = 1; pageNum <= numPages; pageNum++) {
@@ -1563,6 +1789,11 @@ export async function parsePdfFile(
         height: viewport.height,
         items,
       });
+
+      const pageStruct = await extractPageStructHints(page, pageNum);
+      if (pageStruct.length > 0) {
+        structHints.push(...pageStruct);
+      }
     }
 
     // §4.3.1 掃描版 PDF 偵測（先擋下再呼叫任何 AI 分類）
@@ -1710,7 +1941,15 @@ export async function parsePdfFile(
 
     // §4.3.6 ~ §4.3.7 字級眾數、斷行合併、連字號修復與標題偵測 + 區塊專屬規則
     const bodySize = computeBodyFontSize(normalizedLines);
-    const blocks = assembleBlocks(normalizedLines, bodySize, dominantCategory, pageCategories);
+    const assembledBlocks = assembleBlocks(normalizedLines, bodySize, dominantCategory, pageCategories);
+    const outlineHints = await extractPdfOutlineHints(pdfDoc);
+    const blocks = applyPdfStructureHints(
+      assembledBlocks,
+      outlineHints,
+      structHints,
+      dominantCategory,
+      pageCategories
+    );
 
     const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
     const firstHeading =

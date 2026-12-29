@@ -22,6 +22,7 @@ import { detectBlockQualityFlags } from './confidence';
 import { detectDocumentFeatures } from './features';
 import { applyRulesForBlocksByPage, applyRulesForCategory } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
+import { getDocOptionContext, isPolicyOverridableSkippedRole, resolveRolePolicy } from './speech';
 
 export interface DocumentSample {
   sampleText: string;
@@ -111,6 +112,11 @@ const VALID_ROLES = new Set<BlockRole>([
   'code',
   'table',
   'footnote',
+  'verse',
+  'caption',
+  'sidenote',
+  'meta',
+  'toc',
 ]);
 
 function generateDocumentId(): string {
@@ -370,15 +376,35 @@ function rebuildDocument(
       | 'pageCategories'
       | 'pageCategoryConfidences'
     >
-  >
+  >,
+  readingOptions?: Record<string, boolean | string>
 ): DocumentRecord {
   const effectiveCategory = patch?.category ?? doc.category ?? 'prose';
+  const effectivePageCategories =
+    patch && 'pageCategories' in patch ? patch.pageCategories : doc.pageCategories;
   const flaggedBlocks = detectBlockQualityFlags(blocks, effectiveCategory);
   const features = detectDocumentFeatures(flaggedBlocks, effectiveCategory);
+  const rolePolicy =
+    readingOptions !== undefined
+      ? resolveRolePolicy(
+          { readingOptions },
+          getDocOptionContext({
+            category: effectiveCategory,
+            pageCategories: effectivePageCategories,
+            features,
+            blocks: flaggedBlocks,
+          })
+        )
+      : undefined;
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
     flaggedBlocks,
     doc.primaryLang,
-    mixedLangMode
+    mixedLangMode,
+    rolePolicy,
+    {
+      category: effectiveCategory,
+      repeatChorus: Boolean(readingOptions?.['sheet.repeatChorus']),
+    }
   );
   const next: DocumentRecord = {
     ...doc,
@@ -411,9 +437,10 @@ function rebuildDocument(
 export function updateDocumentBlocks(
   doc: DocumentRecord,
   blocks: TextBlock[],
-  mixedLangMode: MixedLangMode
+  mixedLangMode: MixedLangMode,
+  readingOptions?: Record<string, boolean | string>
 ): DocumentRecord {
-  return rebuildDocument(doc, blocks, mixedLangMode);
+  return rebuildDocument(doc, blocks, mixedLangMode, undefined, readingOptions);
 }
 
 /**
@@ -421,9 +448,21 @@ export function updateDocumentBlocks(
  */
 export function updateDocumentMixedLangMode(
   doc: DocumentRecord,
+  mixedLangMode: MixedLangMode,
+  readingOptions?: Record<string, boolean | string>
+): DocumentRecord {
+  return rebuildDocument(doc, doc.blocks, mixedLangMode, undefined, readingOptions);
+}
+
+/**
+ * 切換朗讀模式預設或角色朗讀選項後重建句子清單（使開啟朗讀的 code／footnote／meta 進入句子列表）。
+ */
+export function updateDocumentReadingOptions(
+  doc: DocumentRecord,
+  readingOptions: Record<string, boolean | string> | undefined,
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
-  return rebuildDocument(doc, doc.blocks, mixedLangMode);
+  return rebuildDocument(doc, doc.blocks, mixedLangMode, undefined, readingOptions ?? {});
 }
 
 /**
@@ -432,17 +471,24 @@ export function updateDocumentMixedLangMode(
 export function updateDocumentCategory(
   doc: DocumentRecord,
   category: DocCategory,
-  mixedLangMode: MixedLangMode
+  mixedLangMode: MixedLangMode,
+  readingOptions?: Record<string, boolean | string>
 ): DocumentRecord {
   const initialFeatures = detectDocumentFeatures(doc.blocks, category);
   const blocks = applyRulesForCategory(doc.blocks, category, initialFeatures);
-  return rebuildDocument(doc, blocks, mixedLangMode, {
-    category,
-    categorySource: 'user',
-    categoryConfidence: undefined,
-    pageCategories: undefined,
-    pageCategoryConfidences: undefined,
-  });
+  return rebuildDocument(
+    doc,
+    blocks,
+    mixedLangMode,
+    {
+      category,
+      categorySource: 'user',
+      categoryConfidence: undefined,
+      pageCategories: undefined,
+      pageCategoryConfidences: undefined,
+    },
+    readingOptions
+  );
 }
 
 const AI_PREVIEW_CHARS = 50;
@@ -470,8 +516,8 @@ function extractPrevTail(text: string): string {
   return `…${trimmed.slice(-(AI_PREV_TAIL_CHARS - 1))}`;
 }
 
-function isDefaultSkippedRole(role: BlockRole): boolean {
-  return role === 'noise' || role === 'code' || role === 'footnote';
+export function isDefaultSkippedRole(role: BlockRole): boolean {
+  return role === 'noise' || isPolicyOverridableSkippedRole(role);
 }
 
 function isConfirmedSkipped(block: TextBlock): boolean {
@@ -484,8 +530,8 @@ function isDefinitelyNotNeedingAi(
   total: number,
   pageEdgeIds: Set<string>
 ): boolean {
-  // 1. 規則已確認為雜訊／程式碼／註腳且預設跳過
-  if (isConfirmedSkipped(block)) return true;
+  // 1. 規則已確認為雜訊／程式碼／註腳／目錄／中繼資訊且預設跳過，或已明確辨識為附經文
+  if (isConfirmedSkipped(block) || block.role === 'verse') return true;
 
   const trimmed = block.text.trim();
   // 2. 明確章節／綱目序號標題

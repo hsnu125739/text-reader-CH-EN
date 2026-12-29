@@ -35,6 +35,9 @@ const LEGAL_DIGIT_MAP: Record<string, number> = {
 const MAJOR_MARKER_RE = /^([壹貳參叁肆伍陸柒捌玖拾]+)(?:\s|[\u4E00-\u9FFF「『（(《])/;
 const MID_MARKER_RE = /^([一二三四五六七八九十]+)(?:\s+(?!\d)|(?=[\u4E00-\u9FFF「『（(《]))/;
 const SMALL_MARKER_RE = /^(\d{1,2})\s+\S/;
+const CHAPTER_NUM_RE = /^(?:第\s*([一二三四五六七八九十百零\d]+)\s*[章篇部]|Chapter\s+(\d+))/i;
+const DOTTED_SUB_HEADING_RE = /^(\d+)\.(\d+)(?:\s|$)/;
+const DOTTED_TOP_HEADING_RE = /^(\d+)\.(?!\d)(?:\s|$)/;
 
 function parseLegalChineseNumber(raw: string): number | null {
   const s = raw.trim();
@@ -78,6 +81,9 @@ export function detectBlockQualityFlags(
   let lastMajor: number | null = null;
   let lastMid: number | null = null;
   let lastSmall: number | null = null;
+  let lastChapter: number | null = null;
+  let lastTopNum: number | null = null;
+  const lastSubByTop = new Map<number, number>();
 
   return blocks.map((block) => {
     const preserved = (block.flags ?? []).filter((f) => !MANAGED_QUALITY_FLAGS.has(f));
@@ -142,6 +148,43 @@ export function detectBlockQualityFlags(
           }
           lastSmall = n;
         }
+      }
+
+      if (seqBreak) {
+        nextFlags.push('outline_sequence_break');
+      }
+    } else if (block.role === 'h1' || block.role === 'h2' || block.role === 'h3') {
+      let seqBreak = false;
+      const chMatch = trimmed.match(CHAPTER_NUM_RE);
+      const subMatch = trimmed.match(DOTTED_SUB_HEADING_RE);
+      const topMatch = !subMatch ? trimmed.match(DOTTED_TOP_HEADING_RE) : null;
+
+      if (chMatch) {
+        const raw = chMatch[1] || chMatch[2];
+        const n = parseChineseNumber(raw);
+        if (n !== null) {
+          if (lastChapter !== null && n !== lastChapter + 1) {
+            seqBreak = true;
+          }
+          lastChapter = n;
+          lastTopNum = null;
+          lastSubByTop.clear();
+        }
+      } else if (subMatch) {
+        const parent = Number.parseInt(subMatch[1], 10);
+        const sub = Number.parseInt(subMatch[2], 10);
+        const prevSub = lastSubByTop.get(parent);
+        if (prevSub !== undefined && sub !== prevSub + 1) {
+          seqBreak = true;
+        }
+        lastSubByTop.set(parent, sub);
+      } else if (topMatch) {
+        const n = Number.parseInt(topMatch[1], 10);
+        if (lastTopNum !== null && n !== lastTopNum + 1) {
+          seqBreak = true;
+        }
+        lastTopNum = n;
+        lastSubByTop.delete(n);
       }
 
       if (seqBreak) {

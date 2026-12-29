@@ -1,18 +1,18 @@
 {
   "blockCount": 6,
   "roleCounts": {
-    "body": 2,
     "h1": 2,
     "h2": 1,
-    "noise": 1
+    "noise": 1,
+    "verse": 2
   },
   "sentenceCount": 5,
-  "totalBillableChars": 451,
+  "totalBillableChars": 493,
   "sentenceHashes": [
     "5259f2e5ed7717123e9be259bd0e677b10a9e37aca2a49629f10af5059316958",
-    "c3ec361488f92e6a13ec022806abc305655d37b2e68821470bf39f056ae4838a",
+    "91b971db9e04e7ea88120bf501d3f25a54fcfc5c7403e9dd513ff2455882815e",
     "2791740edbcc2049141e990bbe3c44890847d4bd9e60e373b0f8049c29c43ae0",
-    "a956d644e7275dbdf6031c7b9e9236816a6aee2efab67606dd7526c0e7ecc32b",
-    "7141e96f05e82b9fe21bdd44d9139460bebad70d1b9018410953818a78c1dbd4"
+    "30bfcad7525e9b5717392ded8c75d659b9d9bc93b94bf2a4ec9c450371a65338",
+    "fd116bc1bca028de2781abdc446fb7e31aa268c0b340ac1037b59b587cd4bda4"
   ]
 }

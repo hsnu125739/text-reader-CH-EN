@@ -76,6 +76,20 @@ function isFootnoteItem(el: Element): boolean {
   return el.tagName.toUpperCase() === 'LI' && FOOTNOTE_ID_RE.test(el.id);
 }
 
+function isTocContainer(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  const role = el.getAttribute('role')?.toLowerCase();
+  if (tag === 'NAV' && role === 'doc-toc') return true;
+  return el.id.toLowerCase() === 'toc' || el.classList.contains('toc');
+}
+
+function isSidenoteAside(el: Element): boolean {
+  if (el.tagName.toUpperCase() !== 'ASIDE') return false;
+  if (el.querySelector('nav, form')) return false;
+  const text = normalizeWhitespace(el.textContent ?? '');
+  return text.length > 0 && text.length <= 200;
+}
+
 function getDirectTableRows(table: Element): { row: Element; inHead: boolean }[] {
   const out: { row: Element; inHead: boolean }[] = [];
   for (const child of Array.from(table.children)) {
@@ -162,7 +176,12 @@ export function extractBlocksFromElement(
       ruleRole: role,
       text,
       ...(pageNumber !== undefined ? { pageNumber } : {}),
-      skipped: role === 'noise' || role === 'code' || role === 'footnote',
+      skipped:
+        role === 'noise' ||
+        role === 'code' ||
+        role === 'footnote' ||
+        role === 'toc' ||
+        role === 'meta',
     });
   };
 
@@ -228,9 +247,24 @@ export function extractBlocksFromElement(
 
   const walk = (el: Element) => {
     const tag = el.tagName.toUpperCase();
-    // 註腳須先於 SKIP_TAGS 判定，否則 <aside role="doc-footnote"> 會被略過
+    // 註腳與目錄須先於 SKIP_TAGS 判定，否則 <aside role="doc-footnote"> / <nav role="doc-toc"> 會被略過
     if (isFootnoteItem(el)) {
       pushBlock(el.textContent ?? '', 'footnote');
+      return;
+    }
+    if (isTocContainer(el)) {
+      const items = el.querySelectorAll('li');
+      if (items.length > 0) {
+        for (const item of Array.from(items)) {
+          pushBlock(item.textContent ?? '', 'toc');
+        }
+        return;
+      }
+      pushBlock(el.textContent ?? '', 'toc');
+      return;
+    }
+    if (isSidenoteAside(el)) {
+      pushBlock(el.textContent ?? '', 'sidenote');
       return;
     }
     if (isFootnoteContainer(el)) {
@@ -280,7 +314,12 @@ export function extractBlocksFromElement(
       return;
     }
 
-    if (tag === 'P' || tag === 'FIGCAPTION' || tag === 'DT' || tag === 'DD') {
+    if (tag === 'FIGCAPTION') {
+      pushBlock(el.textContent ?? '', 'caption');
+      return;
+    }
+
+    if (tag === 'P' || tag === 'DT' || tag === 'DD') {
       pushBlock(el.textContent ?? '', 'body');
       return;
     }
@@ -375,7 +414,31 @@ export function parseHtmlString(
   }
 
   const contentDoc = parser.parseFromString(article.content, 'text/html');
-  const extracted = extractBlocksFromElement(contentDoc.body);
+  let extracted = extractBlocksFromElement(contentDoc.body);
+
+  const byline = article.byline ? normalizeWhitespace(article.byline) : '';
+  if (byline) {
+    const pubDate = article.publishedTime?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
+    const metaText = pubDate ? `作者：${byline}（${pubDate}）` : `作者：${byline}`;
+    const insertAt = extracted[0]?.role === 'h1' ? 1 : 0;
+    const metaBlock: TextBlock = {
+      id: '',
+      order: 0,
+      role: 'meta',
+      ruleRole: 'meta',
+      text: metaText,
+      skipped: true,
+    };
+    extracted = [
+      ...extracted.slice(0, insertAt),
+      metaBlock,
+      ...extracted.slice(insertAt),
+    ].map((b, idx) => ({
+      ...b,
+      id: `b-${String(idx + 1).padStart(3, '0')}`,
+      order: idx,
+    }));
+  }
 
   // Readability 的 article.title 有時不在 article.content 內，若正文首段非標題則保留清楚開頭
   const titleText = normalizeWhitespace(article.title || doc.title || '') || sourceRef;

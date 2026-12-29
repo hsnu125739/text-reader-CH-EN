@@ -24,12 +24,16 @@ import {
 import { BLOCK_FLAG_LABELS, getReviewQueueBlocks } from '../core/confidence';
 import type { PlayerState, SleepTimerMode } from '../core/player';
 import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
+import { isDefaultSkippedRole } from '../core/pipeline';
 import { getDistinctDocCategories } from '../core/rule-registry';
 import {
   getApplicableReadingOptions,
+  getDocOptionContext,
   getReadingOption,
   inferVoiceTier,
+  isBlockIncludedByPolicy,
   renderDocumentScript,
+  resolveRolePolicy,
   SPAN_TYPE_LABELS,
   type SpanEdit,
 } from '../core/speech';
@@ -70,9 +74,14 @@ const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
   { value: 'h3', label: '小標題 H3' },
   { value: 'body', label: '正文' },
   { value: 'quote', label: '引言' },
+  { value: 'verse', label: '附經文' },
+  { value: 'caption', label: '圖表說明' },
+  { value: 'sidenote', label: '旁註／短筆記' },
   { value: 'table', label: '表格' },
   { value: 'code', label: '程式碼／略過' },
   { value: 'footnote', label: '註腳／略過' },
+  { value: 'meta', label: '中繼資訊／略過' },
+  { value: 'toc', label: '目錄／略過' },
   { value: 'noise', label: '雜訊／略過' },
 ];
 
@@ -239,6 +248,10 @@ export function ReaderView({
   }, [doc.sentences]);
 
   const applicableOptions = useMemo(() => getApplicableReadingOptions(doc), [doc]);
+  const rolePolicy = useMemo(
+    () => resolveRolePolicy(settings, getDocOptionContext(doc)),
+    [settings, doc],
+  );
 
   const reviewQueue = useMemo(() => getReviewQueueBlocks(doc.blocks), [doc.blocks]);
   const safeReviewIndex = Math.min(reviewIndex, Math.max(0, reviewQueue.length - 1));
@@ -587,18 +600,27 @@ export function ReaderView({
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
                   >
                     <span>{opt.label}</span>
-                    <select
-                      className="select category-select"
-                      aria-label={opt.label}
-                      value={String(getReadingOption(settings, opt.id) ?? opt.default)}
-                      onChange={(e) => onChangeReadingOption(opt.id, e.target.value)}
-                    >
-                      {(opt.choices ?? []).map((choice) => (
-                        <option key={choice.value} value={choice.value}>
-                          {choice.label}
-                        </option>
-                      ))}
-                    </select>
+                    {(() => {
+                      const choices = opt.choices ?? [];
+                      const rawValue = String(getReadingOption(settings, opt.id) ?? opt.default);
+                      const selectValue = choices.some((c) => c.value === rawValue)
+                        ? rawValue
+                        : String(opt.default);
+                      return (
+                        <select
+                          className="select category-select"
+                          aria-label={opt.label}
+                          value={selectValue}
+                          onChange={(e) => onChangeReadingOption(opt.id, e.target.value)}
+                        >
+                          {choices.map((choice) => (
+                            <option key={choice.value} value={choice.value}>
+                              {choice.label}
+                            </option>
+                          ))}
+                        </select>
+                      );
+                    })()}
                   </label>
                 ),
               )}
@@ -963,7 +985,7 @@ export function ReaderView({
                       updateBlock(block.id, {
                         role,
                         roleSource: 'user',
-                        skipped: role === 'noise' || role === 'code' || role === 'footnote',
+                        skipped: isDefaultSkippedRole(role),
                       });
                     }}
                   >
@@ -976,7 +998,9 @@ export function ReaderView({
                   <button
                     type="button"
                     className={`btn btn-sm${block.skipped ? ' btn-active' : ''}`}
-                    onClick={() => updateBlock(block.id, { skipped: !block.skipped })}
+                    onClick={() =>
+                      updateBlock(block.id, { skipped: !block.skipped, roleSource: 'user' })
+                    }
                   >
                     {block.skipped ? '已跳過（點此恢復）' : '跳過此段'}
                   </button>
@@ -998,7 +1022,11 @@ export function ReaderView({
             );
           }
 
-          if (block.skipped || block.role === 'noise') {
+          const isSkippedInReader =
+            block.role === 'noise' ||
+            !isBlockIncludedByPolicy(block, rolePolicy) ||
+            rolePolicy[block.role] === 'skip';
+          if (isSkippedInReader) {
             const expanded = expandedSkipped.has(block.id);
             return (
               <div ref={registerRef} className="reader-block" key={block.id}>
@@ -1067,6 +1095,34 @@ export function ReaderView({
               <blockquote ref={registerRef} className="reader-block reader-block--quote" key={block.id}>
                 {content}
               </blockquote>
+            );
+          }
+          if (block.role === 'verse') {
+            return (
+              <p ref={registerRef} className="reader-block reader-block--verse" key={block.id}>
+                {content}
+              </p>
+            );
+          }
+          if (block.role === 'caption') {
+            return (
+              <p ref={registerRef} className="reader-block reader-block--caption" key={block.id}>
+                {content}
+              </p>
+            );
+          }
+          if (block.role === 'sidenote') {
+            return (
+              <p ref={registerRef} className="reader-block reader-block--sidenote" key={block.id}>
+                {content}
+              </p>
+            );
+          }
+          if (block.role === 'meta') {
+            return (
+              <p ref={registerRef} className="reader-block reader-block--meta" key={block.id}>
+                {content}
+              </p>
             );
           }
           return (

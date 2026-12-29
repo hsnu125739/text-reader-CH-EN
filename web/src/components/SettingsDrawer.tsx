@@ -158,10 +158,24 @@ export function reconcileVoiceSettings(
     enOptions.length > 0 && !enOptions.includes(settings.enVoiceName)
       ? enOptions[0]
       : settings.enVoiceName;
-  if (nextZh === settings.zhVoiceName && nextEn === settings.enVoiceName) {
+  const allOptions = [...zhOptions, ...enOptions];
+  const nextDialogue =
+    settings.dialogueVoiceName && !allOptions.includes(settings.dialogueVoiceName)
+      ? ''
+      : settings.dialogueVoiceName;
+  if (
+    nextZh === settings.zhVoiceName &&
+    nextEn === settings.enVoiceName &&
+    nextDialogue === settings.dialogueVoiceName
+  ) {
     return settings;
   }
-  return { ...settings, zhVoiceName: nextZh, enVoiceName: nextEn };
+  return {
+    ...settings,
+    zhVoiceName: nextZh,
+    enVoiceName: nextEn,
+    dialogueVoiceName: nextDialogue,
+  };
 }
 
 export function SettingsDrawer({
@@ -192,6 +206,7 @@ export function SettingsDrawer({
   const enGroups = buildVoiceGroups(voices, 'en-US');
   const zhOptions = zhGroups.flatMap((g) => g.voices.map((v) => v.name));
   const enOptions = enGroups.flatMap((g) => g.voices.map((v) => v.name));
+  const allVoiceOptions = [...zhOptions, ...enOptions];
 
   return (
     <Dialog open={open} onClose={onClose} title="閱讀與語音設定" variant="drawer-right">
@@ -295,6 +310,43 @@ export function SettingsDrawer({
               </optgroup>
             ))}
           </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="dialogue-voice-select" className="field-label">第二聲線（對話／引文）</label>
+          <select
+            id="dialogue-voice-select"
+            className="select"
+            value={
+              settings.dialogueVoiceName && allVoiceOptions.includes(settings.dialogueVoiceName)
+                ? settings.dialogueVoiceName
+                : ''
+            }
+            onChange={(e) => onChange({ ...settings, dialogueVoiceName: e.target.value })}
+          >
+            <option value="">無第二聲線</option>
+            {zhGroups.map((group) => (
+              <optgroup key={`dlg-zh-${group.label}`} label={group.label}>
+                {group.voices.map((voice) => (
+                  <option key={voice.name} value={voice.name}>
+                    {formatVoiceOptionLabel(voice)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+            {enGroups.map((group) => (
+              <optgroup key={`dlg-en-${group.label}`} label={`英文・${group.label}`}>
+                {group.voices.map((voice) => (
+                  <option key={voice.name} value={voice.name}>
+                    {formatVoiceOptionLabel(voice)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          <p className="field-hint">
+            於含對話特徵的文章中，引號對白句自動切換為此聲線（依所選聲線計入對應等級額度）；未選取時維持單一主聲線並僅套用對白韻律。
+          </p>
         </div>
 
         <div className="field">

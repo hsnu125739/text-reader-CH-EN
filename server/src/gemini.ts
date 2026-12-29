@@ -21,7 +21,7 @@ export interface GeminiClientOptions {
   fetchFn?: typeof fetch;
 }
 
-type AiCleanRole = Exclude<BlockRole, 'code' | 'table' | 'footnote'>;
+type AiCleanRole = 'h1' | 'h2' | 'h3' | 'body' | 'quote' | 'noise';
 
 const DEFAULT_MODEL = 'gemini-decision-2';
 const DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions';

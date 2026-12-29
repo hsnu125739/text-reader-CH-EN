@@ -286,6 +286,7 @@ export function migrateSettings(saved?: Partial<UserSettings>): UserSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
+    dialogueVoiceName: saved?.dialogueVoiceName ?? DEFAULT_SETTINGS.dialogueVoiceName,
     skipBibleCitations: Boolean(readingOptions['bible.skipCitations']),
     readingOptions,
     saveSourceLocally: saved?.saveSourceLocally ?? DEFAULT_SETTINGS.saveSourceLocally,

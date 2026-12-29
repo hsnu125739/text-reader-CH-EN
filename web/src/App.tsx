@@ -32,8 +32,9 @@ import {
   restoreRuleRoles,
   selectBlocksForAiClean,
   updateDocumentBlocks,
-  updateDocumentMixedLangMode,
+  updateDocumentReadingOptions,
 } from './core/pipeline';
+import { getDocOptionContext, resolveRolePolicy } from './core/speech';
 import {
   buildSourceBlobRecord,
   reanalyzeDocument,
@@ -253,11 +254,23 @@ export function App() {
 
   const handleSettingsChange = (next: UserSettings) => {
     const mixedChanged = next.mixedLangMode !== settings.mixedLangMode;
+    const ctx = activeDoc ? getDocOptionContext(activeDoc) : undefined;
+    const rolePolicyChanged =
+      next.readingOptions !== settings.readingOptions &&
+      JSON.stringify(resolveRolePolicy(settings, ctx)) !==
+        JSON.stringify(resolveRolePolicy(next, ctx));
+    const repeatChorusChanged =
+      Boolean(settings.readingOptions['sheet.repeatChorus']) !==
+      Boolean(next.readingOptions['sheet.repeatChorus']);
     setSettings(next);
     void saveSettings(next);
 
-    if (mixedChanged && activeDoc) {
-      const updated = updateDocumentMixedLangMode(activeDoc, next.mixedLangMode);
+    if ((mixedChanged || rolePolicyChanged || repeatChorusChanged) && activeDoc) {
+      const updated = updateDocumentReadingOptions(
+        activeDoc,
+        next.readingOptions,
+        next.mixedLangMode,
+      );
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       void saveDocument(updated);
     }
@@ -300,7 +313,12 @@ export function App() {
 
   const handleUpdateBlocks = async (blocks: TextBlock[], overrides?: BlockOverride[]) => {
     if (!activeDoc) return;
-    const updated = updateDocumentBlocks(activeDoc, blocks, settings.mixedLangMode);
+    const updated = updateDocumentBlocks(
+      activeDoc,
+      blocks,
+      settings.mixedLangMode,
+      settings.readingOptions,
+    );
     const nextDoc = overrides ? { ...updated, overrides } : updated;
     setDocs((prev) => prev.map((d) => (d.id === nextDoc.id ? nextDoc : d)));
     await saveDocument(nextDoc);
@@ -308,10 +326,15 @@ export function App() {
 
   const handleReanalyzeDoc = async (targetDoc: DocumentRecord, categoryOverride?: DocCategory) => {
     const source = await getSourceByDocumentId(targetDoc.id);
-    const { doc: updated, mode } = await reanalyzeDocument(targetDoc, source, {
+    const { doc: rawUpdated, mode } = await reanalyzeDocument(targetDoc, source, {
       category: categoryOverride,
       mixedLangMode: settings.mixedLangMode,
     });
+    const updated = updateDocumentReadingOptions(
+      rawUpdated,
+      settings.readingOptions,
+      settings.mixedLangMode,
+    );
     await saveDocument(updated);
     setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
     if (activeDocId === targetDoc.id) {
@@ -349,7 +372,11 @@ export function App() {
 
   const handleRestorePreviousSnapshot = async () => {
     if (!activeDoc?.previousSnapshot) return;
-    const restored = restorePreviousSnapshot(activeDoc, settings.mixedLangMode);
+    const restored = updateDocumentReadingOptions(
+      restorePreviousSnapshot(activeDoc, settings.mixedLangMode),
+      settings.readingOptions,
+      settings.mixedLangMode,
+    );
     await saveDocument(restored);
     setDocs((prev) => prev.map((d) => (d.id === restored.id ? restored : d)));
     setAiNotice({ type: 'info', message: '已還原至上一版分析結果。' });
@@ -377,7 +404,11 @@ export function App() {
         setAiNotice({ type: 'info', message: msg })
       );
       const allDecisions = expandAiDecisions(repDecisions, duplicateGroups);
-      const updated = applyAiDecisions(activeDoc, allDecisions, settings.mixedLangMode);
+      const updated = updateDocumentReadingOptions(
+        applyAiDecisions(activeDoc, allDecisions, settings.mixedLangMode),
+        settings.readingOptions,
+        settings.mixedLangMode,
+      );
       await saveDocument(updated);
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       setAiNotice({
@@ -400,7 +431,11 @@ export function App() {
 
   const handleRestoreRules = async () => {
     if (!activeDoc) return;
-    const restored = restoreRuleRoles(activeDoc, settings.mixedLangMode);
+    const restored = updateDocumentReadingOptions(
+      restoreRuleRoles(activeDoc, settings.mixedLangMode),
+      settings.readingOptions,
+      settings.mixedLangMode,
+    );
     await saveDocument(restored);
     setDocs((prev) => prev.map((d) => (d.id === restored.id ? restored : d)));
     setAiNotice({ type: 'info', message: '已還原規則引擎原始判斷。' });
@@ -543,6 +578,18 @@ export function App() {
           }}
           onOpenDoc={(doc) => {
             setAiNotice(null);
+            const updated = updateDocumentReadingOptions(
+              doc,
+              settings.readingOptions,
+              settings.mixedLangMode,
+            );
+            const changed =
+              updated.sentences.length !== doc.sentences.length ||
+              updated.sentences.some((s, i) => s.id !== doc.sentences[i]?.id);
+            if (changed) {
+              setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+              void saveDocument(updated);
+            }
             setActiveDocId(doc.id);
           }}
           onImportComplete={handleImportComplete}

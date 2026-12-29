@@ -362,9 +362,9 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(active[1].role).toBe('h1');
     expect(active[1].text).toBe('第七篇');
 
-    // 附經文各自獨立分塊（即使前一節以分號結尾也不併入）
-    expect(active.some((b) => b.role === 'body' && b.text === '帖前 2:2 第二節經文前半；')).toBe(true);
-    expect(active.some((b) => b.role === 'body' && b.text === '帖前 2:3 第三節經文內容。')).toBe(true);
+    // 附經文各自獨立分塊且標記為 verse 角色（即使前一節以分號結尾也不併入）
+    expect(active.some((b) => b.role === 'verse' && b.text === '帖前 2:2 第二節經文前半；')).toBe(true);
+    expect(active.some((b) => b.role === 'verse' && b.text === '帖前 2:3 第三節經文內容。')).toBe(true);
 
     // 大點／中點／小點正確分級且多行完整合併
     expect(
@@ -456,9 +456,9 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     ]);
     expect(p2.find((b) => b.text === 'Workshop Slides')?.role).toBe('h1');
 
-    // 第 3 頁：版權行濾除、附經文與大點 h1 獨立保留
+    // 第 3 頁：版權行濾除、附經文（verse）與大點 h1 獨立保留
     expect(p3.some((b) => b.skipped && b.role === 'noise' && b.text.includes('Living Stream Ministry'))).toBe(true);
-    expect(p3.some((b) => !b.skipped && b.role === 'body' && b.text === '帖前 2:1 弟兄們親自曉得。')).toBe(true);
+    expect(p3.some((b) => !b.skipped && b.role === 'verse' && b.text === '帖前 2:1 弟兄們親自曉得。')).toBe(true);
     expect(p3.some((b) => !b.skipped && b.role === 'h1' && b.text === '壹 牧養人作榜樣—帖後三 9：')).toBe(true);
   });
 
@@ -556,6 +556,7 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(active).not.toContain('Alternating header title');
     expect(active).not.toContain('Section heading 3');
     expect(active).toContain('Body content on page 2');
+    expect(doc.blocks.filter((b) => b.role === 'toc' && b.skipped).length).toBe(3);
   });
 
   it('條列項首強制分段、h3 書名 fallback、中文段首縮排與標點跨行不插空白', async () => {
@@ -613,7 +614,8 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       ['h1', '2025 夏季訓練（聽抄）'],
       ['h2', '週 一'],
       ['h1', '叁 聖經中有五大奧祕：'],
-      ['h2', '一 宇宙的奧祕就是神——創一 1。神格的奧秘'],
+      ['h2', '一 宇宙的奧祕就是神——創一 1。'],
+      ['sidenote', '神格的奧秘'],
       ['body', '啟示錄四章說到一切受造之物都是出於神心裏的奧祕。'],
       ['body', '2004 夏季訓練標語'],
     ]);
@@ -695,6 +697,130 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       ['h1', '參 羅馬書啟示在救贖裏的神：'],
       ['body', '第叄大點，羅馬書啓示在救贖裏的神。救贖裏的神。'],
       ['h2', '一 神的定罪暴露人需要救恩；公義的神要拯救有罪的人，就需要救贖。'],
+    ]);
+  });
+
+  it('P7 PDF 書籤樹鎖定 h1/h2（不受小字體與 60 字上限降級）且過濾直排注音小字', async () => {
+    const longOutlineTitle =
+      'A comprehensive architectural heading exceeding sixty characters intentionally for outline truth test';
+    const outlinePdf = buildPdfBytes(
+      [
+        {
+          ops: [
+            { text: longOutlineTitle, x: 72, y: 740, fontSize: 12 },
+            { text: 'Subsection From Bookmark', x: 72, y: 680, fontSize: 12 },
+            {
+              text: 'Normal body paragraph keeps body role at twelve point font size without bookmark match.',
+              x: 72,
+              y: 620,
+              fontSize: 12,
+            },
+            {
+              text: 'Second body line establishes normal eighteen point line spacing inside a paragraph.',
+              x: 72,
+              y: 602,
+              fontSize: 12,
+            },
+            {
+              text: 'Third body line keeps median line spacing at eighteen points reliably.',
+              x: 72,
+              y: 584,
+              fontSize: 12,
+            },
+          ],
+        },
+      ],
+      {
+        outlines: [
+          {
+            title: longOutlineTitle,
+            pageNumber: 1,
+            children: [{ title: 'Subsection From Bookmark', pageNumber: 1 }],
+          },
+        ],
+      }
+    );
+    const outlineDoc = await parseLocalFile(makeFile(outlinePdf, 'bookmarked.pdf'), undefined, {
+      category: 'prose',
+    });
+    const byText = new Map(outlineDoc.blocks.map((b) => [b.text, b.role]));
+    expect(byText.get(longOutlineTitle)).toBe('h1');
+    expect(byText.get('Subsection From Bookmark')).toBe('h2');
+    expect(
+      outlineDoc.blocks.find((b) => b.text.includes('Normal body paragraph'))?.role
+    ).toBe('body');
+
+    // 直排注音小字（fontSize <= 16 * 0.58 = 9.28）過濾不重複唸
+    const rubyOps: PdfTextDrawOp[] = [];
+    Array.from('春眠不覺曉處處聞啼鳥').forEach((ch, idx) => {
+      rubyOps.push({ text: ch, x: 480, y: 700 - idx * 24, fontSize: 16, font: 'cjk' });
+    });
+    Array.from('夜來風雨聲花落知多少').forEach((ch, idx) => {
+      rubyOps.push({ text: ch, x: 430, y: 700 - idx * 24, fontSize: 16, font: 'cjk' });
+    });
+    Array.from('床前明月光疑是地上霜').forEach((ch, idx) => {
+      rubyOps.push({ text: ch, x: 380, y: 700 - idx * 24, fontSize: 16, font: 'cjk' });
+    });
+    // 獨立注音小欄（真實直排 PDF 通常分批繪製注音）
+    Array.from('ㄔㄨㄣˊㄇㄧㄢˊ').forEach((ch, idx) => {
+      rubyOps.push({ text: ch, x: 496, y: 700 - idx * 10, fontSize: 7, font: 'cjk' });
+    });
+    const rubyDoc = await parseLocalFile(
+      makeFile(buildPdfBytes([{ ops: rubyOps }]), 'vertical-ruby.pdf')
+    );
+    expect(rubyDoc.detectedLayout).toBe('vertical');
+    const joined = rubyDoc.blocks.filter((b) => !b.skipped).map((b) => b.text).join('');
+    expect(joined).toContain('春眠不覺曉處處聞啼鳥');
+    expect(joined).not.toContain('ㄔ');
+    expect(joined).not.toContain('ㄇ');
+  });
+
+  it('P8 歌譜逐行保留短歌詞不硬黏、簡報漸進動畫重複頁自動去重', async () => {
+    // 1. 歌譜無和弦夾雜的兩行短歌詞各自保留獨立區塊
+    const lyricPdf = buildPdfBytes([
+      {
+        ops: [
+          { text: '（一）主啊我愛你', x: 72, y: 700, fontSize: 12, font: 'cjk' },
+          { text: '全心歸向你', x: 72, y: 682, fontSize: 12, font: 'cjk' },
+          { text: '永遠讚美你名直到永遠', x: 72, y: 664, fontSize: 12, font: 'cjk' },
+          { text: '阿們讚美主名直到永遠長存', x: 72, y: 646, fontSize: 12, font: 'cjk' },
+        ],
+      },
+    ]);
+    const lyricDoc = await parseLocalFile(makeFile(lyricPdf, 'lyrics.pdf'), undefined, {
+      category: 'sheet_music',
+    });
+    expect(lyricDoc.blocks.filter((b) => !b.skipped).map((b) => b.text)).toEqual([
+      '（一）主啊我愛你',
+      '全心歸向你',
+      '永遠讚美你名直到永遠',
+      '阿們讚美主名直到永遠長存',
+    ]);
+
+    // 2. 簡報逐步動畫 2 頁：第 1 頁為第 2 頁前綴 → 第 1 頁去重為 noise，只保留完整第 2 頁
+    const animSlidesPdf = buildPdfBytes([
+      {
+        ops: [
+          { text: 'Quarterly Engineering Review', x: 72, y: 720, fontSize: 22, font: 'bold' },
+          { text: '• Completed local PDF parsing', x: 72, y: 660, fontSize: 14, font: 'cjk' },
+        ],
+      },
+      {
+        ops: [
+          { text: 'Quarterly Engineering Review', x: 72, y: 720, fontSize: 22, font: 'bold' },
+          { text: '• Completed local PDF parsing', x: 72, y: 660, fontSize: 14, font: 'cjk' },
+          { text: '• Shipped adaptive speech prosody', x: 72, y: 630, fontSize: 14, font: 'cjk' },
+        ],
+      },
+    ]);
+    const animDoc = await parseLocalFile(makeFile(animSlidesPdf, 'anim-slides.pdf'), undefined, {
+      category: 'slides',
+    });
+    expect(animDoc.blocks.filter((b) => b.pageNumber === 1).every((b) => b.skipped && b.role === 'noise')).toBe(true);
+    expect(animDoc.blocks.filter((b) => !b.skipped).map((b) => b.text)).toEqual([
+      'Quarterly Engineering Review',
+      'Completed local PDF parsing',
+      'Shipped adaptive speech prosody',
     ]);
   });
 });

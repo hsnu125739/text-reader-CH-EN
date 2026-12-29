@@ -668,4 +668,158 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       ['footnote', true, '[1] 這是真實尾註一。'],
     ]);
   });
+
+  it('P7 DOCX 內建 Caption / TOC 樣式與 core.xml 作者 meta 區塊（預設跳過）', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+      </Types>`
+    );
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`
+    );
+    zip.file(
+      'docProps/core.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">
+        <dc:creator>王小明</dc:creator>
+        <dcterms:created>2026-12-01T10:00:00Z</dcterms:created>
+      </cp:coreProperties>`
+    );
+    zip.file(
+      'word/styles.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="paragraph" w:styleId="H1"><w:name w:val="Heading 1"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Cap"><w:name w:val="Caption"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Toc1"><w:name w:val="TOC 1"/></w:style>
+      </w:styles>`
+    );
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:pPr><w:pStyle w:val="H1"/></w:pPr><w:r><w:t>報告主標</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Toc1"/></w:pPr><w:r><w:t>目錄項目一</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Cap"/></w:pPr><w:r><w:t>系統架構圖說明</w:t></w:r></w:p>
+          <w:p><w:r><w:t>正文內容。</w:t></w:r></w:p>
+        </w:body>
+      </w:document>`
+    );
+    const doc = await parseLocalFile(
+      makeFile(await zip.generateAsync({ type: 'arraybuffer' }), 'meta-cap-toc.docx')
+    );
+    expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['h1', false, '報告主標'],
+      ['meta', true, '作者：王小明（2026-12-01）'],
+      ['toc', true, '目錄項目一'],
+      ['caption', false, '系統架構圖說明'],
+      ['body', false, '正文內容。'],
+    ]);
+  });
+
+  it('P7 HTML 支援 figcaption(caption)、doc-toc(toc)、短 aside(sidenote) 與 byline(meta)', () => {
+    const gdocHtml = `<!doctype html>
+      <html>
+        <head><title>語意測試 - Google 文件</title></head>
+        <body>
+          <h1>主標題</h1>
+          <nav role="doc-toc"><ul><li>第一章 簡介</li><li>第二章 方法</li></ul></nav>
+          <figure><figcaption>效能對照圖</figcaption></figure>
+          <aside>這是一段簡短旁註說明。</aside>
+          <aside><nav><a href="/">忽略含導覽的側欄</a></nav></aside>
+          <p>正文句子。</p>
+        </body>
+      </html>`;
+    const gdoc = parseFetchedHtml(
+      gdocHtml,
+      'gdoc',
+      'https://docs.google.com/document/d/p7/edit'
+    );
+    expect(gdoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['h1', false, '主標題'],
+      ['toc', true, '第一章 簡介'],
+      ['toc', true, '第二章 方法'],
+      ['caption', false, '效能對照圖'],
+      ['sidenote', false, '這是一段簡短旁註說明。'],
+      ['body', false, '正文句子。'],
+    ]);
+
+    const articleHtml = `<!doctype html>
+      <html>
+        <head><title>Author Byline Article</title></head>
+        <body>
+          <article>
+            <h1>Deep Reading Design</h1>
+            <p class="byline" rel="author">Jane Doe</p>
+            <p>Modern reading interfaces benefit greatly from structural metadata extracted cleanly from semantic HTML documents and presented thoughtfully to the user without cluttering spoken audio.</p>
+            <p>By preserving captions, side notes, and table of contents entries as distinct block roles, listeners can choose precisely the level of detail they prefer during each session.</p>
+          </article>
+        </body>
+      </html>`;
+    const webDoc = parseFetchedHtml(articleHtml, 'url', 'https://example.com/byline');
+    expect(webDoc.blocks.some((b) => b.role === 'meta' && b.skipped && b.text.includes('Jane Doe'))).toBe(true);
+  });
+
+  it('P7 EPUB3 nav / EPUB2 ncx 內建目錄升格章節標題並將目錄頁標記為 toc', async () => {
+    const zip = new JSZip();
+    zip.file('mimetype', 'application/epub+zip');
+    zip.file(
+      'META-INF/container.xml',
+      `<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    );
+    zip.file(
+      'OEBPS/content.opf',
+      `<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>EPUB目錄測試</dc:title></metadata>
+        <manifest>
+          <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+          <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+          <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine>
+          <itemref idref="toc"/>
+          <itemref idref="c1"/>
+        </spine>
+      </package>`
+    );
+    zip.file(
+      'OEBPS/nav.xhtml',
+      `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+        <nav epub:type="toc"><ol>
+          <li><a href="ch1.xhtml">序曲與起點</a><ol><li><a href="ch1.xhtml#s1">小節甲</a></li></ol></li>
+        </ol></nav>
+        <nav epub:type="landmarks"><ol><li><a epub:type="toc" href="toc.xhtml">目錄</a></li></ol></nav>
+      </body></html>`
+    );
+    zip.file(
+      'OEBPS/toc.xhtml',
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>目錄</p><p>序曲與起點</p></body></html>`
+    );
+    zip.file(
+      'OEBPS/ch1.xhtml',
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>序曲與起點</p><p>小節甲</p><p>章節正文。</p></body></html>`
+    );
+    const doc = await parseLocalFile(
+      makeFile(await zip.generateAsync({ type: 'arraybuffer' }), 'nav-test.epub')
+    );
+    expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['toc', true, '目錄'],
+      ['toc', true, '序曲與起點'],
+      ['h1', false, '序曲與起點'],
+      ['h2', false, '小節甲'],
+      ['body', false, '章節正文。'],
+    ]);
+  });
 });

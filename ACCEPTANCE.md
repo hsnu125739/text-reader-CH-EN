@@ -1,7 +1,7 @@
 # 文字朗讀器（中英文 PWA）— 驗收標準
 
 > 對應規格：[DESIGN.md](./DESIGN.md)  
-> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-15。
+> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-18。
 
 ---
 
@@ -132,3 +132,25 @@
 - **P0b 實測修正與防誤判**：涵蓋聖經全名冒號章節、千分位逗號與 `NT$`、`v2.1.0` 版本號、耗時、比分、評分斜線、序數羅馬數字、`2000年`、台灣單位、台灣市話／手機、代碼逐位讀、獨立大寫序號 `參`→`三`；且 `參加`/`參考`/`2026/01/05`/`10:30`/`I am` 均不誤改。
 - **詞典合併與純文字安全降級**：內建 4 筆同音詞條（`使徒行傳`、`帖撒羅尼迦`、`為人`、`重達`），支援使用者覆寫及 `replace` / `phoneme` / `sub`（`ssmlEnabled: false` 時 `phoneme` 安全略過、`replace` 照常生效）；變更詞典時中止預載並僅重合成受影響句。
 - **UI 與零額外字元成本**：閱讀頁「朗讀稿」檢視顯示具體規則原因（`edit.reason`）並提供行內「修正發音」表單；設定頁提供「發音詞典管理」（新增／刪除／清空自訂詞條、唯讀檢視內建詞條）；全黃金測試集計費字元增量為 **+0 字元**。
+
+## AC-16：細緻區塊角色、角色政策與朗讀模式（P6）
+- **型別與管線版本**：`CURRENT_PIPELINE_VERSION = 3`；`BlockRole` 新增 `verse` / `caption` / `sidenote` / `meta` / `toc`（共 14 角色）；`AiCleanRole` 維持既有 6 角色；`UserSettings.dialogueVoiceName` 預設 `''` 並支援 `migrateSettings` 遷移與 `SettingsDrawer` 選擇／清理。
+- **確定性偵測與 AI 節約**：`isDefaultSkippedRole()` 涵蓋 `noise | code | footnote | toc | meta`；`selectBlocksForAiClean` 略過已確認跳過區塊與 `verse`/`toc`/`meta`。
+- **動態選項與單一真相來源**：
+  - `reading.preset` 支援 `full` / `focused` / `skim`（僅標題）/ `verses_only`（僅經文；於不適用文件自動退回 `full`，不鎖死非經文文件）。
+  - 6 項 `role.*`（`verse` / `caption` / `footnote` / `code` / `sidenote` / `meta`）動態顯示；`announce` 僅於 `-s0` 以 `zhVoiceName` 唸中文提示。
+  - `isBlockIncludedByPolicy()` 確保非預設跳過角色手動 `skipped: true`（編輯模式「跳過此段」設 `roleSource: 'user'`）絕不被角色政策覆蓋。
+  - 預設 `DEFAULT_PROSODY_BY_ROLE.verse` 採輕量 `{ blockEndBreak: '320ms' }`（對既有經文綱目計費字元增量 **+0**），僅選 `soft` 時套用 `rate="90%"` 與前後停頓。
+- **SSML 與 UI 同步**：14 角色 × 3 語音等級皆通過 `DOMParser` well-formed 檢查且不對 `chirp3_hd` 送出 `pitch`；閱讀頁、切檔、設定變更、AI 整理、還原規則、重新分析後句子清單均即時同步。
+
+## AC-17：內建結構真值與跨格式序列驗證（P7）
+- **PDF 內建結構**：`getOutline()` 書籤樹鎖定 `h1`–`h3`（不受 60 字上限降級且不覆寫 `verse`/`noise`/`toc`）；`getStructTree()` 輔助標記 `H1`–`H6`/`Caption`/`Note`/`TOC`/`Artifact`（跳過 `bible_outline` 防雜訊）；直排還原過濾注音／著重號小字（`fontSize <= medianFontSize * 0.58`）。
+- **DOCX / HTML / EPUB**：DOCX 支援 `Caption`/`TOC` 樣式與 `docProps/core.xml` 作者／日期 `meta`（`skipped: true`）；HTML 支援 `<figcaption>` → `caption`、`<nav role="doc-toc">`/`.toc`/`#toc` → `toc`、短 `<aside>`（`<= 200` 字且無 `<nav>`/`<form>`）→ `sidenote`、Readability `byline` → `meta`；EPUB 支援 EPUB3 `nav` 與 EPUB2 `toc.ncx` 標題升格與目錄頁標記。
+- **序列驗證與短清單保護**：非 `bible_outline` 檢查 `第N章`/`Chapter N`/`N.`/`N.M` 標題跳號並標記 `outline_sequence_break`；冒號引導段後的連續短中文序號 `h2`（`<= 40` 字）自動降回 `body`。
+
+## AC-18：類別專屬韻律與閱讀稿提升（P8）
+- **歌譜（`sheet_music`）**：保留逐行節奏與跨和弦續接；朗讀稿層行首 `（一）`→`第一節，`，`（副）`/`副歌：`→`副歌，`（原文不變）；`sheet.repeatChorus` 預設 `false`，開啟後於各節後複製附加副歌句子（獨立 ID）；`body` 段末優先輸出 `blockEndBreak: '550ms'` 避免雙重 `<break>`。
+- **簡報（`slides`）**：相鄰動畫漸進重複頁自動去重僅保留最完整頁；`body` 條列停頓 `280ms`；`slides.announcePage` 預設 `false`，開啟時換頁首句加 `第N頁。` 與 `500ms` 停頓。
+- **小說／散文（`prose` + `dialogue`）**：裝飾分隔線（`***`/`---` 等）於前段末句標記 `sceneBreakAfter: true` 並輸出 `900ms` 停頓；`prose.dialogueProsody` 預設 `true`，引號對白套用 `{ beforeBreak: '160ms', afterBreak: '160ms', rate: '103%' }`（無 `pitch`，Chirp 3 相容）；設定 `dialogueVoiceName` 時自動切換聲線並推斷語系與等級。
+- **經文綱目（`bible_outline`）**：`bible.headingStyle` 預設 `'original'`（保留原樣並於序號後插入 `<break time="220ms"/>`），切換 `'spoken_level'` 時展開為 `第一大點，`／`第二中點，`／`第N小點，`；行首 `讀經：` 於朗讀稿層轉為 `本篇讀經：`（畫面原文不變）。
+- **合法性與測試**：全部 P8 SSML 均通過 `validateSsmlWellFormed`，並涵蓋對應單元測試與黃金測試集驗證。

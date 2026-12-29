@@ -9,11 +9,25 @@ export type SourceFormat =
   | 'paste';
 
 /** 目前解析管線版本號（供文件庫偵測舊版文件並提示重新分析） */
-export const CURRENT_PIPELINE_VERSION = 2;
+export const CURRENT_PIPELINE_VERSION = 3;
 
 export type LayoutDirection = 'horizontal' | 'vertical' | 'mixed';
 
-export type BlockRole = 'h1' | 'h2' | 'h3' | 'body' | 'quote' | 'noise' | 'code' | 'table' | 'footnote';
+export type BlockRole =
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'body'
+  | 'quote'
+  | 'noise'
+  | 'code'
+  | 'table'
+  | 'footnote'
+  | 'verse'
+  | 'caption'
+  | 'sidenote'
+  | 'meta'
+  | 'toc';
 
 export type DocCategory = 'prose' | 'academic' | 'sheet_music' | 'slides' | 'bible_outline';
 
@@ -91,7 +105,7 @@ export interface TextBlock {
   text: string;
   /** 來源頁碼（PDF / EPUB 有值） */
   pageNumber?: number;
-  /** true 表示朗讀時跳過（noise / code / footnote 預設為 true，使用者可手動切換） */
+  /** true 表示朗讀時跳過（noise / code / footnote / toc / meta 預設為 true，使用者可手動切換） */
   skipped: boolean;
   /** 角色最終來源（規則引擎、AI 決策或使用者手動指定） */
   roleSource?: 'rule' | 'ai' | 'user';
@@ -177,6 +191,8 @@ export interface SentenceItem {
   role: BlockRole;
   /** 若為段落最後一句則為 true，供 SSML 加上段落停頓 */
   isBlockEnd: boolean;
+  /** 若此句之後緊鄰場景分隔線（如 ***），於 SSML 輸出長留白停頓 */
+  sceneBreakAfter?: boolean;
   /** 依文字長度估算的朗讀秒數（供剩餘時間顯示） */
   estimatedSeconds: number;
 }
@@ -250,6 +266,8 @@ export interface UserSettings {
   defaultTier: VoiceTier;
   zhVoiceName: string;
   enVoiceName: string;
+  /** 對話第二聲線名稱（空字串表示無第二聲線，由 P8 接線） */
+  dialogueVoiceName: string;
   mixedLangMode: MixedLangMode;
   ssmlEnabled: boolean;
   /** 統合 AI 智慧整理開關（Gemini Decision 2 自動類別判定 + 手動區塊分類；關閉後僅套用通用規則） */
@@ -341,12 +359,14 @@ export const DEFAULT_SETTINGS: UserSettings = {
   defaultTier: 'wavenet',
   zhVoiceName: 'cmn-TW-Wavenet-A',
   enVoiceName: 'en-US-Wavenet-D',
+  dialogueVoiceName: '',
   mixedLangMode: 'auto_per_sentence',
   ssmlEnabled: true,
   aiAssistEnabled: true,
   perPageClassify: false,
   skipBibleCitations: false,
   readingOptions: {
+    'reading.preset': 'full',
     'bible.skipCitations': false,
     'bible.expandRefs': true,
     'speech.normalize': true,

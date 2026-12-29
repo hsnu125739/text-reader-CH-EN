@@ -67,10 +67,21 @@ function buildCjkToUnicodeCmap(charToCode: Map<string, number>): string {
   ].join('\n');
 }
 
+export interface PdfOutlineSpec {
+  title: string;
+  /** 1-indexed 頁碼 */
+  pageNumber: number;
+  children?: PdfOutlineSpec[];
+}
+
+export interface PdfBuildOptions {
+  outlines?: PdfOutlineSpec[];
+}
+
 /**
  * 根據頁面與繪字指令產生完整合法的 PDF 1.4 ArrayBuffer。
  */
-export function buildPdfBytes(pages: PdfPageSpec[]): ArrayBuffer {
+export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): ArrayBuffer {
   const charToCid = new Map<string, number>();
   // 使用可見字元碼 0x21..0xFE（避開控制字元 0x00..0x20）供 Type1 + ToUnicode CMap 精準映射
   let nextCid = 0x21;
@@ -159,7 +170,39 @@ export function buildPdfBytes(pages: PdfPageSpec[]): ArrayBuffer {
     pageIds.push(pageId);
   }
 
-  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  let outlinesId = 0;
+  if (options?.outlines && options.outlines.length > 0) {
+    outlinesId = addObj('');
+    const writeOutlineList = (items: PdfOutlineSpec[], parentId: number): { first: number; last: number; count: number } => {
+      const ids = items.map(() => addObj(''));
+      let totalCount = items.length;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const pageIdx = Math.max(0, Math.min(pageIds.length - 1, item.pageNumber - 1));
+        const parts = [
+          `/Title (${escapePdfLiteral(item.title)})`,
+          `/Parent ${parentId} 0 R`,
+          `/Dest [ ${pageIds[pageIdx]} 0 R /Fit ]`,
+        ];
+        if (i > 0) parts.push(`/Prev ${ids[i - 1]} 0 R`);
+        if (i < items.length - 1) parts.push(`/Next ${ids[i + 1]} 0 R`);
+        if (item.children && item.children.length > 0) {
+          const childInfo = writeOutlineList(item.children, ids[i]);
+          parts.push(`/First ${childInfo.first} 0 R`, `/Last ${childInfo.last} 0 R`, `/Count ${childInfo.count}`);
+          totalCount += childInfo.count;
+        }
+        objects[ids[i] - 1] = `<< ${parts.join(' ')} >>`;
+      }
+      return { first: ids[0], last: ids[ids.length - 1], count: totalCount };
+    };
+    const rootInfo = writeOutlineList(options.outlines, outlinesId);
+    objects[outlinesId - 1] =
+      `<< /Type /Outlines /First ${rootInfo.first} 0 R /Last ${rootInfo.last} 0 R /Count ${rootInfo.count} >>`;
+  }
+
+  objects[catalogId - 1] = outlinesId
+    ? `<< /Type /Catalog /Pages ${pagesId} 0 R /Outlines ${outlinesId} 0 R >>`
+    : `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
   objects[pagesId - 1] =
     `<< /Type /Pages /Kids [ ${pageIds.map((id) => `${id} 0 R`).join(' ')} ] /Count ${pageIds.length} >>`;
 
