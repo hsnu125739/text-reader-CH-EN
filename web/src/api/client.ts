@@ -3,6 +3,7 @@ import type {
   BlockRole,
   DocCategory,
   QuotaStatus,
+  TtsLanguageCode,
   VoiceTier,
 } from '@reader/shared';
 
@@ -25,7 +26,7 @@ export class ApiClientError extends Error {
 
 export interface VoiceOption {
   name: string;
-  languageCode: 'cmn-TW' | 'en-US';
+  languageCode: TtsLanguageCode;
   ssmlGender: string;
   tier: VoiceTier;
 }
@@ -46,7 +47,7 @@ export interface TtsRequest {
   inputType: 'ssml' | 'text';
   content: string;
   voiceName: string;
-  languageCode: 'cmn-TW' | 'en-US';
+  languageCode: TtsLanguageCode;
   tier: VoiceTier;
 }
 

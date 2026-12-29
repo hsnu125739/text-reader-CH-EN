@@ -15,7 +15,13 @@ const TIER_LABELS: Record<VoiceTier, string> = {
   chirp3_hd: 'Chirp 3: HD',
 };
 
-const FALLBACK_ZH_WAVENET = ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-TW-Wavenet-C'];
+const FALLBACK_ZH_TW_WAVENET = ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-TW-Wavenet-C'];
+const FALLBACK_ZH_CN_WAVENET = [
+  'cmn-CN-Wavenet-A',
+  'cmn-CN-Wavenet-B',
+  'cmn-CN-Wavenet-C',
+  'cmn-CN-Wavenet-D',
+];
 
 const FALLBACK_EN: Record<VoiceTier, string[]> = {
   wavenet: ['en-US-Wavenet-D', 'en-US-Wavenet-A', 'en-US-Wavenet-F'],
@@ -45,20 +51,56 @@ function formatBytes(bytes: number): string {
 export function resolveVoiceOptions(
   voices: VoiceOption[],
   tier: VoiceTier,
-  lang: 'cmn-TW' | 'en-US',
-): { options: string[]; fallbackUsed: boolean } {
-  const byLang = voices.filter((v) => v.languageCode === lang);
-  if (byLang.length > 0) {
-    const exact = byLang.filter((v) => v.tier === tier).map((v) => v.name);
-    if (exact.length > 0) {
-      return { options: exact, fallbackUsed: false };
+  lang: 'zh' | 'en-US',
+): { options: string[]; fallbackUsed: boolean; cnTierAvailable: boolean } {
+  if (lang === 'en-US') {
+    const byLang = voices.filter((v) => v.languageCode === 'en-US');
+    if (byLang.length > 0) {
+      const exact = byLang.filter((v) => v.tier === tier).map((v) => v.name);
+      if (exact.length > 0) {
+        return { options: exact, fallbackUsed: false, cnTierAvailable: false };
+      }
+      return { options: byLang.map((v) => v.name), fallbackUsed: true, cnTierAvailable: false };
     }
-    return { options: byLang.map((v) => v.name), fallbackUsed: true };
+    return { options: FALLBACK_EN[tier], fallbackUsed: false, cnTierAvailable: false };
   }
-  if (lang === 'cmn-TW') {
-    return { options: FALLBACK_ZH_WAVENET, fallbackUsed: tier !== 'wavenet' };
+
+  const tw = voices.filter((v) => v.languageCode === 'cmn-TW');
+  const cn = voices.filter((v) => v.languageCode === 'cmn-CN');
+  if (tw.length === 0 && cn.length === 0) {
+    return {
+      options: [...FALLBACK_ZH_TW_WAVENET, ...FALLBACK_ZH_CN_WAVENET],
+      fallbackUsed: tier !== 'wavenet',
+      cnTierAvailable: false,
+    };
   }
-  return { options: FALLBACK_EN[tier], fallbackUsed: false };
+
+  const twExact = tw.filter((v) => v.tier === tier).map((v) => v.name);
+  const cnExact = cn.filter((v) => v.tier === tier).map((v) => v.name);
+  const twFallback = tw.filter((v) => v.tier === 'wavenet').map((v) => v.name);
+  const cnFallback = cn.filter((v) => v.tier === 'wavenet').map((v) => v.name);
+
+  const twList =
+    twExact.length > 0
+      ? twExact
+      : twFallback.length > 0
+        ? twFallback
+        : tw.map((v) => v.name);
+  // 避免在繁中未提供所選等級時意外混入其他更高費率等級的簡中聲線
+  const cnList =
+    cnExact.length > 0
+      ? cnExact
+      : twExact.length === 0
+        ? cnFallback.length > 0
+          ? cnFallback
+          : cn.map((v) => v.name)
+        : [];
+
+  return {
+    options: [...twList, ...cnList],
+    fallbackUsed: twExact.length === 0,
+    cnTierAvailable: cnExact.length > 0,
+  };
 }
 
 export function reconcileVoiceSettings(
@@ -67,14 +109,16 @@ export function reconcileVoiceSettings(
 ): UserSettings {
   if (voices.length === 0) return settings;
   const zhNames = new Set(
-    voices.filter((v) => v.languageCode === 'cmn-TW').map((v) => v.name),
+    voices
+      .filter((v) => v.languageCode === 'cmn-TW' || v.languageCode === 'cmn-CN')
+      .map((v) => v.name),
   );
   const enNames = new Set(
     voices.filter((v) => v.languageCode === 'en-US').map((v) => v.name),
   );
   const nextZh =
     zhNames.size > 0 && !zhNames.has(settings.zhVoiceName)
-      ? resolveVoiceOptions(voices, settings.defaultTier, 'cmn-TW').options[0]
+      ? resolveVoiceOptions(voices, settings.defaultTier, 'zh').options[0]
       : settings.zhVoiceName;
   const nextEn =
     enNames.size > 0 && !enNames.has(settings.enVoiceName)
@@ -98,13 +142,15 @@ export function SettingsDrawer({
   cacheUsage,
   onClearCache,
 }: SettingsDrawerProps) {
-  const zh = resolveVoiceOptions(voices, settings.defaultTier, 'cmn-TW');
+  const zh = resolveVoiceOptions(voices, settings.defaultTier, 'zh');
   const en = resolveVoiceOptions(voices, settings.defaultTier, 'en-US');
   const zhOptions = zh.options;
+  const twOptions = zhOptions.filter((name) => name.startsWith('cmn-TW'));
+  const cnOptions = zhOptions.filter((name) => name.startsWith('cmn-CN'));
   const enOptions = en.options;
 
   const handleTierChange = (tier: VoiceTier) => {
-    const nextZhList = resolveVoiceOptions(voices, tier, 'cmn-TW').options;
+    const nextZhList = resolveVoiceOptions(voices, tier, 'zh').options;
     const nextEnList = resolveVoiceOptions(voices, tier, 'en-US').options;
     onChange({
       ...settings,
@@ -201,13 +247,26 @@ export function SettingsDrawer({
             value={zhOptions.includes(settings.zhVoiceName) ? settings.zhVoiceName : zhOptions[0]}
             onChange={(e) => onChange({ ...settings, zhVoiceName: e.target.value })}
           >
-            {zhOptions.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
+            {twOptions.length > 0 && (
+              <optgroup label="繁體中文（cmn-TW）">
+                {twOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </optgroup>
+            )}
+            {cnOptions.length > 0 && (
+              <optgroup label="簡體中文（cmn-CN・替代方案）">
+                {cnOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </optgroup>
+            )}
           </select>
           {zh.fallbackUsed && (
             <p className="field-hint">
-              GCP 繁體中文（cmn-TW）目前未提供 {TIER_LABELS[settings.defaultTier]}，已自動沿用可用的 WaveNet 聲線（不影響英文聲線）。
+              {zh.cnTierAvailable
+                ? `GCP 繁體中文（cmn-TW）目前未提供 ${TIER_LABELS[settings.defaultTier]}，已保留繁中 WaveNet，並提供簡體中文（cmn-CN）${TIER_LABELS[settings.defaultTier]} 作為替代方案。`
+                : `GCP 中文目前未提供 ${TIER_LABELS[settings.defaultTier]}，已列出可用的繁體／簡體中文 WaveNet 聲線（不影響英文聲線）。`}
             </p>
           )}
         </div>

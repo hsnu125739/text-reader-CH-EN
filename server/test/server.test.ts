@@ -689,6 +689,8 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
         voiceCalls++;
         return jsonResponse({
           voices: [
+            { name: 'cmn-CN-Neural2-A', languageCodes: ['cmn-CN'], ssmlGender: 'FEMALE' },
+            { name: 'cmn-CN-Wavenet-A', languageCodes: ['cmn-CN'], ssmlGender: 'FEMALE' },
             { name: 'cmn-TW-Wavenet-A', languageCodes: ['cmn-TW'], ssmlGender: 'FEMALE' },
             { name: 'cmn-TW-Chirp3-HD-Aoede', languageCodes: ['cmn-TW'], ssmlGender: 'FEMALE' },
             { name: 'ja-JP-Wavenet-A', languageCodes: ['ja-JP'], ssmlGender: 'FEMALE' },
@@ -731,7 +733,7 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
     assert.equal(sent.audioConfig.sampleRateHertz, 24000);
     assert.equal(res.headers.get('X-TTS-Chars-Charged'), String([...sent.input.ssml].length));
 
-    // Voices cached for 24h and filtered to cmn-TW/en-US supported tiers
+    // Voices cached for 24h and filtered to cmn-TW/cmn-CN/en-US supported tiers (cmn-TW before cmn-CN)
     const v1 = await app.request('/api/voices', { headers: AUTH_HEADERS });
     const v2 = await app.request('/api/voices', { headers: AUTH_HEADERS });
     assert.equal(v1.status, 200);
@@ -740,7 +742,7 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
     assert.equal(vData.source, 'gcp');
     assert.deepEqual(
       vData.voices.map((v) => v.name),
-      ['cmn-TW-Chirp3-HD-Aoede', 'cmn-TW-Wavenet-A']
+      ['cmn-TW-Chirp3-HD-Aoede', 'cmn-TW-Wavenet-A', 'cmn-CN-Neural2-A', 'cmn-CN-Wavenet-A']
     );
     assert.equal(tokenCalls, 1, 'OAuth token must be cached');
     assert.equal(voiceCalls, 1, 'Voices list must be cached');

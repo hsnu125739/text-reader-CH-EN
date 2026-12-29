@@ -1,4 +1,4 @@
-import type { VoiceTier } from '@reader/shared';
+import type { TtsLanguageCode, VoiceTier } from '@reader/shared';
 import { HttpError } from './errors.js';
 
 export interface ServiceAccountKey {
@@ -9,7 +9,7 @@ export interface ServiceAccountKey {
 
 export interface VoiceInfo {
   name: string;
-  languageCode: 'cmn-TW' | 'en-US';
+  languageCode: TtsLanguageCode;
   tier: VoiceTier;
   ssmlGender: string;
 }
@@ -33,10 +33,20 @@ const VOICES_ENDPOINT = 'https://texttospeech.googleapis.com/v1/voices';
 const VOICES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const encoder = new TextEncoder();
 
+const LANG_ORDER: Record<TtsLanguageCode, number> = {
+  'cmn-TW': 0,
+  'cmn-CN': 1,
+  'en-US': 2,
+};
+
 export const DEFAULT_VOICES: readonly VoiceInfo[] = [
   { name: 'cmn-TW-Wavenet-A', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'FEMALE' },
   { name: 'cmn-TW-Wavenet-B', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
   { name: 'cmn-TW-Wavenet-C', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-CN-Wavenet-A', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'FEMALE' },
+  { name: 'cmn-CN-Wavenet-B', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-CN-Wavenet-C', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-CN-Wavenet-D', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'FEMALE' },
   { name: 'en-US-Wavenet-D', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'MALE' },
   { name: 'en-US-Wavenet-F', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'FEMALE' },
   { name: 'en-US-Neural2-C', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'FEMALE' },
@@ -255,10 +265,9 @@ export class GcpTtsClient {
     for (const v of data.voices ?? []) {
       const tier = detectVoiceTier(v.name);
       if (!tier) continue;
-      const lang = v.languageCodes?.find((l) => l === 'cmn-TW' || l === 'en-US') as
-        | 'cmn-TW'
-        | 'en-US'
-        | undefined;
+      const lang = v.languageCodes?.find(
+        (l) => l === 'cmn-TW' || l === 'cmn-CN' || l === 'en-US'
+      ) as TtsLanguageCode | undefined;
       if (!lang) continue;
       filtered.push({
         name: v.name,
@@ -267,7 +276,11 @@ export class GcpTtsClient {
         ssmlGender: v.ssmlGender ?? 'NEUTRAL',
       });
     }
-    filtered.sort((a, b) => a.languageCode.localeCompare(b.languageCode) || a.name.localeCompare(b.name));
+    filtered.sort(
+      (a, b) =>
+        LANG_ORDER[a.languageCode] - LANG_ORDER[b.languageCode] ||
+        a.name.localeCompare(b.name)
+    );
     this.cachedVoices = { value: filtered, expiresAtMs: now + VOICES_CACHE_TTL_MS };
     return { voices: filtered, source: 'gcp' };
   }

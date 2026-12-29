@@ -59,6 +59,8 @@ export const DOC_CATEGORY_LABELS: Record<DocCategory, string> = DOC_CATEGORIES.r
 
 export type VoiceTier = 'wavenet' | 'neural2' | 'chirp3_hd';
 
+export type TtsLanguageCode = 'cmn-TW' | 'cmn-CN' | 'en-US';
+
 export type SentenceLang = 'zh' | 'en';
 
 export type MixedLangMode = 'auto_per_sentence' | 'document_primary';

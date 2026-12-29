@@ -1,6 +1,7 @@
 import type {
   DocumentRecord,
   SentenceItem,
+  TtsLanguageCode,
   UserSettings,
   VoiceTier,
 } from '@reader/shared';
@@ -14,7 +15,7 @@ import { getEffectiveCategory } from './rule-registry';
 export interface SpeakingPayload {
   inputType: 'ssml' | 'text';
   content: string;
-  languageCode: 'cmn-TW' | 'en-US';
+  languageCode: TtsLanguageCode;
 }
 
 export interface SpeakingPayloadOptions {
@@ -55,8 +56,9 @@ export function escapeXml(text: string): string {
 function resolveLanguageCode(
   sentence: SentenceItem,
   voiceName: string
-): 'cmn-TW' | 'en-US' {
+): TtsLanguageCode {
   if (voiceName.startsWith('cmn-TW')) return 'cmn-TW';
+  if (voiceName.startsWith('cmn-CN')) return 'cmn-CN';
   if (voiceName.startsWith('en-US')) return 'en-US';
   return sentence.lang === 'zh' ? 'cmn-TW' : 'en-US';
 }
