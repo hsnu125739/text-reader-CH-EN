@@ -5,7 +5,7 @@ export interface DialogProps {
   open: boolean;
   onClose: () => void;
   title: string;
-  variant?: 'modal' | 'drawer-left' | 'drawer-right';
+  variant?: 'modal' | 'drawer-right';
   children: ReactNode;
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   DOC_CATEGORY_LABELS,
   type BlockRole,
@@ -28,6 +28,8 @@ function formatPageRanges(pages: number[]): string {
   }
   return ranges.join('、');
 }
+
+const TOC_WIDE_QUERY = '(min-width: 1120px)';
 
 const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
   { value: 'h1', label: '主標題 H1' },
@@ -83,14 +85,45 @@ export function ReaderView({
   onSleepTimerChange,
   onDismissPlayerError,
 }: ReaderViewProps) {
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia(TOC_WIDE_QUERY).matches : false,
+  );
   const [tocOpen, setTocOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [expandedSkipped, setExpandedSkipped] = useState<Set<string>>(() => new Set());
   const [autoFollow, setAutoFollow] = useState(true);
 
+  const tocId = useId();
+  const tocBtnRef = useRef<HTMLButtonElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const playerRef = useRef<HTMLDivElement>(null);
+  const prevWideRef = useRef(isWide);
+
   const sentenceRefs = useRef(new Map<number, HTMLSpanElement>());
   const blockRefs = useRef(new Map<string, HTMLElement>());
   const programmaticScrollUntil = useRef(0);
+
+  useEffect(() => {
+    const mq = window.matchMedia(TOC_WIDE_QUERY);
+    const onChange = (e: MediaQueryListEvent) => {
+      const nextWide = e.matches;
+      setIsWide(nextWide);
+      // 視窗由寬縮窄時自動收合，避免突然彈出遮罩抽屜
+      if (prevWideRef.current && !nextWide) {
+        setTocOpen(false);
+      }
+      prevWideRef.current = nextWide;
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const handleTocClose = useCallback(() => {
+    setTocOpen(false);
+  }, []);
+
+  const inertTargets = useMemo(() => [headerRef, mainRef, playerRef], []);
 
   const sentencesByBlock = useMemo(() => {
     const map = new Map<string, Array<{ item: SentenceItem; pos: number }>>();
@@ -108,7 +141,8 @@ export function ReaderView({
     if (!el) return;
     programmaticScrollUntil.current = Date.now() + 900;
     const rect = el.getBoundingClientRect();
-    const targetTop = Math.max(0, window.scrollY + rect.top - window.innerHeight * 0.3);
+    const topOffset = Math.max(72, window.innerHeight * 0.25);
+    const targetTop = Math.max(0, window.scrollY + rect.top - topOffset);
     window.scrollTo({ top: targetTop, behavior: 'smooth' });
   }
 
@@ -159,25 +193,34 @@ export function ReaderView({
 
   return (
     <div className="reader-shell">
-      <header className="topbar">
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon"
-          onClick={onBack}
-          aria-label="返回書架"
-        >
-          <IconBack />
-        </button>
-        <h1 className="topbar-title">{doc.title}</h1>
-        <div className="topbar-actions">
+      <header ref={headerRef} className="topbar topbar--reader">
+        <div className="topbar-leading">
           <button
             type="button"
             className="btn btn-ghost btn-icon"
-            onClick={() => setTocOpen(true)}
+            onClick={onBack}
+            aria-label="返回書架"
+          >
+            <IconBack />
+          </button>
+          <span className="topbar-divider" aria-hidden="true" />
+        </div>
+        <div className="topbar-center">
+          <button
+            ref={tocBtnRef}
+            type="button"
+            className={`btn btn-icon${tocOpen ? ' btn-active' : ' btn-ghost'}`}
+            onClick={() => setTocOpen((v) => !v)}
             aria-label="章節目錄"
+            aria-expanded={tocOpen}
+            aria-controls={tocId}
+            title={tocOpen ? '收合章節目錄' : '開啟章節目錄'}
           >
             <IconList />
           </button>
+          <h1 className="topbar-title">{doc.title}</h1>
+        </div>
+        <div className="topbar-actions">
           <button
             type="button"
             className={`btn btn-sm${editMode ? ' btn-active' : ' btn-ghost'}`}
@@ -198,6 +241,21 @@ export function ReaderView({
           </button>
         </div>
       </header>
+
+      <div className={`reader-workspace${isWide && tocOpen ? ' reader-workspace--toc-open' : ''}`}>
+        <TocDrawer
+          id={tocId}
+          open={tocOpen}
+          isWide={isWide}
+          triggerRef={tocBtnRef}
+          inertTargets={inertTargets}
+          onClose={handleTocClose}
+          doc={doc}
+          currentBlockId={currentSentence?.blockId ?? null}
+          onJumpToBlock={handleJumpToBlock}
+        />
+
+        <main ref={mainRef} className="reader-main">
 
       <div className="reader-toolbar-sub">
         {doc.aiCleaned ? (
@@ -279,9 +337,14 @@ export function ReaderView({
 
       <article className="reader-article" aria-label={doc.title}>
         {doc.blocks.map((block) => {
+          const registerRef = (el: HTMLElement | null) => {
+            if (el) blockRefs.current.set(block.id, el);
+            else blockRefs.current.delete(block.id);
+          };
+
           if (editMode) {
             return (
-              <div className="edit-block" key={block.id}>
+              <div ref={registerRef} className="edit-block" key={block.id}>
                 <div className="edit-block-controls">
                   <select
                     className="select"
@@ -363,11 +426,6 @@ export function ReaderView({
                 })
               : block.text;
 
-          const registerRef = (el: HTMLElement | null) => {
-            if (el) blockRefs.current.set(block.id, el);
-            else blockRefs.current.delete(block.id);
-          };
-
           if (block.role === 'h1') {
             return (
               <h1 ref={registerRef} className="reader-block reader-block--h1" key={block.id}>
@@ -416,25 +474,21 @@ export function ReaderView({
           回到目前朗讀處
         </button>
       )}
+        </main>
+      </div>
 
-      <TocDrawer
-        open={tocOpen}
-        onClose={() => setTocOpen(false)}
-        doc={doc}
-        currentBlockId={currentSentence?.blockId ?? null}
-        onJumpToBlock={handleJumpToBlock}
-      />
-
-      <MiniPlayer
-        state={playerState}
-        totalSentences={doc.sentences.length}
-        onTogglePlay={onTogglePlay}
-        onPrev={onPrev}
-        onNext={onNext}
-        onRateChange={onRateChange}
-        onSleepTimerChange={onSleepTimerChange}
-        onDismissError={onDismissPlayerError}
-      />
+      <div ref={playerRef}>
+        <MiniPlayer
+          state={playerState}
+          totalSentences={doc.sentences.length}
+          onTogglePlay={onTogglePlay}
+          onPrev={onPrev}
+          onNext={onNext}
+          onRateChange={onRateChange}
+          onSleepTimerChange={onSleepTimerChange}
+          onDismissError={onDismissPlayerError}
+        />
+      </div>
     </div>
   );
 }
