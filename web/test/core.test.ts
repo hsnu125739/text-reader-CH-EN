@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '@reader/shared';
 import type { VoiceOption } from '../src/api/client';
 import {
+  buildVoiceGroups,
+  formatVoiceOptionLabel,
   reconcileVoiceSettings,
-  resolveVoiceOptions,
 } from '../src/components/SettingsDrawer';
 import {
   cleanTextForSpeech,
@@ -344,67 +345,69 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(emptyCiteRes).toBeNull();
   });
 
-  it('resolveVoiceOptions 與 reconcileVoiceSettings 支援 cmn-CN 替代方案且避免選用不存在的 cmn-TW Neural2／Chirp 3: HD 聲線', () => {
+  it('buildVoiceGroups、formatVoiceOptionLabel 與 reconcileVoiceSettings 依語系與等級分組並標註性別', () => {
     const gcpVoices: VoiceOption[] = [
       { name: 'cmn-TW-Wavenet-A', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'FEMALE' },
       { name: 'cmn-TW-Wavenet-B', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
       { name: 'cmn-CN-Wavenet-A', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'FEMALE' },
+      { name: 'cmn-CN-Chirp3-HD-Achernar', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
       { name: 'cmn-CN-Chirp3-HD-Aoede', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
+      { name: 'cmn-CN-Chirp3-HD-Kore', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
+      { name: 'cmn-CN-Chirp3-HD-Leda', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
+      { name: 'cmn-CN-Chirp3-HD-Charon', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
+      { name: 'cmn-CN-Chirp3-HD-Fenrir', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
+      { name: 'cmn-CN-Chirp3-HD-Puck', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
+      { name: 'cmn-CN-Chirp3-HD-Zubenelgenubi', languageCode: 'cmn-CN', tier: 'chirp3_hd', ssmlGender: 'MALE' },
       { name: 'en-US-Wavenet-D', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'MALE' },
       { name: 'en-US-Neural2-D', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'MALE' },
+      { name: 'en-US-Chirp3-HD-Achernar', languageCode: 'en-US', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
       { name: 'en-US-Chirp3-HD-Aoede', languageCode: 'en-US', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
+      { name: 'en-US-Chirp3-HD-Charon', languageCode: 'en-US', tier: 'chirp3_hd', ssmlGender: 'MALE' },
     ];
 
-    // 無 cmn-TW/cmn-CN Neural2 時：退回繁中／簡中 WaveNet，不混入 Chirp 3: HD
-    expect(resolveVoiceOptions(gcpVoices, 'neural2', 'zh')).toEqual({
-      options: ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-CN-Wavenet-A'],
-      fallbackUsed: true,
-      cnTierAvailable: false,
-    });
-    // 若存在 cmn-CN Neural2，則繁中保留 WaveNet 並提供簡中 Neural2 替代方案
-    const withCnNeural2: VoiceOption[] = [
-      ...gcpVoices,
-      { name: 'cmn-CN-Neural2-A', languageCode: 'cmn-CN', tier: 'neural2', ssmlGender: 'FEMALE' },
-    ];
-    expect(resolveVoiceOptions(withCnNeural2, 'neural2', 'zh')).toEqual({
-      options: ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-CN-Neural2-A'],
-      fallbackUsed: true,
-      cnTierAvailable: true,
-    });
-    // 選 Chirp 3: HD 時提供繁中 WaveNet ＋ 簡中 Chirp 3: HD
-    expect(resolveVoiceOptions(gcpVoices, 'chirp3_hd', 'zh')).toEqual({
-      options: ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-CN-Chirp3-HD-Aoede'],
-      fallbackUsed: true,
-      cnTierAvailable: true,
-    });
-    expect(resolveVoiceOptions(gcpVoices, 'neural2', 'en-US')).toEqual({
-      options: ['en-US-Neural2-D'],
-      fallbackUsed: false,
-      cnTierAvailable: false,
-    });
+    expect(formatVoiceOptionLabel(gcpVoices[0])).toBe('cmn-TW-Wavenet-A（女）');
+    expect(formatVoiceOptionLabel(gcpVoices[1])).toBe('cmn-TW-Wavenet-B（男）');
 
-    // 離線空清單時列出繁中／簡中 WaveNet 備援，不回傳不存在的假 cmn-TW 聲線
-    expect(resolveVoiceOptions([], 'neural2', 'zh')).toEqual({
-      options: [
-        'cmn-TW-Wavenet-A',
-        'cmn-TW-Wavenet-B',
-        'cmn-TW-Wavenet-C',
-        'cmn-CN-Wavenet-A',
-        'cmn-CN-Wavenet-B',
-        'cmn-CN-Wavenet-C',
-        'cmn-CN-Wavenet-D',
-      ],
-      fallbackUsed: true,
-      cnTierAvailable: false,
-    });
-    expect(resolveVoiceOptions([], 'chirp3_hd', 'zh').options).not.toContain(
-      'cmn-TW-Chirp3-HD-Aoede'
-    );
+    const zhGroups = buildVoiceGroups(gcpVoices, 'zh');
+    expect(zhGroups.map((g) => g.label)).toEqual([
+      '繁體中文・WaveNet（基本）',
+      '簡體中文・WaveNet（基本）',
+      '簡體中文・Chirp 3（最自然）',
+    ]);
+    expect(zhGroups[2].voices.map((v) => v.name)).toEqual([
+      'cmn-CN-Chirp3-HD-Aoede',
+      'cmn-CN-Chirp3-HD-Kore',
+      'cmn-CN-Chirp3-HD-Leda',
+      'cmn-CN-Chirp3-HD-Charon',
+      'cmn-CN-Chirp3-HD-Fenrir',
+      'cmn-CN-Chirp3-HD-Puck',
+    ]);
+
+    const enGroups = buildVoiceGroups(gcpVoices, 'en-US');
+    expect(enGroups.map((g) => g.label)).toEqual([
+      'WaveNet（基本）',
+      'Neural2（進階）',
+      'Chirp 3（最自然）',
+    ]);
+    expect(enGroups[2].voices.map((v) => v.name)).toEqual([
+      'en-US-Chirp3-HD-Aoede',
+      'en-US-Chirp3-HD-Charon',
+    ]);
+
+    // 離線空清單時仍提供含性別的備援分組，且不得出現不存在的 cmn-TW Neural2／Chirp 3 假聲線
+    const fallbackZh = buildVoiceGroups([], 'zh');
+    expect(fallbackZh.map((g) => g.label)).toEqual([
+      '繁體中文・WaveNet（基本）',
+      '簡體中文・WaveNet（基本）',
+    ]);
+    expect(formatVoiceOptionLabel(fallbackZh[0].voices[0])).toBe('cmn-TW-Wavenet-A（女）');
+    const fallbackZhNames = fallbackZh.flatMap((g) => g.voices.map((v) => v.name));
+    expect(fallbackZhNames).not.toContain('cmn-TW-Neural2-A');
+    expect(fallbackZhNames).not.toContain('cmn-TW-Chirp3-HD-Aoede');
 
     // 自動修正已存進 IndexedDB 的無效 cmn-TW-Neural2-A，同時保留有效 en-US-Neural2-D
     const broken = {
       ...DEFAULT_SETTINGS,
-      defaultTier: 'neural2' as const,
       zhVoiceName: 'cmn-TW-Neural2-A',
       enVoiceName: 'en-US-Neural2-D',
     };
@@ -413,14 +416,20 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(fixed.enVoiceName).toBe('en-US-Neural2-D');
     expect(reconcileVoiceSettings(fixed, gcpVoices)).toBe(fixed);
 
-    // 已選用的有效 cmn-CN-* 替代聲線不應被重寫回 cmn-TW
+    // 保留精選 cmn-CN-Chirp3-HD-Aoede，校正被刪減的 cmn-CN-Chirp3-HD-Achernar
     const chosenCn = {
       ...DEFAULT_SETTINGS,
-      defaultTier: 'chirp3_hd' as const,
       zhVoiceName: 'cmn-CN-Chirp3-HD-Aoede',
       enVoiceName: 'en-US-Chirp3-HD-Aoede',
     };
     expect(reconcileVoiceSettings(chosenCn, gcpVoices)).toBe(chosenCn);
+
+    const removedCn = {
+      ...DEFAULT_SETTINGS,
+      zhVoiceName: 'cmn-CN-Chirp3-HD-Achernar',
+      enVoiceName: 'en-US-Chirp3-HD-Aoede',
+    };
+    expect(reconcileVoiceSettings(removedCn, gcpVoices).zhVoiceName).toBe('cmn-TW-Wavenet-A');
   });
 
   it('selectBlocksForAiClean 跳過明確區塊與長正文、去重關鍵候選並正確展開決策', () => {

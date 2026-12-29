@@ -9,25 +9,43 @@ import type { VoiceOption } from '../api/client';
 import { Dialog } from './Dialog';
 import { IconMoon, IconSun } from './icons';
 
+const TIER_ORDER: readonly VoiceTier[] = ['wavenet', 'neural2', 'chirp3_hd'];
+
 const TIER_LABELS: Record<VoiceTier, string> = {
-  wavenet: 'WaveNet',
-  neural2: 'Neural2',
-  chirp3_hd: 'Chirp 3: HD',
+  wavenet: 'WaveNet（基本）',
+  neural2: 'Neural2（進階）',
+  chirp3_hd: 'Chirp 3（最自然）',
 };
 
-const FALLBACK_ZH_TW_WAVENET = ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-TW-Wavenet-C'];
-const FALLBACK_ZH_CN_WAVENET = [
-  'cmn-CN-Wavenet-A',
-  'cmn-CN-Wavenet-B',
-  'cmn-CN-Wavenet-C',
-  'cmn-CN-Wavenet-D',
+const CURATED_CHIRP3_SUFFIXES = [
+  'Aoede',
+  'Kore',
+  'Leda',
+  'Charon',
+  'Fenrir',
+  'Puck',
+] as const;
+
+const FALLBACK_VOICES: readonly VoiceOption[] = [
+  { name: 'cmn-TW-Wavenet-A', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'FEMALE' },
+  { name: 'cmn-TW-Wavenet-B', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-TW-Wavenet-C', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-CN-Wavenet-A', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'FEMALE' },
+  { name: 'cmn-CN-Wavenet-B', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-CN-Wavenet-C', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'cmn-CN-Wavenet-D', languageCode: 'cmn-CN', tier: 'wavenet', ssmlGender: 'FEMALE' },
+  { name: 'en-US-Wavenet-D', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'MALE' },
+  { name: 'en-US-Wavenet-F', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'FEMALE' },
+  { name: 'en-US-Neural2-D', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'MALE' },
+  { name: 'en-US-Neural2-F', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'FEMALE' },
+  { name: 'en-US-Chirp3-HD-Aoede', languageCode: 'en-US', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
+  { name: 'en-US-Chirp3-HD-Charon', languageCode: 'en-US', tier: 'chirp3_hd', ssmlGender: 'MALE' },
 ];
 
-const FALLBACK_EN: Record<VoiceTier, string[]> = {
-  wavenet: ['en-US-Wavenet-D', 'en-US-Wavenet-A', 'en-US-Wavenet-F'],
-  neural2: ['en-US-Neural2-D', 'en-US-Neural2-A', 'en-US-Neural2-F'],
-  chirp3_hd: ['en-US-Chirp3-HD-Aoede', 'en-US-Chirp3-HD-Charon'],
-};
+export interface VoiceOptionGroup {
+  label: string;
+  voices: VoiceOption[];
+}
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -48,59 +66,66 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function resolveVoiceOptions(
+export function formatVoiceOptionLabel(
+  voice: Pick<VoiceOption, 'name' | 'ssmlGender'>,
+): string {
+  if (voice.ssmlGender === 'FEMALE') return `${voice.name}（女）`;
+  if (voice.ssmlGender === 'MALE') return `${voice.name}（男）`;
+  return voice.name;
+}
+
+function curateChirp3(list: VoiceOption[]): VoiceOption[] {
+  const picked: VoiceOption[] = [];
+  for (const suffix of CURATED_CHIRP3_SUFFIXES) {
+    const match = list.find((v) => v.name.endsWith(`-${suffix}`));
+    if (match) picked.push(match);
+  }
+  return picked.length > 0 ? picked : list.slice(0, 6);
+}
+
+export function buildVoiceGroups(
   voices: VoiceOption[],
-  tier: VoiceTier,
   lang: 'zh' | 'en-US',
-): { options: string[]; fallbackUsed: boolean; cnTierAvailable: boolean } {
+): VoiceOptionGroup[] {
   if (lang === 'en-US') {
-    const byLang = voices.filter((v) => v.languageCode === 'en-US');
-    if (byLang.length > 0) {
-      const exact = byLang.filter((v) => v.tier === tier).map((v) => v.name);
-      if (exact.length > 0) {
-        return { options: exact, fallbackUsed: false, cnTierAvailable: false };
-      }
-      return { options: byLang.map((v) => v.name), fallbackUsed: true, cnTierAvailable: false };
+    const raw = voices.filter((v) => v.languageCode === 'en-US');
+    const source =
+      raw.length > 0 ? raw : FALLBACK_VOICES.filter((v) => v.languageCode === 'en-US');
+    return TIER_ORDER.map((tier) => {
+      const matched = source.filter((v) => v.tier === tier);
+      return {
+        label: TIER_LABELS[tier],
+        voices: tier === 'chirp3_hd' ? curateChirp3(matched) : matched,
+      };
+    }).filter((g) => g.voices.length > 0);
+  }
+
+  const rawZh = voices.filter(
+    (v) => v.languageCode === 'cmn-TW' || v.languageCode === 'cmn-CN',
+  );
+  const source =
+    rawZh.length > 0
+      ? rawZh
+      : FALLBACK_VOICES.filter(
+          (v) => v.languageCode === 'cmn-TW' || v.languageCode === 'cmn-CN',
+        );
+  const locales: Array<{ code: 'cmn-TW' | 'cmn-CN'; label: string }> = [
+    { code: 'cmn-TW', label: '繁體中文' },
+    { code: 'cmn-CN', label: '簡體中文' },
+  ];
+  const groups: VoiceOptionGroup[] = [];
+  for (const loc of locales) {
+    const byLoc = source.filter((v) => v.languageCode === loc.code);
+    for (const tier of TIER_ORDER) {
+      const matched = byLoc.filter((v) => v.tier === tier);
+      if (matched.length === 0) continue;
+      groups.push({
+        label: `${loc.label}・${TIER_LABELS[tier]}`,
+        voices: tier === 'chirp3_hd' ? curateChirp3(matched) : matched,
+      });
     }
-    return { options: FALLBACK_EN[tier], fallbackUsed: false, cnTierAvailable: false };
   }
-
-  const tw = voices.filter((v) => v.languageCode === 'cmn-TW');
-  const cn = voices.filter((v) => v.languageCode === 'cmn-CN');
-  if (tw.length === 0 && cn.length === 0) {
-    return {
-      options: [...FALLBACK_ZH_TW_WAVENET, ...FALLBACK_ZH_CN_WAVENET],
-      fallbackUsed: tier !== 'wavenet',
-      cnTierAvailable: false,
-    };
-  }
-
-  const twExact = tw.filter((v) => v.tier === tier).map((v) => v.name);
-  const cnExact = cn.filter((v) => v.tier === tier).map((v) => v.name);
-  const twFallback = tw.filter((v) => v.tier === 'wavenet').map((v) => v.name);
-  const cnFallback = cn.filter((v) => v.tier === 'wavenet').map((v) => v.name);
-
-  const twList =
-    twExact.length > 0
-      ? twExact
-      : twFallback.length > 0
-        ? twFallback
-        : tw.map((v) => v.name);
-  // 避免在繁中未提供所選等級時意外混入其他更高費率等級的簡中聲線
-  const cnList =
-    cnExact.length > 0
-      ? cnExact
-      : twExact.length === 0
-        ? cnFallback.length > 0
-          ? cnFallback
-          : cn.map((v) => v.name)
-        : [];
-
-  return {
-    options: [...twList, ...cnList],
-    fallbackUsed: twExact.length === 0,
-    cnTierAvailable: cnExact.length > 0,
-  };
+  return groups;
 }
 
 export function reconcileVoiceSettings(
@@ -108,21 +133,19 @@ export function reconcileVoiceSettings(
   voices: VoiceOption[],
 ): UserSettings {
   if (voices.length === 0) return settings;
-  const zhNames = new Set(
-    voices
-      .filter((v) => v.languageCode === 'cmn-TW' || v.languageCode === 'cmn-CN')
-      .map((v) => v.name),
+  const zhOptions = buildVoiceGroups(voices, 'zh').flatMap((g) =>
+    g.voices.map((v) => v.name),
   );
-  const enNames = new Set(
-    voices.filter((v) => v.languageCode === 'en-US').map((v) => v.name),
+  const enOptions = buildVoiceGroups(voices, 'en-US').flatMap((g) =>
+    g.voices.map((v) => v.name),
   );
   const nextZh =
-    zhNames.size > 0 && !zhNames.has(settings.zhVoiceName)
-      ? resolveVoiceOptions(voices, settings.defaultTier, 'zh').options[0]
+    zhOptions.length > 0 && !zhOptions.includes(settings.zhVoiceName)
+      ? zhOptions[0]
       : settings.zhVoiceName;
   const nextEn =
-    enNames.size > 0 && !enNames.has(settings.enVoiceName)
-      ? resolveVoiceOptions(voices, settings.defaultTier, 'en-US').options[0]
+    enOptions.length > 0 && !enOptions.includes(settings.enVoiceName)
+      ? enOptions[0]
       : settings.enVoiceName;
   if (nextZh === settings.zhVoiceName && nextEn === settings.enVoiceName) {
     return settings;
@@ -142,27 +165,10 @@ export function SettingsDrawer({
   cacheUsage,
   onClearCache,
 }: SettingsDrawerProps) {
-  const zh = resolveVoiceOptions(voices, settings.defaultTier, 'zh');
-  const en = resolveVoiceOptions(voices, settings.defaultTier, 'en-US');
-  const zhOptions = zh.options;
-  const twOptions = zhOptions.filter((name) => name.startsWith('cmn-TW'));
-  const cnOptions = zhOptions.filter((name) => name.startsWith('cmn-CN'));
-  const enOptions = en.options;
-
-  const handleTierChange = (tier: VoiceTier) => {
-    const nextZhList = resolveVoiceOptions(voices, tier, 'zh').options;
-    const nextEnList = resolveVoiceOptions(voices, tier, 'en-US').options;
-    onChange({
-      ...settings,
-      defaultTier: tier,
-      zhVoiceName: nextZhList.includes(settings.zhVoiceName)
-        ? settings.zhVoiceName
-        : nextZhList[0],
-      enVoiceName: nextEnList.includes(settings.enVoiceName)
-        ? settings.enVoiceName
-        : nextEnList[0],
-    });
-  };
+  const zhGroups = buildVoiceGroups(voices, 'zh');
+  const enGroups = buildVoiceGroups(voices, 'en-US');
+  const zhOptions = zhGroups.flatMap((g) => g.voices.map((v) => v.name));
+  const enOptions = enGroups.flatMap((g) => g.voices.map((v) => v.name));
 
   return (
     <Dialog open={open} onClose={onClose} title="閱讀與語音設定" variant="drawer-right">
@@ -226,20 +232,6 @@ export function SettingsDrawer({
       <section className="settings-section">
         <h3 className="settings-heading">語音與混讀</h3>
         <div className="field">
-          <label htmlFor="tier-select" className="field-label">語音等級</label>
-          <select
-            id="tier-select"
-            className="select"
-            value={settings.defaultTier}
-            onChange={(e) => handleTierChange(e.target.value as VoiceTier)}
-          >
-            <option value="wavenet">WaveNet（免費額度最高）</option>
-            <option value="neural2">Neural2（自然度進階）</option>
-            <option value="chirp3_hd">Chirp 3: HD（高傳真）</option>
-          </select>
-        </div>
-
-        <div className="field">
           <label htmlFor="zh-voice-select" className="field-label">中文聲線</label>
           <select
             id="zh-voice-select"
@@ -247,28 +239,19 @@ export function SettingsDrawer({
             value={zhOptions.includes(settings.zhVoiceName) ? settings.zhVoiceName : zhOptions[0]}
             onChange={(e) => onChange({ ...settings, zhVoiceName: e.target.value })}
           >
-            {twOptions.length > 0 && (
-              <optgroup label="繁體中文（cmn-TW）">
-                {twOptions.map((name) => (
-                  <option key={name} value={name}>{name}</option>
+            {zhGroups.map((group) => (
+              <optgroup key={group.label} label={group.label}>
+                {group.voices.map((voice) => (
+                  <option key={voice.name} value={voice.name}>
+                    {formatVoiceOptionLabel(voice)}
+                  </option>
                 ))}
               </optgroup>
-            )}
-            {cnOptions.length > 0 && (
-              <optgroup label="簡體中文（cmn-CN・替代方案）">
-                {cnOptions.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </optgroup>
-            )}
+            ))}
           </select>
-          {zh.fallbackUsed && (
-            <p className="field-hint">
-              {zh.cnTierAvailable
-                ? `GCP 繁體中文（cmn-TW）目前未提供 ${TIER_LABELS[settings.defaultTier]}，已保留繁中 WaveNet，並提供簡體中文（cmn-CN）${TIER_LABELS[settings.defaultTier]} 作為替代方案。`
-                : `GCP 中文目前未提供 ${TIER_LABELS[settings.defaultTier]}，已列出可用的繁體／簡體中文 WaveNet 聲線（不影響英文聲線）。`}
-            </p>
-          )}
+          <p className="field-hint">
+            各聲線依所屬等級計入對應的每月免費額度（WaveNet 400 萬字、Chirp 3 與 Neural2 各 100 萬字）。
+          </p>
         </div>
 
         <div className="field">
@@ -279,8 +262,14 @@ export function SettingsDrawer({
             value={enOptions.includes(settings.enVoiceName) ? settings.enVoiceName : enOptions[0]}
             onChange={(e) => onChange({ ...settings, enVoiceName: e.target.value })}
           >
-            {enOptions.map((name) => (
-              <option key={name} value={name}>{name}</option>
+            {enGroups.map((group) => (
+              <optgroup key={group.label} label={group.label}>
+                {group.voices.map((voice) => (
+                  <option key={voice.name} value={voice.name}>
+                    {formatVoiceOptionLabel(voice)}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>
