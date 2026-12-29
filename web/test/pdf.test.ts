@@ -657,4 +657,31 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       ['h2', '四 『沒有義人，連一個也沒有；』——10節。'],
     ]);
   });
+
+  it('bible_outline：整頁唯一最左緣短標題（參）不誤判滿行而與下一行合併，且前段末行維持同段', async () => {
+    const ops: PdfTextDrawOp[] = [
+      { text: '壹 羅馬書啟示在創造裏的神：', x: 36, y: 780, fontSize: 12, font: 'cjk' },
+      { text: '感謝神給我們永遠的歷史，也感謝神給我們永遠的定命。這永遠是真實的，這是永遠有', x: 96, y: 760, fontSize: 12, font: 'cjk' },
+      { text: '的可以感謝的事。甚至一早醒來就說：『神，謝謝你賜給我新的一天。謝謝你，今天我還有', x: 72, y: 744, fontSize: 12, font: 'cjk' },
+      { text: '氣息。』這就是約束的路。我就是被這一小點感動。就是在論定罪的這一段裏，神也呈現約', x: 72, y: 728, fontSize: 12, font: 'cjk' },
+      { text: '束的路。', x: 72, y: 712, fontSize: 12, font: 'cjk' },
+      { text: '參 羅馬書啟示在救贖裏的神：', x: 36, y: 690, fontSize: 12, font: 'cjk' },
+      { text: '第叄大點，羅馬書啓示在救贖裏的神。救贖裏的神。', x: 88, y: 674, fontSize: 12, font: 'cjk' },
+      { text: '一 神的定罪暴露人需要救恩；公義的神要拯救有罪的人，就需要救贖。', x: 48, y: 658, fontSize: 12, font: 'cjk' },
+    ];
+    const doc = await parseLocalFile(makeFile(buildPdfBytes([{ ops }]), 'outline-page5.pdf'), undefined, {
+      category: 'bible_outline',
+    });
+    const active = doc.blocks.filter((b) => !b.skipped);
+    expect(active.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '壹 羅馬書啟示在創造裏的神：'],
+      [
+        'body',
+        '感謝神給我們永遠的歷史，也感謝神給我們永遠的定命。這永遠是真實的，這是永遠有的可以感謝的事。甚至一早醒來就說：『神，謝謝你賜給我新的一天。謝謝你，今天我還有氣息。』這就是約束的路。我就是被這一小點感動。就是在論定罪的這一段裏，神也呈現約束的路。',
+      ],
+      ['h1', '參 羅馬書啟示在救贖裏的神：'],
+      ['body', '第叄大點，羅馬書啓示在救贖裏的神。救贖裏的神。'],
+      ['h2', '一 神的定罪暴露人需要救恩；公義的神要拯救有罪的人，就需要救贖。'],
+    ]);
+  });
 });

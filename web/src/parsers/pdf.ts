@@ -938,10 +938,9 @@ function assembleBlocks(
     (l) => !l.isNoise && l.category === 'bible_outline'
   )?.pageNumber;
 
-  // 計算每種 (page, colId) 的左緣基準、行長基準（第 75 百分位）與右緣基準（僅計未縮排左緣橫排行，第 75 百分位）
+  // 計算每種 (page, colId) 的行長基準（第 75 百分位）與右緣基準（第 85 百分位）
   const colLengths = new Map<string, number[]>();
   const colRightEdges = new Map<string, number[]>();
-  const colMinX = new Map<string, number>();
   for (const line of lines) {
     if (line.isNoise || line.layout !== 'horizontal') continue;
     const key = `${line.pageNumber}:${line.colId}`;
@@ -951,22 +950,14 @@ function assembleBlocks(
       colLengths.set(key, arr);
     }
     arr.push(line.text.length);
-    const prevMin = colMinX.get(key);
-    if (prevMin === undefined || line.x < prevMin) {
-      colMinX.set(key, line.x);
+    if (line.width > 0) {
+      let edges = colRightEdges.get(key);
+      if (!edges) {
+        edges = [];
+        colRightEdges.set(key, edges);
+      }
+      edges.push(line.x + line.width);
     }
-  }
-  for (const line of lines) {
-    if (line.isNoise || line.layout !== 'horizontal' || line.width <= 0) continue;
-    const key = `${line.pageNumber}:${line.colId}`;
-    const minX = colMinX.get(key);
-    if (minX === undefined || line.x > minX + line.fontSize * 0.8) continue;
-    let edges = colRightEdges.get(key);
-    if (!edges) {
-      edges = [];
-      colRightEdges.set(key, edges);
-    }
-    edges.push(line.x + line.width);
   }
 
   const colRefLen = new Map<string, number>();
@@ -979,21 +970,19 @@ function assembleBlocks(
   const colRightEdge = new Map<string, number>();
   for (const [key, arr] of colRightEdges) {
     const sorted = [...arr].sort((a, b) => a - b);
-    const p75 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
-    colRightEdge.set(key, p75);
+    const p85 = sorted[Math.floor((sorted.length - 1) * 0.85)];
+    colRightEdge.set(key, p85);
   }
 
   const isLineFilled = (line: PageLine): boolean => {
     if (line.layout === 'vertical') return true;
     const key = `${line.pageNumber}:${line.colId}`;
     const rightEdge = colRightEdge.get(key);
-    const reachedRight =
-      rightEdge !== undefined &&
-      line.width > 0 &&
-      line.x + line.width >= rightEdge - Math.max(line.fontSize * 2.5, 22);
+    if (rightEdge !== undefined && line.width > 0) {
+      return line.x + line.width >= rightEdge - Math.max(line.fontSize * 2.5, 22);
+    }
     const refLen = colRefLen.get(key) ?? 0;
-    const nearRefLen = refLen === 0 || line.text.length >= refLen * 0.78;
-    return reachedRight || nearRefLen;
+    return refLen === 0 || line.text.length >= refLen * 0.78;
   };
 
   const isFirstLineIndent = (idx: number): boolean => {
