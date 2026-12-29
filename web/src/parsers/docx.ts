@@ -1,7 +1,447 @@
+import JSZip from 'jszip';
 import mammoth from 'mammoth';
-import type { ParseResult } from '@reader/shared';
+import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
 import { extractBlocksFromElement } from './html';
 import { stripFileExtension } from './txt';
+
+const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const QUOTE_STYLE_NAME_RE = /^(?:經文|引文|強調引文|Quote|Intense Quote)$/i;
+const SKIP_XML_ELEMENTS = new Set(['del', 'instrText', 'fldChar', 'pPr', 'rPr']);
+const CHINESE_LEGAL_DIGITS = ['零', '壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖'];
+const CHINESE_SIMPLE_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const HEAVENLY_STEMS = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
+const EARTHLY_BRANCHES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
+const ROMAN_NUMERALS: readonly [number, string][] = [
+  [1000, 'M'],
+  [900, 'CM'],
+  [500, 'D'],
+  [400, 'CD'],
+  [100, 'C'],
+  [90, 'XC'],
+  [50, 'L'],
+  [40, 'XL'],
+  [10, 'X'],
+  [9, 'IX'],
+  [5, 'V'],
+  [4, 'IV'],
+  [1, 'I'],
+];
+
+interface StyleDef {
+  name?: string;
+  basedOn?: string;
+  numId?: string;
+  ilvl?: number;
+  outlineLvl?: number;
+}
+
+interface LvlDef {
+  start: number;
+  numFmt: string;
+  lvlText: string;
+  lvlRestart?: number;
+}
+
+interface NumDef {
+  abstractNumId: string;
+  startOverrides: Map<number, number>;
+}
+
+interface DocxParagraphMeta {
+  text: string;
+  listPrefix: string;
+  inferredRole: BlockRole | null;
+}
+
+function getWAttr(el: Element | null, local: string): string | undefined {
+  if (!el) return undefined;
+  if (el.hasAttribute(`w:${local}`)) return el.getAttribute(`w:${local}`) ?? undefined;
+  if (el.hasAttributeNS(W_NS, local)) return el.getAttributeNS(W_NS, local) ?? undefined;
+  return undefined;
+}
+
+function firstChildByLocal(el: Element | null, local: string): Element | null {
+  if (!el) return null;
+  for (const child of Array.from(el.children)) {
+    if (child.localName === local) return child;
+  }
+  return null;
+}
+
+function childrenByLocal(el: Element | null, local: string): Element[] {
+  if (!el) return [];
+  return Array.from(el.children).filter((child) => child.localName === local);
+}
+
+function parseIntAttr(val: string | undefined): number | undefined {
+  if (val === undefined) return undefined;
+  const n = Number.parseInt(val, 10);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function formatAlpha(n: number, upper: boolean): string {
+  if (n <= 0) return '';
+  const base = upper ? 65 : 97;
+  let x = n;
+  let out = '';
+  while (x > 0) {
+    x--;
+    out = String.fromCharCode(base + (x % 26)) + out;
+    x = Math.floor(x / 26);
+  }
+  return out;
+}
+
+function formatRoman(n: number, upper: boolean): string {
+  if (n <= 0) return '';
+  let rem = n;
+  let out = '';
+  for (const [value, symbol] of ROMAN_NUMERALS) {
+    while (rem >= value) {
+      out += symbol;
+      rem -= value;
+    }
+  }
+  return upper ? out : out.toLowerCase();
+}
+
+function formatChineseCount(n: number, digits: readonly string[], ten: string, hundred: string): string {
+  if (n <= 0) return '';
+  if (n < 10) return digits[n];
+  if (n < 100) {
+    const t = Math.floor(n / 10);
+    const o = n % 10;
+    return `${t === 1 ? '' : digits[t]}${ten}${o === 0 ? '' : digits[o]}`;
+  }
+  if (n < 1000) {
+    const h = Math.floor(n / 100);
+    const rem = n % 100;
+    if (rem === 0) return `${digits[h]}${hundred}`;
+    if (rem < 10) return `${digits[h]}${hundred}${digits[0]}${digits[rem]}`;
+    const t = Math.floor(rem / 10);
+    const o = rem % 10;
+    return `${digits[h]}${hundred}${digits[t]}${ten}${o === 0 ? '' : digits[o]}`;
+  }
+  return String(n);
+}
+
+function formatNumberingValue(n: number, fmt: string): string {
+  if (n <= 0) return '';
+  switch (fmt) {
+    case 'decimal':
+      return String(n);
+    case 'decimalZero':
+      return n < 10 ? `0${n}` : String(n);
+    case 'lowerLetter':
+      return formatAlpha(n, false);
+    case 'upperLetter':
+      return formatAlpha(n, true);
+    case 'lowerRoman':
+      return formatRoman(n, false);
+    case 'upperRoman':
+      return formatRoman(n, true);
+    case 'chineseLegalSimplified':
+      return formatChineseCount(n, CHINESE_LEGAL_DIGITS, '拾', '佰');
+    case 'taiwaneseCountingThousand':
+    case 'taiwaneseCounting':
+    case 'chineseCounting':
+    case 'chineseCountingThousand':
+    case 'ideographDigital':
+      return formatChineseCount(n, CHINESE_SIMPLE_DIGITS, '十', '百');
+    case 'ideographTraditional':
+      return HEAVENLY_STEMS[(n - 1) % HEAVENLY_STEMS.length];
+    case 'ideographZodiac':
+      return EARTHLY_BRANCHES[(n - 1) % EARTHLY_BRANCHES.length];
+    case 'ideographEnclosedCircle':
+      return n <= 20 ? String.fromCharCode(0x2460 + n - 1) : `(${n})`;
+    case 'bullet':
+    case 'none':
+    default:
+      return '';
+  }
+}
+
+function parseStylesXml(xml: string | undefined): Map<string, StyleDef> {
+  const styles = new Map<string, StyleDef>();
+  if (!xml) return styles;
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  for (const el of Array.from(doc.getElementsByTagNameNS('*', 'style'))) {
+    const type = getWAttr(el, 'type');
+    if (type && type !== 'paragraph') continue;
+    const styleId = getWAttr(el, 'styleId');
+    if (!styleId) continue;
+
+    const name = getWAttr(firstChildByLocal(el, 'name'), 'val');
+    const basedOn = getWAttr(firstChildByLocal(el, 'basedOn'), 'val');
+    const pPr = firstChildByLocal(el, 'pPr');
+    const numPr = firstChildByLocal(pPr, 'numPr');
+    const numId = getWAttr(firstChildByLocal(numPr, 'numId'), 'val');
+    const ilvl = parseIntAttr(getWAttr(firstChildByLocal(numPr, 'ilvl'), 'val'));
+    const outlineLvl = parseIntAttr(getWAttr(firstChildByLocal(pPr, 'outlineLvl'), 'val'));
+
+    styles.set(styleId, { name, basedOn, numId, ilvl, outlineLvl });
+  }
+  return styles;
+}
+
+function resolveStyle(styles: Map<string, StyleDef>, styleId: string | undefined) {
+  let name: string | undefined;
+  let numId: string | undefined;
+  let ilvl: number | undefined;
+  let outlineLvl: number | undefined;
+  const visited = new Set<string>();
+  let current = styleId;
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    const s = styles.get(current);
+    if (!s) break;
+    if (name === undefined && s.name !== undefined) name = s.name;
+    if (numId === undefined && s.numId !== undefined) numId = s.numId;
+    if (ilvl === undefined && s.ilvl !== undefined) ilvl = s.ilvl;
+    if (outlineLvl === undefined && s.outlineLvl !== undefined) outlineLvl = s.outlineLvl;
+    current = s.basedOn;
+  }
+  return { name, numId, ilvl, outlineLvl };
+}
+
+function parseNumberingXml(xml: string | undefined): {
+  abstractNums: Map<string, Map<number, LvlDef>>;
+  nums: Map<string, NumDef>;
+} {
+  const abstractNums = new Map<string, Map<number, LvlDef>>();
+  const nums = new Map<string, NumDef>();
+  if (!xml) return { abstractNums, nums };
+
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  for (const absEl of Array.from(doc.getElementsByTagNameNS('*', 'abstractNum'))) {
+    const absId = getWAttr(absEl, 'abstractNumId');
+    if (!absId) continue;
+    const levels = new Map<number, LvlDef>();
+    for (const lvlEl of childrenByLocal(absEl, 'lvl')) {
+      const ilvl = parseIntAttr(getWAttr(lvlEl, 'ilvl'));
+      if (ilvl === undefined) continue;
+      levels.set(ilvl, {
+        start: parseIntAttr(getWAttr(firstChildByLocal(lvlEl, 'start'), 'val')) ?? 1,
+        numFmt: getWAttr(firstChildByLocal(lvlEl, 'numFmt'), 'val') ?? '',
+        lvlText: getWAttr(firstChildByLocal(lvlEl, 'lvlText'), 'val') ?? '',
+        lvlRestart: parseIntAttr(getWAttr(firstChildByLocal(lvlEl, 'lvlRestart'), 'val')),
+      });
+    }
+    abstractNums.set(absId, levels);
+  }
+
+  for (const numEl of Array.from(doc.getElementsByTagNameNS('*', 'num'))) {
+    const numId = getWAttr(numEl, 'numId');
+    const abstractNumId = getWAttr(firstChildByLocal(numEl, 'abstractNumId'), 'val');
+    if (!numId || !abstractNumId) continue;
+    const startOverrides = new Map<number, number>();
+    for (const ov of childrenByLocal(numEl, 'lvlOverride')) {
+      const ilvl = parseIntAttr(getWAttr(ov, 'ilvl'));
+      const startOverride = parseIntAttr(getWAttr(firstChildByLocal(ov, 'startOverride'), 'val'));
+      if (ilvl !== undefined && startOverride !== undefined) {
+        startOverrides.set(ilvl, startOverride);
+      }
+    }
+    nums.set(numId, { abstractNumId, startOverrides });
+  }
+
+  return { abstractNums, nums };
+}
+
+function extractParagraphText(p: Element): string {
+  let out = '';
+  const walk = (node: Node) => {
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const local = el.localName;
+    if (SKIP_XML_ELEMENTS.has(local)) return;
+    if (local === 't') {
+      out += el.textContent ?? '';
+      return;
+    }
+    if (local === 'tab') {
+      out += ' ';
+      return;
+    }
+    for (const child of Array.from(el.childNodes)) {
+      walk(child);
+    }
+  };
+  for (const child of Array.from(p.childNodes)) {
+    walk(child);
+  }
+  return out.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractParagraphFontSize(p: Element, pPr: Element | null): number | undefined {
+  let maxSz: number | undefined;
+  for (const r of Array.from(p.getElementsByTagNameNS('*', 'r'))) {
+    const sz = parseIntAttr(getWAttr(firstChildByLocal(firstChildByLocal(r, 'rPr'), 'sz'), 'val'));
+    if (sz !== undefined && (maxSz === undefined || sz > maxSz)) {
+      maxSz = sz;
+    }
+  }
+  if (maxSz !== undefined) return maxSz;
+  return parseIntAttr(getWAttr(firstChildByLocal(firstChildByLocal(pPr, 'rPr'), 'sz'), 'val'));
+}
+
+function stripSpaces(text: string): string {
+  return text.replace(/[\s\u00A0\u3000]+/g, '');
+}
+
+async function enrichBlocksFromDocxXml(
+  buffer: ArrayBuffer,
+  blocks: TextBlock[]
+): Promise<TextBlock[]> {
+  const zip = await JSZip.loadAsync(buffer);
+  const documentXml = await zip.file('word/document.xml')?.async('string');
+  if (!documentXml) return blocks;
+
+  const styles = parseStylesXml(await zip.file('word/styles.xml')?.async('string'));
+  const { abstractNums, nums } = parseNumberingXml(
+    await zip.file('word/numbering.xml')?.async('string')
+  );
+
+  const doc = new DOMParser().parseFromString(documentXml, 'application/xml');
+  const counters = new Map<string, Map<number, number>>();
+  const rawMetas: {
+    text: string;
+    listPrefix: string;
+    listFmt: string;
+    outlineLvl?: number;
+    styleName?: string;
+    isCentered: boolean;
+    fontSize?: number;
+  }[] = [];
+
+  for (const p of Array.from(doc.getElementsByTagNameNS('*', 'p'))) {
+    const text = extractParagraphText(p);
+    if (!text) continue;
+
+    const pPr = firstChildByLocal(p, 'pPr');
+    const styleId = getWAttr(firstChildByLocal(pPr, 'pStyle'), 'val');
+    const resolvedStyle = resolveStyle(styles, styleId);
+
+    const pNumPr = firstChildByLocal(pPr, 'numPr');
+    const numId = getWAttr(firstChildByLocal(pNumPr, 'numId'), 'val') ?? resolvedStyle.numId;
+    const ilvl =
+      parseIntAttr(getWAttr(firstChildByLocal(pNumPr, 'ilvl'), 'val')) ?? resolvedStyle.ilvl ?? 0;
+
+    let listPrefix = '';
+    let listFmt = '';
+    if (numId && numId !== '0') {
+      const numDef = nums.get(numId);
+      const absMap = numDef ? abstractNums.get(numDef.abstractNumId) : undefined;
+      const lvlDef = absMap?.get(ilvl);
+      if (numDef && absMap && lvlDef) {
+        let numCounters = counters.get(numId);
+        if (!numCounters) {
+          numCounters = new Map<number, number>();
+          counters.set(numId, numCounters);
+        }
+        const start = numDef.startOverrides.get(ilvl) ?? lvlDef.start;
+        const nextVal = (numCounters.get(ilvl) ?? start - 1) + 1;
+        numCounters.set(ilvl, nextVal);
+        for (const [subIlvl, subDef] of absMap.entries()) {
+          if (subIlvl > ilvl && subDef.lvlRestart !== 0) {
+            numCounters.delete(subIlvl);
+          }
+        }
+        listFmt = lvlDef.numFmt;
+        if (lvlDef.numFmt && lvlDef.numFmt !== 'bullet' && lvlDef.numFmt !== 'none') {
+          listPrefix = lvlDef.lvlText
+            .replace(/%([1-9])/g, (_, d: string) => {
+              const targetIdx = Number(d) - 1;
+              const targetDef = absMap.get(targetIdx);
+              if (!targetDef) return '';
+              const targetVal =
+                numCounters!.get(targetIdx) ??
+                numDef.startOverrides.get(targetIdx) ??
+                targetDef.start;
+              return formatNumberingValue(targetVal, targetDef.numFmt);
+            })
+            .trim();
+        }
+      }
+    }
+
+    const outlineLvl =
+      parseIntAttr(getWAttr(firstChildByLocal(pPr, 'outlineLvl'), 'val')) ??
+      resolvedStyle.outlineLvl;
+    const isCentered = getWAttr(firstChildByLocal(pPr, 'jc'), 'val') === 'center';
+    const fontSize = extractParagraphFontSize(p, pPr);
+
+    rawMetas.push({
+      text,
+      listPrefix,
+      listFmt,
+      outlineLvl,
+      styleName: resolvedStyle.name,
+      isCentered,
+      fontSize,
+    });
+  }
+
+  const sizes = rawMetas
+    .map((m) => m.fontSize)
+    .filter((s): s is number => s !== undefined && s > 0)
+    .sort((a, b) => a - b);
+  const medianFontSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : undefined;
+
+  const metas: DocxParagraphMeta[] = rawMetas.map((m, idx) => {
+    let inferredRole: BlockRole | null = null;
+    if (m.outlineLvl === 0) inferredRole = 'h1';
+    else if (m.outlineLvl === 1) inferredRole = 'h2';
+    else if (m.outlineLvl === 2) inferredRole = 'h3';
+    else if (m.styleName && QUOTE_STYLE_NAME_RE.test(m.styleName.trim())) inferredRole = 'quote';
+    else if (
+      m.listFmt === 'chineseLegalSimplified' &&
+      m.text.length <= 40 &&
+      !/[。！？!?]$/.test(m.text)
+    ) {
+      inferredRole = 'h2';
+    } else if (
+      idx < 3 &&
+      m.isCentered &&
+      m.text.length <= 40 &&
+      !/[。！？!?]$/.test(m.text) &&
+      m.fontSize !== undefined &&
+      medianFontSize !== undefined &&
+      m.fontSize >= medianFontSize * 1.25
+    ) {
+      inferredRole = 'h1';
+    }
+    return { text: m.text, listPrefix: m.listPrefix, inferredRole };
+  });
+
+  let cursor = 0;
+  return blocks.map((block) => {
+    const target = stripSpaces(block.text);
+    if (!target) return block;
+    let matched: DocxParagraphMeta | undefined;
+    for (let i = cursor; i < metas.length; i++) {
+      if (stripSpaces(metas[i].text) === target) {
+        matched = metas[i];
+        cursor = i + 1;
+        break;
+      }
+    }
+    if (!matched) return block;
+
+    let text = block.text;
+    if (matched.listPrefix && !text.startsWith(matched.listPrefix)) {
+      text = matched.listPrefix.endsWith('、')
+        ? `${matched.listPrefix}${text}`
+        : `${matched.listPrefix} ${text}`;
+    }
+    const promoteRole = block.role === 'body' && matched.inferredRole !== null;
+    const role = promoteRole ? matched.inferredRole! : block.role;
+    const ruleRole = promoteRole ? matched.inferredRole! : block.ruleRole;
+    return text === block.text && role === block.role
+      ? block
+      : { ...block, text, role, ruleRole };
+  });
+}
 
 const OLD_DOC_ERROR =
   '不支援舊版 .doc 格式，請先另存為 .docx 後再匯入。';
@@ -73,12 +513,13 @@ export async function parseDocxFile(
   });
   const doc = new DOMParser().parseFromString(result.value, 'text/html');
   promoteBoldParagraphHeadings(doc.body);
-  const blocks = extractBlocksFromElement(doc.body);
+  const extractedBlocks = extractBlocksFromElement(doc.body);
 
-  if (blocks.length === 0) {
+  if (extractedBlocks.length === 0) {
     throw new Error('此 .docx 檔案未包含可讀取的文字內容。');
   }
 
+  const blocks = await enrichBlocksFromDocxXml(buffer, extractedBlocks);
   const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
   return {
     title: firstH1?.text.slice(0, 60) || stripFileExtension(fileName),

@@ -117,6 +117,31 @@ export function extractBlocksFromElement(
     });
   };
 
+  const isBlockOrSkipNode = (node: Node): node is Element => {
+    if (node.nodeType !== 1) return false;
+    const tag = (node as Element).tagName.toUpperCase();
+    return LEAF_BLOCK_TAGS.has(tag) || BLOCK_CONTAINERS.has(tag) || SKIP_TAGS.has(tag);
+  };
+
+  const walkMixedChildren = (el: Element) => {
+    let inlineBuf = '';
+    const flushInline = () => {
+      if (inlineBuf.trim()) {
+        pushBlock(inlineBuf, 'body');
+      }
+      inlineBuf = '';
+    };
+    for (const node of Array.from(el.childNodes)) {
+      if (isBlockOrSkipNode(node)) {
+        flushInline();
+        walk(node);
+      } else {
+        inlineBuf += node.textContent ?? '';
+      }
+    }
+    flushInline();
+  };
+
   const walk = (el: Element) => {
     const tag = el.tagName.toUpperCase();
     if (SKIP_TAGS.has(tag)) return;
@@ -144,9 +169,7 @@ export function extractBlocksFromElement(
 
     if (tag === 'LI') {
       if (hasBlockElementChild(el)) {
-        for (const child of Array.from(el.children)) {
-          walk(child);
-        }
+        walkMixedChildren(el);
       } else {
         pushBlock(el.textContent ?? '', 'body');
       }
@@ -154,9 +177,7 @@ export function extractBlocksFromElement(
     }
 
     if (hasBlockElementChild(el)) {
-      for (const child of Array.from(el.children)) {
-        walk(child);
-      }
+      walkMixedChildren(el);
       return;
     }
 

@@ -384,4 +384,163 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     expect(activeJoined).not.toContain('Also in Mathematics');
     expect(activeJoined).not.toContain('Next article');
   });
+
+  it('HTML / Google Docs 巢狀清單保留母項純文字與行內節點不遺失', () => {
+    const nestedHtml = `<!doctype html>
+      <html>
+        <head><title>綱目 - Google 文件</title></head>
+        <body>
+          <ol>
+            <li>母項純文字<ol><li>子項一</li><li>子項二</li></ol></li>
+            <li><span>母項行內</span>文字<ol><li>子項三</li></ol></li>
+          </ol>
+        </body>
+      </html>`;
+    const gdoc = parseFetchedHtml(
+      nestedHtml,
+      'gdoc',
+      'https://docs.google.com/document/d/nested/edit'
+    );
+    expect(gdoc.blocks.map((b) => b.text)).toEqual([
+      '母項純文字',
+      '子項一',
+      '子項二',
+      '母項行內文字',
+      '子項三',
+    ]);
+  });
+
+  it('DOCX 還原段落直接與樣式繼承的自動編號前綴及 outlineLvl／經文／大點角色', async () => {
+    // 1. 段落直接 <w:numPr>：壹/貳 + 一/二 + 插入另一 numId decimal 1/2 後接續三 + 貳重置為一
+    const directZip = new JSZip();
+    directZip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
+      </Types>`
+    );
+    directZip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`
+    );
+    directZip.file(
+      'word/numbering.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseLegalSimplified"/><w:lvlText w:val="%1"/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="taiwaneseCountingThousand"/><w:lvlText w:val="%2"/></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      </w:numbering>`
+    );
+    directZip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>第一大點：</w:t></w:r></w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>中點甲</w:t></w:r></w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>中點乙</w:t></w:r></w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>細項甲</w:t></w:r></w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>細項乙</w:t></w:r></w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>中點丙</w:t></w:r></w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>第二大點：</w:t></w:r></w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>重置中點</w:t></w:r></w:p>
+        </w:body>
+      </w:document>`
+    );
+    const directDoc = await parseLocalFile(
+      makeFile(await directZip.generateAsync({ type: 'arraybuffer' }), 'direct-num.docx')
+    );
+    expect(directDoc.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h2', '壹 第一大點：'],
+      ['body', '一 中點甲'],
+      ['body', '二 中點乙'],
+      ['body', '1 細項甲'],
+      ['body', '2 細項乙'],
+      ['body', '三 中點丙'],
+      ['h2', '貳 第二大點：'],
+      ['body', '一 重置中點'],
+    ]);
+
+    // 2. 樣式繼承 <w:numPr> + <w:outlineLvl w:val="0"/> + 經文樣式
+    const styleZip = new JSZip();
+    styleZip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+        <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
+      </Types>`
+    );
+    styleZip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`
+    );
+    styleZip.file(
+      'word/styles.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="paragraph" w:styleId="WF1"><w:name w:val="標題"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="WF2"><w:name w:val="經文"/></w:style>
+        <w:style w:type="paragraph" w:styleId="WF3"><w:name w:val="大點"/><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="12"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="WF4"><w:name w:val="abc點"/><w:pPr><w:numPr><w:ilvl w:val="3"/><w:numId w:val="12"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="WF5"><w:name w:val="括號一"/><w:pPr><w:numPr><w:ilvl w:val="4"/><w:numId w:val="12"/></w:numPr></w:pPr></w:style>
+      </w:styles>`
+    );
+    styleZip.file(
+      'word/numbering.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:abstractNum w:abstractNumId="11">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseLegalSimplified"/><w:lvlText w:val="%1"/></w:lvl>
+          <w:lvl w:ilvl="3"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%4"/></w:lvl>
+          <w:lvl w:ilvl="4"><w:start w:val="1"/><w:numFmt w:val="taiwaneseCountingThousand"/><w:lvlText w:val="(%5)"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="12"><w:abstractNumId w:val="11"/></w:num>
+      </w:numbering>`
+    );
+    styleZip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:pPr><w:pStyle w:val="WF1"/></w:pPr><w:r><w:t>清晨系列</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="WF2"/></w:pPr><w:r><w:t>彼前三18 經文內容</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="WF3"/></w:pPr><w:r><w:t>關於主的所是：</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="WF4"/></w:pPr><w:r><w:t>先有敬拜</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="WF5"/></w:pPr><w:r><w:t>向己死</w:t></w:r></w:p>
+        </w:body>
+      </w:document>`
+    );
+    const styleDoc = await parseLocalFile(
+      makeFile(await styleZip.generateAsync({ type: 'arraybuffer' }), 'style-num.docx')
+    );
+    expect(styleDoc.title).toBe('清晨系列');
+    expect(styleDoc.blocks.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '清晨系列'],
+      ['quote', '彼前三18 經文內容'],
+      ['h2', '壹 關於主的所是：'],
+      ['body', 'a 先有敬拜'],
+      ['body', '(一) 向己死'],
+    ]);
+  });
 });
