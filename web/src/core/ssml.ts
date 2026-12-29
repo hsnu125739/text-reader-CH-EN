@@ -1,17 +1,25 @@
 import type {
   DocumentRecord,
+  LexiconEntry,
   SentenceItem,
   TtsLanguageCode,
   UserSettings,
   VoiceTier,
 } from '@reader/shared';
-import {
-  cleanTextForSpeech,
-  expandBibleReferencesForSpeech,
-  hasSpeakableContent,
-  stripBibleCitationsForSpeech,
-} from './cleaner';
+import { detectDocumentFeatures } from './features';
 import { getEffectiveCategory } from './rule-registry';
+import {
+  buildRoleSsmlNodes,
+  DEFAULT_PROSODY_BY_ROLE,
+  escapeXml,
+  inferVoiceTier,
+  renderSentenceScript,
+  resolveReadingProfile,
+  serializeSsml,
+  type ReadingProfile,
+} from './speech';
+
+export { escapeXml, inferVoiceTier };
 
 export interface SpeakingPayload {
   inputType: 'ssml' | 'text';
@@ -22,37 +30,14 @@ export interface SpeakingPayload {
 export interface SpeakingPayloadOptions {
   skipBibleCitations?: boolean;
   expandBibleRefs?: boolean;
+  normalize?: boolean;
+  lexicon?: readonly LexiconEntry[];
 }
 
 export interface PreparedSentenceSpeech extends SpeakingPayload {
   voiceName: string;
   tier: VoiceTier;
   cacheKeyInput: string;
-}
-
-/**
- * 依聲線名稱推斷語音層級（與 server/src/gcp-tts.ts detectVoiceTier 對齊）。
- */
-export function inferVoiceTier(voiceName: string, fallback: VoiceTier): VoiceTier {
-  const lower = voiceName.toLowerCase();
-  if (lower.includes('chirp3-hd') || lower.includes('chirp3_hd') || lower.includes('chirp')) {
-    return 'chirp3_hd';
-  }
-  if (lower.includes('neural2')) return 'neural2';
-  if (lower.includes('wavenet')) return 'wavenet';
-  return fallback;
-}
-
-/**
- * 跳脫 XML 保留字元（& < > " '）。
- */
-export function escapeXml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
 
 function resolveLanguageCode(
@@ -63,6 +48,43 @@ function resolveLanguageCode(
   if (voiceName.startsWith('cmn-CN')) return 'cmn-CN';
   if (voiceName.startsWith('en-US')) return 'en-US';
   return sentence.lang === 'zh' ? 'cmn-TW' : 'en-US';
+}
+
+function renderPayloadWithProfile(
+  sentence: SentenceItem,
+  profile: ReadingProfile,
+  voiceName: string,
+  tier: VoiceTier,
+  ssmlEnabled: boolean
+): SpeakingPayload {
+  const languageCode = resolveLanguageCode(sentence, voiceName);
+  const rendered = renderSentenceScript(sentence, profile, { ssmlEnabled, tier });
+  if (!rendered.spoken) {
+    return {
+      inputType: 'text',
+      content: '',
+      languageCode,
+    };
+  }
+
+  if (!ssmlEnabled) {
+    return {
+      inputType: 'text',
+      content: rendered.spoken,
+      languageCode,
+    };
+  }
+
+  const prosody = profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+  const nodes =
+    rendered.ssmlNodes ?? buildRoleSsmlNodes(rendered.spoken, prosody, sentence.isBlockEnd);
+  const content = serializeSsml(nodes, tier);
+
+  return {
+    inputType: 'ssml',
+    content,
+    languageCode,
+  };
 }
 
 /**
@@ -77,93 +99,50 @@ export function buildSpeakingPayload(
   ssmlEnabled: boolean,
   options?: SpeakingPayloadOptions
 ): SpeakingPayload {
-  const languageCode = resolveLanguageCode(sentence, voiceName);
-  const afterSkip = options?.skipBibleCitations
-    ? stripBibleCitationsForSpeech(sentence.text)
-    : sentence.text;
-  const baseText = options?.expandBibleRefs
-    ? expandBibleReferencesForSpeech(afterSkip)
-    : afterSkip;
-  const cleaned = cleanTextForSpeech(baseText);
-  if (!hasSpeakableContent(cleaned)) {
-    return {
-      inputType: 'text',
-      content: '',
-      languageCode,
-    };
-  }
-
-  if (!ssmlEnabled) {
-    return {
-      inputType: 'text',
-      content: cleaned,
-      languageCode,
-    };
-  }
-
-  const escaped = escapeXml(cleaned);
-  const supportPitch = tier !== 'chirp3_hd';
-
-  let content: string;
-  switch (sentence.role) {
-    case 'h1': {
-      const prosody = supportPitch
-        ? `<prosody rate="92%" pitch="-1st">${escaped}</prosody>`
-        : `<prosody rate="92%">${escaped}</prosody>`;
-      content = `<speak><break time="400ms"/>${prosody}<break time="650ms"/></speak>`;
-      break;
-    }
-    case 'h2':
-    case 'h3': {
-      const prosody = supportPitch
-        ? `<prosody rate="95%" pitch="-0.5st">${escaped}</prosody>`
-        : `<prosody rate="95%">${escaped}</prosody>`;
-      content = `<speak><break time="280ms"/>${prosody}<break time="450ms"/></speak>`;
-      break;
-    }
-    case 'quote': {
-      content = `<speak><break time="220ms"/><prosody rate="94%">${escaped}</prosody><break time="350ms"/></speak>`;
-      break;
-    }
-    default: {
-      content = sentence.isBlockEnd
-        ? `<speak>${escaped}<break time="320ms"/></speak>`
-        : `<speak>${escaped}</speak>`;
-      break;
-    }
-  }
-
-  return {
-    inputType: 'ssml',
-    content,
-    languageCode,
+  const lexicon = options?.lexicon ?? [];
+  const profile: ReadingProfile = {
+    category: options?.skipBibleCitations || options?.expandBibleRefs ? 'bible_outline' : 'prose',
+    spanPolicy: {
+      citation_paren: options?.skipBibleCitations ? 'drop' : 'keep',
+      citation_dash: options?.skipBibleCitations ? 'drop' : 'keep',
+      bible_ref: options?.expandBibleRefs ? 'replace' : 'keep',
+      url: 'drop',
+      footnote_mark: 'drop',
+      normalizer: options?.normalize ? 'replace' : 'keep',
+      lexicon: lexicon.length > 0 ? 'replace' : 'keep',
+    },
+    prosody: DEFAULT_PROSODY_BY_ROLE,
+    lexicon,
   };
+  return renderPayloadWithProfile(sentence, profile, voiceName, tier, ssmlEnabled);
 }
 
 /**
- * 單一朗讀準備入口：判定有效類別、決定是否略過經文出處、清理文字、檢查可唸性、
- * 組裝 SSML／純文字與快取鍵輸入。不可朗讀時回傳 null。
+ * 單一朗讀準備入口：判定有效類別、解析朗讀政策與發音詞典、標註與渲染朗讀稿、
+ * 透過型別化 SSML 建構器組裝內容與快取鍵輸入。不可朗讀時回傳 null。
  */
 export function prepareSentenceSpeech(
-  doc: Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks'>,
+  doc: Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks' | 'features'>,
   sentence: SentenceItem,
   settings: Pick<
     UserSettings,
-    | 'skipBibleCitations'
-    | 'ssmlEnabled'
-    | 'zhVoiceName'
-    | 'enVoiceName'
-    | 'defaultTier'
-  >
+    'ssmlEnabled' | 'zhVoiceName' | 'enVoiceName' | 'defaultTier'
+  > &
+    Partial<Pick<UserSettings, 'skipBibleCitations' | 'readingOptions'>>,
+  userLexicon?: readonly LexiconEntry[]
 ): PreparedSentenceSpeech | null {
-  const isBibleOutline = getEffectiveCategory(doc, sentence.blockId) === 'bible_outline';
-  const skipBibleCitations = settings.skipBibleCitations && isBibleOutline;
+  const category = getEffectiveCategory(doc, sentence.blockId);
+  const features = doc.features ?? detectDocumentFeatures(doc.blocks, doc.category);
+  const profile = resolveReadingProfile(category, settings, features, userLexicon);
   const voiceName = sentence.lang === 'en' ? settings.enVoiceName : settings.zhVoiceName;
   const tier = inferVoiceTier(voiceName, settings.defaultTier);
-  const payload = buildSpeakingPayload(sentence, voiceName, tier, settings.ssmlEnabled, {
-    skipBibleCitations,
-    expandBibleRefs: isBibleOutline,
-  });
+  const payload = renderPayloadWithProfile(
+    sentence,
+    profile,
+    voiceName,
+    tier,
+    settings.ssmlEnabled
+  );
   if (!payload.content) return null;
 
   return {

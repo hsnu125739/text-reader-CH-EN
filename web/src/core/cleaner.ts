@@ -1,4 +1,9 @@
 import type { BlockRole } from '@reader/shared';
+import {
+  BIBLE_FULL_NAME_TO_ABBR,
+  isValidBibleChapter,
+  parseChineseNumber,
+} from './features';
 
 /** 純裝飾分隔線（= - * _ ~ ─ ━ • · 等符號組成） */
 const DECORATIVE_LINE_RE = /^[\s=\-*_~─━•·—–＝－＊＿～・]{3,}$/;
@@ -23,10 +28,10 @@ const CJK_OR_PUNCT_CLASS =
 const CJK_GAP_RE = new RegExp(`(${CJK_OR_PUNCT_CLASS})[ \\t\\u3000]+(${CJK_OR_PUNCT_CLASS})`, 'g');
 
 /** 裸網址（超過 30 字元時於朗讀文字中移除） */
-const BARE_URL_RE = /https?:\/\/[^\s<>()[\]{}"'「」『』，。！？；：、]+/gi;
+export const BARE_URL_RE = /https?:\/\/[^\s<>()[\]{}"'「」『』，。！？；：、]+/gi;
 
 /** 句中註腳標記：[1]、[12]、[註1]、[注 2] */
-const FOOTNOTE_RE = /\[\s*(?:[註注]\s*)?\d+\s*\]/g;
+export const FOOTNOTE_RE = /\[\s*(?:[註注]\s*)?\d+\s*\]/g;
 
 /** 常見中文與英文章節標題樣式 */
 export const CHAPTER_HEADING_RE =
@@ -236,7 +241,7 @@ const COLON_ONLY_BOOK_NAMES: Record<string, string> = {
   約三: '約翰三書',
 };
 
-const COLON_BOOK_FULL_NAMES: Record<string, string> = {
+export const COLON_BOOK_FULL_NAMES: Record<string, string> = {
   ...COLON_ONLY_BOOK_NAMES,
   ...BIBLE_BOOK_FULL_NAMES,
 };
@@ -247,6 +252,10 @@ export const BIBLE_BOOK_ABBR_PATTERN = Object.keys(BIBLE_BOOK_FULL_NAMES)
   .join('|');
 
 const COLON_BOOK_ABBR_PATTERN = Object.keys(COLON_BOOK_FULL_NAMES)
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+
+const FULL_BOOK_NAME_PATTERN = Object.keys(BIBLE_FULL_NAME_TO_ABBR)
   .sort((a, b) => b.length - a.length)
   .join('|');
 
@@ -263,24 +272,29 @@ const CITATION_SEGMENT_RE = new RegExp(
 const HAS_BOOK_AND_NUM_RE = new RegExp(
   `(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零\\d]`
 );
-const HAS_CITATION_CUE_RE = new RegExp(
+export const HAS_CITATION_CUE_RE = new RegExp(
   `(?:${BIBLE_BOOK_ABBR_PATTERN})|[一二三四五六七八九十百零]+\\s*\\d+|\\d+\\s*[:：]\\s*\\d+|[～~\\-－節]`
 );
 
-const TRAILING_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!]?)$/;
-const INLINE_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!])/g;
-const PAREN_CITATION_RE = /[（(]([^（）()]+?)[）)]([，,。；;：:？?！!]?)/g;
+export const TRAILING_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!]?)$/;
+export const INLINE_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!])/g;
+export const PAREN_CITATION_RE = /[（(]([^（）()]+?)[）)]([，,。；;：:？?！!]?)/g;
 const SPEAKABLE_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFFA-Za-z0-9]/;
 
 const REF_LEFT_BOUNDARY = '[\\s（(「『—─━－，,、；;：:參見]';
-const COLON_BIBLE_REF_RE = new RegExp(
+/** 全名＋冒號章節（如「參看羅馬書8:28」「詩篇23:1」，全名為無歧義專名故不要求左邊界） */
+export const FULL_COLON_BIBLE_REF_RE = new RegExp(
+  `(${FULL_BOOK_NAME_PATTERN})\\s*(\\d+)\\s*[:：]\\s*(\\d+)(?:\\s*[～~\\-－]\\s*(?:(\\d+)\\s*[:：]\\s*)?(\\d+))?(\\s*[上下中](?![\\u4E00-\\u9FFF]))?`,
+  'g'
+);
+export const COLON_BIBLE_REF_RE = new RegExp(
   `(^|${REF_LEFT_BOUNDARY})(${COLON_BOOK_ABBR_PATTERN})\\s*(\\d+)\\s*[:：]\\s*(\\d+)(?:\\s*[～~\\-－]\\s*(?:(\\d+)\\s*[:：]\\s*)?(\\d+))?(\\s*[上下中](?![\\u4E00-\\u9FFF]))?`,
   'g'
 );
 const VERSE_RANGE_SUFFIX =
   '(?:\\s*[～~\\-－]\\s*\\d+)?(?:\\s*(?:節(?:\\s*[上下中](?![\\u4E00-\\u9FFF]))?|[上下中](?![\\u4E00-\\u9FFF])))?';
 const CH_VERSE_SEG_SOURCE = `(?:(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*)?[一二三四五六七八九十百零]+\\s*\\d+${VERSE_RANGE_SUFFIX}|\\d+${VERSE_RANGE_SUFFIX}`;
-const CH_VERSE_RUN_RE = new RegExp(
+export const CH_VERSE_RUN_RE = new RegExp(
   `(^|${REF_LEFT_BOUNDARY})((?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零]+\\s*\\d+${VERSE_RANGE_SUFFIX}(?:\\s*[，,、]\\s*(?:[參見]\\s*)?(?:${CH_VERSE_SEG_SOURCE}))*)`,
   'g'
 );
@@ -288,11 +302,11 @@ const CH_VERSE_PART_RE = new RegExp(
   `^((?:[參見]\\s*)?)(?:(${BIBLE_BOOK_ABBR_PATTERN})\\s*)?(?:([一二三四五六七八九十百零]+)\\s*)?(\\d+)(?:\\s*[～~\\-－]\\s*(\\d+))?(\\s*節)?(\\s*[上下中])?$`
 );
 
-function getBibleUnit(abbr: string): '篇' | '章' {
-  return abbr === '詩' ? '篇' : '章';
+export function getBibleUnit(book: string): '篇' | '章' {
+  return book === '詩' || book === '詩篇' ? '篇' : '章';
 }
 
-function isPureCitationList(raw: string): boolean {
+export function isPureCitationList(raw: string): boolean {
   const cleaned = raw.trim().replace(/[，,、；;。：\s]+$/g, '');
   if (!cleaned) return false;
   const parts = cleaned.split(/[，,、；;]/).map((s) => s.trim()).filter(Boolean);
@@ -361,17 +375,101 @@ export function stripBibleCitationsForSpeech(text: string): string {
   return result.replace(/\s{2,}/g, ' ').trim();
 }
 
+export function isValidColonBibleRef(abbr: string, ch1: string, ch2?: string): boolean {
+  const n1 = Number.parseInt(ch1, 10);
+  if (!isValidBibleChapter(abbr, n1)) return false;
+  if (ch2 !== undefined && !isValidBibleChapter(abbr, Number.parseInt(ch2, 10))) {
+    return false;
+  }
+  return true;
+}
+
+export function isValidChVerseRun(run: string): boolean {
+  let currentAbbr = '';
+  let checkedAtLeastOne = false;
+  const parts = run.split(/[，,、]/);
+  for (const rawPart of parts) {
+    const trimmed = rawPart.trim();
+    if (!trimmed) continue;
+    const m = trimmed.match(CH_VERSE_PART_RE);
+    if (!m) return false;
+    const [, , abbr, ch] = m;
+    if (abbr) currentAbbr = abbr;
+    if (ch) {
+      if (!currentAbbr) return false;
+      const chNum = parseChineseNumber(ch);
+      if (chNum === null || !isValidBibleChapter(currentAbbr, chNum)) return false;
+      checkedAtLeastOne = true;
+    }
+  }
+  return checkedAtLeastOne;
+}
+
+export function formatColonBibleRef(
+  book: string,
+  ch1: string,
+  v1: string,
+  ch2?: string,
+  v2?: string,
+  part?: string
+): string {
+  const bookName = COLON_BOOK_FULL_NAMES[book] ?? book;
+  const unit = getBibleUnit(book);
+  const partText = part ? part.trim() : '';
+  if (ch2 && v2) {
+    return `${bookName}${ch1}${unit}${v1}節到${ch2}${unit}${v2}節${partText}`;
+  }
+  if (v2) {
+    return `${bookName}${ch1}${unit}${v1}到${v2}節${partText}`;
+  }
+  return `${bookName}${ch1}${unit}${v1}節${partText}`;
+}
+
+export function formatChVerseRun(run: string): string {
+  let currentUnit: '篇' | '章' = '章';
+  return run.replace(
+    /([^，,、]+)([，,、]\s*|$)/g,
+    (segFull, rawPart: string, sep: string) => {
+      const trimmed = rawPart.trim();
+      const m = trimmed.match(CH_VERSE_PART_RE);
+      if (!m) return segFull;
+      const [, refPrefix, abbr, ch, v1, v2, , part] = m;
+      if (abbr) currentUnit = getBibleUnit(abbr);
+      const bookText = abbr ? BIBLE_BOOK_FULL_NAMES[abbr] : '';
+      const chText = ch ? `${ch}${currentUnit}` : '';
+      const verseText = v2 ? `${v1}到${v2}節` : `${v1}節`;
+      const partText = part ? part.trim() : '';
+      return `${refPrefix.trim()}${bookText}${chText}${verseText}${partText}${sep}`;
+    }
+  );
+}
+
 /**
  * 朗讀前將聖經書卷簡稱與章節展開為自然中文口語（不影響畫面原文）：
  * - 冒號格式：「羅5:12」→「羅馬書5章12節」、「詩 19:1～6」→「詩篇19篇1到6節」、「約一 1:9」→「約翰一書1章9節」
  * - 中文章節串：「讀經：羅一1，15，五1～11」→「讀經：羅馬書一章1節，15節，五章1到11節」
  */
 export function expandBibleReferencesForSpeech(text: string): string {
-  // 階段 A：冒號格式（書卷 章:節，支援跨章範圍與約一/約二/約三）
   let result = text.replace(
+    FULL_COLON_BIBLE_REF_RE,
+    (
+      full,
+      fullBook: string,
+      ch1: string,
+      v1: string,
+      ch2: string | undefined,
+      v2: string | undefined,
+      part: string | undefined
+    ) =>
+      isValidColonBibleRef(fullBook, ch1, ch2)
+        ? formatColonBibleRef(fullBook, ch1, v1, ch2, v2, part)
+        : full
+  );
+
+  result = result.replace(
     COLON_BIBLE_REF_RE,
     (
-      _full,
+      full,
       prefix: string,
       abbr: string,
       ch1: string,
@@ -379,40 +477,15 @@ export function expandBibleReferencesForSpeech(text: string): string {
       ch2: string | undefined,
       v2: string | undefined,
       part: string | undefined
-    ) => {
-      const bookName = COLON_BOOK_FULL_NAMES[abbr];
-      const unit = getBibleUnit(abbr);
-      const partText = part ? part.trim() : '';
-      if (ch2 && v2) {
-        return `${prefix}${bookName}${ch1}${unit}${v1}節到${ch2}${unit}${v2}節${partText}`;
-      }
-      if (v2) {
-        return `${prefix}${bookName}${ch1}${unit}${v1}到${v2}節${partText}`;
-      }
-      return `${prefix}${bookName}${ch1}${unit}${v1}節${partText}`;
-    }
+    ) =>
+      isValidColonBibleRef(abbr, ch1, ch2)
+        ? `${prefix}${formatColonBibleRef(abbr, ch1, v1, ch2, v2, part)}`
+        : full
   );
 
-  // 階段 B：中文章＋阿拉伯節出處串（含後續承接章節／節號／換書卷）
-  result = result.replace(CH_VERSE_RUN_RE, (_full, prefix: string, run: string) => {
-    let currentUnit: '篇' | '章' = '章';
-    const expandedRun = run.replace(
-      /([^，,、]+)([，,、]\s*|$)/g,
-      (segFull, rawPart: string, sep: string) => {
-        const trimmed = rawPart.trim();
-        const m = trimmed.match(CH_VERSE_PART_RE);
-        if (!m) return segFull;
-        const [, refPrefix, abbr, ch, v1, v2, , part] = m;
-        if (abbr) currentUnit = getBibleUnit(abbr);
-        const bookText = abbr ? BIBLE_BOOK_FULL_NAMES[abbr] : '';
-        const chText = ch ? `${ch}${currentUnit}` : '';
-        const verseText = v2 ? `${v1}到${v2}節` : `${v1}節`;
-        const partText = part ? part.trim() : '';
-        return `${refPrefix.trim()}${bookText}${chText}${verseText}${partText}${sep}`;
-      }
-    );
-    return `${prefix}${expandedRun}`;
-  });
+  result = result.replace(CH_VERSE_RUN_RE, (full, prefix: string, run: string) =>
+    isValidChVerseRun(run) ? `${prefix}${formatChVerseRun(run)}` : full
+  );
 
   return result;
 }

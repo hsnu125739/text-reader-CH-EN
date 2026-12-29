@@ -3,6 +3,9 @@ import {
   DEFAULT_SETTINGS,
   type AudioCacheEntry,
   type DocumentRecord,
+  type LexiconEntry,
+  type SourceBlobRecord,
+  type TemplateFingerprintRecord,
   type UserSettings,
 } from '@reader/shared';
 
@@ -23,19 +26,42 @@ interface ReaderDB extends DBSchema {
     key: 'user';
     value: UserSettings;
   };
+  sources: {
+    key: string;
+    value: SourceBlobRecord;
+    indexes: {
+      'by-documentId': string;
+    };
+  };
+  templates: {
+    key: string;
+    value: TemplateFingerprintRecord;
+  };
+  lexicon: {
+    key: string;
+    value: LexiconEntry;
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<ReaderDB>> | null = null;
 
 function getDb(): Promise<IDBPDatabase<ReaderDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<ReaderDB>('reader-db', 1, {
-      upgrade(db) {
-        db.createObjectStore('documents', { keyPath: 'id' });
-        const cache = db.createObjectStore('audioCache', { keyPath: 'key' });
-        cache.createIndex('by-lastAccessedAt', 'lastAccessedAt');
-        cache.createIndex('by-documentId', 'documentId');
-        db.createObjectStore('settings');
+    dbPromise = openDB<ReaderDB>('reader-db', 2, {
+      upgrade(db, oldVersion) {
+        if (oldVersion < 1) {
+          db.createObjectStore('documents', { keyPath: 'id' });
+          const cache = db.createObjectStore('audioCache', { keyPath: 'key' });
+          cache.createIndex('by-lastAccessedAt', 'lastAccessedAt');
+          cache.createIndex('by-documentId', 'documentId');
+          db.createObjectStore('settings');
+        }
+        if (oldVersion < 2) {
+          const sources = db.createObjectStore('sources', { keyPath: 'id' });
+          sources.createIndex('by-documentId', 'documentId');
+          db.createObjectStore('templates', { keyPath: 'id' });
+          db.createObjectStore('lexicon', { keyPath: 'id' });
+        }
       },
     });
   }
@@ -75,15 +101,115 @@ export async function updateDocumentProgress(
 
 export async function deleteDocument(id: string): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction(['documents', 'audioCache'], 'readwrite');
+  const tx = db.transaction(['documents', 'audioCache', 'sources'], 'readwrite');
   await tx.objectStore('documents').delete(id);
-  const index = tx.objectStore('audioCache').index('by-documentId');
-  let cursor = await index.openCursor(IDBKeyRange.only(id));
+  const audioIndex = tx.objectStore('audioCache').index('by-documentId');
+  let audioCursor = await audioIndex.openCursor(IDBKeyRange.only(id));
+  while (audioCursor) {
+    await audioCursor.delete();
+    audioCursor = await audioCursor.continue();
+  }
+  const sourceIndex = tx.objectStore('sources').index('by-documentId');
+  let sourceCursor = await sourceIndex.openCursor(IDBKeyRange.only(id));
+  while (sourceCursor) {
+    await sourceCursor.delete();
+    sourceCursor = await sourceCursor.continue();
+  }
+  await tx.done;
+}
+
+export async function saveSource(record: SourceBlobRecord): Promise<void> {
+  const db = await getDb();
+  await db.put('sources', record);
+}
+
+export async function getSource(id: string): Promise<SourceBlobRecord | undefined> {
+  const db = await getDb();
+  return db.get('sources', id);
+}
+
+export async function getSourceByDocumentId(
+  documentId: string
+): Promise<SourceBlobRecord | undefined> {
+  const db = await getDb();
+  return db.getFromIndex('sources', 'by-documentId', documentId);
+}
+
+export async function deleteSourceByDocumentId(documentId: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction('sources', 'readwrite');
+  const index = tx.store.index('by-documentId');
+  let cursor = await index.openCursor(IDBKeyRange.only(documentId));
   while (cursor) {
     await cursor.delete();
     cursor = await cursor.continue();
   }
   await tx.done;
+}
+
+export async function getSourcesUsage(): Promise<{ bytes: number; count: number }> {
+  const db = await getDb();
+  const entries = await db.getAll('sources');
+  let bytes = 0;
+  for (const item of entries) bytes += item.byteLength;
+  return { bytes, count: entries.length };
+}
+
+export async function clearAllSources(): Promise<void> {
+  const db = await getDb();
+  await db.clear('sources');
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || typeof navigator.storage?.persist !== 'function') {
+    return false;
+  }
+  try {
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
+}
+
+export async function listTemplates(): Promise<TemplateFingerprintRecord[]> {
+  const db = await getDb();
+  const items = await db.getAll('templates');
+  return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function saveTemplate(record: TemplateFingerprintRecord): Promise<void> {
+  const db = await getDb();
+  await db.put('templates', record);
+}
+
+export async function deleteTemplate(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('templates', id);
+}
+
+export async function clearTemplates(): Promise<void> {
+  const db = await getDb();
+  await db.clear('templates');
+}
+
+export async function listLexicon(): Promise<LexiconEntry[]> {
+  const db = await getDb();
+  return db.getAll('lexicon');
+}
+
+export async function saveLexiconEntry(entry: LexiconEntry): Promise<void> {
+  const db = await getDb();
+  await db.put('lexicon', entry);
+}
+
+export async function deleteLexiconEntry(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('lexicon', id);
+}
+
+export async function clearLexicon(): Promise<void> {
+  const db = await getDb();
+  await db.clear('lexicon');
 }
 
 export async function getAudio(key: string): Promise<AudioCacheEntry | undefined> {
@@ -143,10 +269,33 @@ export async function getCachedDocumentIds(): Promise<Set<string>> {
   return ids;
 }
 
+/**
+ * 合併預設設定並遷移舊版欄位（skipBibleCitations → readingOptions['bible.skipCitations']）。
+ */
+export function migrateSettings(saved?: Partial<UserSettings>): UserSettings {
+  const readingOptions: Record<string, boolean | string> = {
+    ...DEFAULT_SETTINGS.readingOptions,
+    ...(saved?.readingOptions ?? {}),
+  };
+  const hasSavedSkipOption =
+    saved?.readingOptions !== undefined &&
+    Object.prototype.hasOwnProperty.call(saved.readingOptions, 'bible.skipCitations');
+  if (!hasSavedSkipOption && saved?.skipBibleCitations === true) {
+    readingOptions['bible.skipCitations'] = true;
+  }
+  return {
+    ...DEFAULT_SETTINGS,
+    ...saved,
+    skipBibleCitations: Boolean(readingOptions['bible.skipCitations']),
+    readingOptions,
+    saveSourceLocally: saved?.saveSourceLocally ?? DEFAULT_SETTINGS.saveSourceLocally,
+  };
+}
+
 export async function getSettings(): Promise<UserSettings> {
   const db = await getDb();
   const saved = await db.get('settings', 'user');
-  return saved ? { ...DEFAULT_SETTINGS, ...saved } : { ...DEFAULT_SETTINGS };
+  return migrateSettings(saved);
 }
 
 export async function saveSettings(settings: UserSettings): Promise<void> {

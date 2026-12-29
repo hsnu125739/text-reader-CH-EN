@@ -1,0 +1,23 @@
+{
+  "id": "sheet-music-pdf",
+  "license": "synthetic",
+  "category": "sheet_music",
+  "expect": {
+    "category": "sheet_music",
+    "roles": [
+      { "startsWith": "Morning Light Hymn", "role": "h1" }
+    ],
+    "noise": [
+      "G 大調 3/4",
+      "G D Em Bm"
+    ],
+    "spoken": [
+      "（一）晨光初現，微風輕吹。",
+      "（副）心靈平靜，步履安穩。"
+    ],
+    "mustNotSpeak": [
+      "G 大調 3/4",
+      "Em Bm"
+    ]
+  }
+}

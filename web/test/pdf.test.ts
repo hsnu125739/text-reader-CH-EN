@@ -413,17 +413,30 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       classifyPages: async (samples) => {
         expect(samples.map((s) => s.pageNumber)).toEqual([1, 2, 3]);
         return {
-          1: 'sheet_music',
-          2: 'slides',
-          3: 'bible_outline',
+          categories: {
+            1: 'sheet_music',
+            2: 'slides',
+            3: 'bible_outline',
+          },
+          confidences: {
+            1: 0.95,
+            2: 0.88,
+            3: 0.97,
+          },
         };
       },
     });
 
+    expect(doc.categorySource).toBe('ai');
     expect(doc.pageCategories).toEqual({
       1: 'sheet_music',
       2: 'slides',
       3: 'bible_outline',
+    });
+    expect(doc.pageCategoryConfidences).toEqual({
+      1: 0.95,
+      2: 0.88,
+      3: 0.97,
     });
 
     const p1 = doc.blocks.filter((b) => b.pageNumber === 1);

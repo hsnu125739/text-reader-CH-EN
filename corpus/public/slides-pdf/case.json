@@ -1,0 +1,19 @@
+{
+  "id": "slides-pdf",
+  "license": "synthetic",
+  "category": "slides",
+  "expect": {
+    "category": "slides",
+    "roles": [
+      { "startsWith": "Quarterly Project Briefing", "role": "h1" }
+    ],
+    "spoken": [
+      "Milestone one corpus setup",
+      "Milestone two baseline locking",
+      "Phase summary confirmed"
+    ],
+    "mustNotSpeak": [
+      "•"
+    ]
+  }
+}

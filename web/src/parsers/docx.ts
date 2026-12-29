@@ -290,10 +290,9 @@ function stripSpaces(text: string): string {
 }
 
 async function enrichBlocksFromDocxXml(
-  buffer: ArrayBuffer,
+  zip: JSZip,
   blocks: TextBlock[]
 ): Promise<TextBlock[]> {
-  const zip = await JSZip.loadAsync(buffer);
   const documentXml = await zip.file('word/document.xml')?.async('string');
   if (!documentXml) return blocks;
 
@@ -416,6 +415,10 @@ async function enrichBlocksFromDocxXml(
 
   let cursor = 0;
   return blocks.map((block) => {
+    // 表格、註腳與程式碼區塊不由段落 XML 覆寫，避免誤配破壞格式
+    if (block.role === 'table' || block.role === 'footnote' || block.role === 'code') {
+      return block;
+    }
     const target = stripSpaces(block.text);
     if (!target) return block;
     let matched: DocxParagraphMeta | undefined;
@@ -441,6 +444,51 @@ async function enrichBlocksFromDocxXml(
       ? block
       : { ...block, text, role, ruleRole };
   });
+}
+
+function extractNotesFromXml(
+  xml: string | undefined,
+  tagName: 'footnote' | 'endnote',
+  startSeq: number
+): TextBlock[] {
+  if (!xml) return [];
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const out: TextBlock[] = [];
+  let seq = startSeq;
+  let fallbackIdx = 0;
+
+  for (const el of Array.from(doc.getElementsByTagNameNS('*', tagName))) {
+    const type = getWAttr(el, 'type');
+    if (type === 'separator' || type === 'continuationSeparator') continue;
+    const text = childrenByLocal(el, 'p')
+      .map((p) => extractParagraphText(p))
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (!text) continue;
+
+    fallbackIdx++;
+    const rawId = getWAttr(el, 'id');
+    const label = rawId && /^\d+$/.test(rawId) && Number(rawId) >= 1 ? rawId : String(fallbackIdx);
+    seq++;
+    out.push({
+      id: `b-${String(seq).padStart(3, '0')}`,
+      order: seq - 1,
+      role: 'footnote',
+      ruleRole: 'footnote',
+      text: `[${label}] ${text}`,
+      skipped: true,
+    });
+  }
+  return out;
+}
+
+async function extractDocxNotes(zip: JSZip, startSeq: number): Promise<TextBlock[]> {
+  const footnotesXml = await zip.file('word/footnotes.xml')?.async('string');
+  const endnotesXml = await zip.file('word/endnotes.xml')?.async('string');
+  const footnotes = extractNotesFromXml(footnotesXml, 'footnote', startSeq);
+  const endnotes = extractNotesFromXml(endnotesXml, 'endnote', startSeq + footnotes.length);
+  return [...footnotes, ...endnotes];
 }
 
 const OLD_DOC_ERROR =
@@ -512,14 +560,33 @@ export async function parseDocxFile(
     ],
   });
   const doc = new DOMParser().parseFromString(result.value, 'text/html');
+  // 移除 mammoth 內文註腳參照標記（避免破壞 XML 段落比對）及文末註腳清單，改由 XML 擷取
+  for (const a of Array.from(doc.body.querySelectorAll('a[href^="#footnote-"], a[href^="#endnote-"]'))) {
+    const parent = a.parentElement;
+    a.remove();
+    if (parent && parent.tagName === 'SUP' && !parent.textContent?.trim()) {
+      parent.remove();
+    }
+  }
+  for (const li of Array.from(doc.body.querySelectorAll('li[id^="footnote-"], li[id^="endnote-"]'))) {
+    const parent = li.parentElement;
+    li.remove();
+    if (parent && (parent.tagName === 'OL' || parent.tagName === 'UL') && parent.children.length === 0) {
+      parent.remove();
+    }
+  }
   promoteBoldParagraphHeadings(doc.body);
   const extractedBlocks = extractBlocksFromElement(doc.body);
 
-  if (extractedBlocks.length === 0) {
+  const zip = await JSZip.loadAsync(buffer);
+  const enrichedBlocks = await enrichBlocksFromDocxXml(zip, extractedBlocks);
+  const noteBlocks = await extractDocxNotes(zip, enrichedBlocks.length);
+  const blocks = noteBlocks.length > 0 ? [...enrichedBlocks, ...noteBlocks] : enrichedBlocks;
+
+  if (blocks.length === 0) {
     throw new Error('此 .docx 檔案未包含可讀取的文字內容。');
   }
 
-  const blocks = await enrichBlocksFromDocxXml(buffer, extractedBlocks);
   const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
   return {
     title: firstH1?.text.slice(0, 60) || stripFileExtension(fileName),

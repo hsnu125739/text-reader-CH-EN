@@ -321,8 +321,11 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     expect(h.lastState().currentIndex).toBe(1);
     expect(h.ttsCalls.map((c) => c.req.content)).toEqual(['正文句。', '（約六 57。）']);
 
-    // 切換 skipBibleCitations 會中止進行中的預載
-    h.player.updateSettings({ ...h.settings, skipBibleCitations: false });
+    // 切換 readingOptions 會中止進行中的預載
+    h.player.updateSettings({
+      ...h.settings,
+      readingOptions: { ...h.settings.readingOptions, 'bible.skipCitations': false },
+    });
     expect(prefetchSignal?.aborted).toBe(true);
     h.player.destroy();
   });

@@ -1,0 +1,102 @@
+%PDF-1.4
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 8 0 R ] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 668 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<21> <FE>
+endcodespacerange
+29 beginbfchar
+<21> <0047>
+<22> <0020>
+<23> <5927>
+<24> <8ABF>
+<25> <0033>
+<26> <002F>
+<27> <0034>
+<28> <FF08>
+<29> <4E00>
+<2A> <FF09>
+<2B> <6668>
+<2C> <5149>
+<2D> <521D>
+<2E> <73FE>
+<2F> <FF0C>
+<30> <5FAE>
+<31> <98A8>
+<32> <8F15>
+<33> <5439>
+<34> <3002>
+<35> <526F>
+<36> <5FC3>
+<37> <9748>
+<38> <5E73>
+<39> <975C>
+<3A> <6B65>
+<3B> <5C65>
+<3C> <5B89>
+<3D> <7A69>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 33 /LastChar 61 /Widths [ 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 ] /ToUnicode 5 0 R >>
+endobj
+7 0 obj
+<< /Length 605 >>
+stream
+BT /F2 20 Tf 1 0 0 1 180 780 Tm (Morning Light Hymn) Tj ET
+BT /F3 12 Tf 1 0 0 1 46 748 Tm <2122232422252627> Tj ET
+BT /F1 11 Tf 1 0 0 1 61 720 Tm (G) Tj ET
+BT /F1 11 Tf 1 0 0 1 181 720 Tm (D) Tj ET
+BT /F1 11 Tf 1 0 0 1 301 720 Tm (Em) Tj ET
+BT /F1 11 Tf 1 0 0 1 421 720 Tm (Bm) Tj ET
+BT /F3 12 Tf 1 0 0 1 40 695 Tm <28292A2B222C222D222E2F> Tj ET
+BT /F3 12 Tf 1 0 0 1 300 695 Tm <3022312232223334> Tj ET
+BT /F1 11 Tf 1 0 0 1 61 660 Tm (C) Tj ET
+BT /F1 11 Tf 1 0 0 1 301 660 Tm (Am) Tj ET
+BT /F3 12 Tf 1 0 0 1 40 630 Tm <28352A362237223822392F> Tj ET
+BT /F3 12 Tf 1 0 0 1 300 630 Tm <3A223B223C223D34> Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 6 0 R >> >> /Contents 7 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000019 00000 n 
+0000000068 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000326 00000 n 
+0000001045 00000 n 
+0000001343 00000 n 
+0000001999 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+2147
+%%EOF

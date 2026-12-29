@@ -1,0 +1,24 @@
+{
+  "id": "academic-pdf",
+  "license": "synthetic",
+  "category": "academic",
+  "expect": {
+    "category": "academic",
+    "roles": [
+      { "startsWith": "A Study on Reliable Layout Parsing", "role": "h1" }
+    ],
+    "noise": [
+      "arXiv:2501.00001v1",
+      "doi:10.1000/xyz123"
+    ],
+    "spoken": [
+      "information",
+      "communication"
+    ],
+    "mustNotSpeak": [
+      "arXiv:2501.00001v1",
+      "doi:10.1000/xyz123",
+      "infor-"
+    ]
+  }
+}

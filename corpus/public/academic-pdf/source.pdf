@@ -1,0 +1,51 @@
+%PDF-1.4
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 6 0 R ] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 976 >>
+stream
+BT /F2 18 Tf 1 0 0 1 72 740 Tm (A Study on Reliable Layout Parsing) Tj ET
+BT /F1 10 Tf 1 0 0 1 72 716 Tm (doi:10.1000/xyz123) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 676 Tm (Abstract. We evaluate local infor-) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 658 Tm (mation extraction across diverse) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 640 Tm (document layouts without cloud) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 622 Tm (uploads or OCR overhead.) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 580 Tm (Left section confirms reading) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 562 Tm (order stays intact end to end.) Tj ET
+BT /F1 11 Tf 1 0 0 1 340 676 Tm (Introduction. Robust commu-) Tj ET
+BT /F1 11 Tf 1 0 0 1 340 658 Tm (nication between parsing and) Tj ET
+BT /F1 11 Tf 1 0 0 1 340 640 Tm (speech rendering requires stable) Tj ET
+BT /F1 11 Tf 1 0 0 1 340 622 Tm (regression baselines and tests.) Tj ET
+BT /F1 11 Tf 1 0 0 1 340 580 Tm (Right section closes the initial) Tj ET
+BT /F1 11 Tf 1 0 0 1 340 562 Tm (benchmark description cleanly.) Tj 0 1 -1 0 32 232 Tm (arXiv:2501.00001v1 [cs.CL] 1 Jan 2025) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000019 00000 n 
+0000000068 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000326 00000 n 
+0000001353 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+1491
+%%EOF

@@ -2,9 +2,11 @@
 import type {
   BlockRole,
   DocCategory,
+  FingerprintSignature,
   ImportProgress,
   LayoutDirection,
   ParseResult,
+  TemplateFingerprintRecord,
   TextBlock,
 } from '@reader/shared';
 import type * as PdfjsType from 'pdfjs-dist';
@@ -15,10 +17,12 @@ import {
   collapseCjkSpaces,
   isTocLeaderLine,
 } from '../core/cleaner';
+import { LOW_CONFIDENCE_THRESHOLD } from '../core/confidence';
 import {
   applyRulesForBlocksByPage,
   getPdfLayoutPolicy,
 } from '../core/rule-registry';
+import type { PdfTemplateSignature } from '../core/templates';
 import { stripFileExtension } from './txt';
 
 const SCANNED_PDF_ERROR =
@@ -1311,12 +1315,111 @@ export interface PdfParseOptions {
   category?: DocCategory;
   /** 直接指定各頁互斥類別（跳過 AI 分類） */
   pageCategories?: Record<number, DocCategory>;
+  /** 強制每一頁獨立判定類別（true 時直接呼叫 classifyPages；false 時僅於低信心自動升級） */
+  perPageClassify?: boolean;
+  /** 比對已確認之本機範本指紋，命中時跳過 AI 分類呼叫 */
+  matchTemplate?: (candidate: FingerprintSignature) => TemplateFingerprintRecord | null;
   /** 單次解碼後以全書前 2 頁摘要（及選用首頁縮圖）判定類別 */
-  classify?: (sample: PdfDocumentSample) => Promise<DocCategory>;
+  classify?: (sample: PdfDocumentSample) => Promise<{ category: DocCategory; confidence: number }>;
   /** 單次解碼後以每頁文字摘要批次判定各頁類別 */
   classifyPages?: (
     pages: { pageNumber: number; sampleText: string }[]
-  ) => Promise<Record<number, DocCategory>>;
+  ) => Promise<{ categories: Record<number, DocCategory>; confidences: Record<number, number> }>;
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function computeMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+function extractPdfFingerprintSignature(
+  nonEmptyPages: readonly PageData[],
+  producer: string | undefined,
+  fileName: string
+): FingerprintSignature {
+  const pageWidth = round1(computeMedian(nonEmptyPages.map((p) => p.width)));
+  const pageHeight = round1(computeMedian(nonEmptyPages.map((p) => p.height)));
+
+  const fontBuckets = new Map<number, number>();
+  const leftMargins: number[] = [];
+  const headerFooterSet = new Set<string>();
+  const markerSet = new Set<string>();
+
+  for (const page of nonEmptyPages) {
+    const midXs: number[] = [];
+    const topParts: string[] = [];
+    const bottomParts: string[] = [];
+    const rowBuckets = new Map<number, string[]>();
+
+    for (const it of page.items) {
+      const weight = it.str.replace(/\s+/g, '').length || 1;
+      const sz = Math.round(it.fontSize * 2) / 2;
+      fontBuckets.set(sz, (fontBuckets.get(sz) ?? 0) + weight);
+
+      const relY = page.height > 0 ? it.y / page.height : 0.5;
+      if (relY >= 0.9) {
+        topParts.push(it.str);
+      } else if (relY <= 0.1) {
+        bottomParts.push(it.str);
+      } else {
+        midXs.push(it.x);
+      }
+
+      const rowKey = Math.round(it.y / Math.max(4, it.fontSize * 0.6));
+      const row = rowBuckets.get(rowKey);
+      if (row) row.push(it.str);
+      else rowBuckets.set(rowKey, [it.str]);
+    }
+
+    if (midXs.length > 0) {
+      midXs.sort((a, b) => a - b);
+      leftMargins.push(midXs[Math.floor(midXs.length * 0.1)]);
+    }
+
+    const topNorm = collapseCjkSpaces(topParts.join(' ').trim()).replace(/\d+/g, '{N}');
+    if (topNorm && headerFooterSet.size < 12) headerFooterSet.add(`top:${topNorm}`);
+    const bottomNorm = collapseCjkSpaces(bottomParts.join(' ').trim()).replace(/\d+/g, '{N}');
+    if (bottomNorm && headerFooterSet.size < 12) headerFooterSet.add(`bottom:${bottomNorm}`);
+
+    for (const parts of rowBuckets.values()) {
+      const line = collapseCjkSpaces(parts.join(' ').trim());
+      if (!line) continue;
+      if (OUTLINE_MAJOR_RE.test(line)) markerSet.add('major');
+      if (OUTLINE_MID_RE.test(line)) markerSet.add('mid');
+      if (OUTLINE_SMALL_RE.test(line)) markerSet.add('small');
+      if (BIBLE_VERSE_LINE_RE.test(line)) markerSet.add('verse');
+    }
+  }
+
+  let bodyFontSize = 12;
+  let bestWeight = -1;
+  for (const [sz, w] of fontBuckets) {
+    if (w > bestWeight) {
+      bestWeight = w;
+      bodyFontSize = sz;
+    }
+  }
+
+  const signature: PdfTemplateSignature = {
+    pageWidth,
+    pageHeight,
+    bodyFontSize,
+    leftMargin: round1(computeMedian(leftMargins)),
+    headerFooterTokens: Array.from(headerFooterSet).sort(),
+    ...(producer ? { producer } : {}),
+    outlineMarkers: Array.from(markerSet).sort(),
+  };
+
+  return {
+    sourceKind: 'pdf',
+    name: stripFileExtension(fileName),
+    signature,
+  };
 }
 
 function sampleTextFromPage(page: PageData, maxChars?: number): string {
@@ -1471,36 +1574,104 @@ export async function parsePdfFile(
     const nonEmptyPages = pages.filter((p) => p.items.length > 0);
     const skippedImagePages = pages.filter((p) => p.items.length === 0).map((p) => p.pageNumber);
 
-    // 單次解碼後直接自已提取的 PageData[] 產出摘要並按需呼叫分類 adapter
-    let category: DocCategory = options?.category ?? 'prose';
-    let pageCategories: Record<number, DocCategory> | undefined = options?.pageCategories;
+    // 預先讀取 PDF 元資料（兼供範本指紋 Producer 與最終文件標題使用）
+    let metaTitle = '';
+    let metaProducer: string | undefined;
+    try {
+      const meta = await pdfDoc.getMetadata();
+      const info = meta?.info as { Title?: unknown; Producer?: unknown; Creator?: unknown } | undefined;
+      if (typeof info?.Title === 'string') {
+        const candidate = info.Title.trim();
+        if (candidate && !BAD_META_TITLE_RE.test(candidate)) {
+          metaTitle = candidate;
+        }
+      }
+      const rawProducer =
+        typeof info?.Producer === 'string' && info.Producer.trim()
+          ? info.Producer.trim()
+          : typeof info?.Creator === 'string' && info.Creator.trim()
+            ? info.Creator.trim()
+            : undefined;
+      metaProducer = rawProducer;
+    } catch {
+      // 忽略缺少 metadata 的 PDF
+    }
 
-    if (!options?.category && !pageCategories && options?.classifyPages) {
+    const fingerprintSignature = extractPdfFingerprintSignature(
+      nonEmptyPages,
+      metaProducer,
+      fileName
+    );
+
+    // 單次解碼後直接自已提取的 PageData[] 產出摘要，先比對已確認範本，再按需呼叫 AI 分類
+    let category: DocCategory = options?.category ?? 'prose';
+    let categorySource: 'ai' | 'fingerprint' | 'default' = 'default';
+    let categoryConfidence: number | undefined;
+    let templateId: string | undefined;
+    let pageCategories: Record<number, DocCategory> | undefined = options?.pageCategories;
+    let pageCategoryConfidences: Record<number, number> | undefined;
+
+    const runPerPageClassify = async () => {
+      if (!options?.classifyPages) return;
       onProgress?.({ stage: 'analyzing', message: '正在逐頁辨識文件類別…' });
       const samples = nonEmptyPages
         .map((p) => ({ pageNumber: p.pageNumber, sampleText: sampleTextFromPage(p, 350) }))
         .filter((s) => s.sampleText.length > 0);
-      if (samples.length > 0) {
-        try {
-          pageCategories = await options.classifyPages(samples);
-        } catch (err) {
-          console.warn('PDF 逐頁分類失敗，降級為一般文章規則：', err);
-          pageCategories = undefined;
-        }
+      if (samples.length === 0) return;
+      try {
+        const res = await options.classifyPages(samples);
+        pageCategories = res.categories;
+        pageCategoryConfidences = res.confidences;
+        categorySource = 'ai';
+      } catch (err) {
+        console.warn('PDF 逐頁分類失敗，降級為一般文章規則：', err);
+        pageCategories = undefined;
+        pageCategoryConfidences = undefined;
       }
+    };
+
+    const matchedTemplate =
+      !options?.category && !pageCategories && options?.matchTemplate
+        ? options.matchTemplate(fingerprintSignature)
+        : null;
+
+    if (matchedTemplate) {
+      category = matchedTemplate.category;
+      categorySource = 'fingerprint';
+      templateId = matchedTemplate.id;
+    } else if (
+      !options?.category &&
+      !pageCategories &&
+      options?.classifyPages &&
+      (!options?.classify || options?.perPageClassify)
+    ) {
+      await runPerPageClassify();
     } else if (!options?.category && !pageCategories && options?.classify) {
       onProgress?.({ stage: 'analyzing', message: '正在辨識文件類別…' });
       const sampleText = buildDocumentClassifySample(nonEmptyPages, 1500);
       if (sampleText) {
         try {
           const thumb = await renderFirstPageThumbnail(pdfDoc);
-          category = await options.classify({
+          const res = await options.classify({
             sampleText,
             ...(thumb ?? {}),
           });
+          category = res.category;
+          categoryConfidence = res.confidence;
+          categorySource = 'ai';
+          // 自適應逐頁升級：低信心且多頁時自動呼叫 classifyPages，高信心維持單次呼叫
+          if (
+            res.confidence < LOW_CONFIDENCE_THRESHOLD &&
+            nonEmptyPages.length >= 2 &&
+            options?.classifyPages
+          ) {
+            await runPerPageClassify();
+          }
         } catch (err) {
           console.warn('PDF 文件分類失敗，降級為一般文章規則：', err);
           category = 'prose';
+          categoryConfidence = undefined;
+          categorySource = 'default';
         }
       }
     }
@@ -1541,21 +1712,6 @@ export async function parsePdfFile(
     const bodySize = computeBodyFontSize(normalizedLines);
     const blocks = assembleBlocks(normalizedLines, bodySize, dominantCategory, pageCategories);
 
-    // 優先使用 PDF 元資料標題，其次首個 H1，最後檔名（簡報類別優先採用首個 H1 以免沿用舊範本屬性）
-    let metaTitle = '';
-    try {
-      const meta = await pdfDoc.getMetadata();
-      const info = meta?.info as { Title?: unknown } | undefined;
-      if (typeof info?.Title === 'string') {
-        const candidate = info.Title.trim();
-        if (candidate && !BAD_META_TITLE_RE.test(candidate)) {
-          metaTitle = candidate;
-        }
-      }
-    } catch {
-      // 忽略缺少 metadata 的 PDF
-    }
-
     const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
     const firstHeading =
       firstH1 ??
@@ -1573,8 +1729,13 @@ export async function parsePdfFile(
       sourceRef: fileName,
       detectedLayout,
       category: dominantCategory,
+      categorySource,
+      ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
       ...(pageCategories ? { pageCategories } : {}),
+      ...(pageCategoryConfidences ? { pageCategoryConfidences } : {}),
       ...(skippedImagePages.length > 0 ? { skippedImagePages } : {}),
+      fingerprintSignature,
+      ...(templateId ? { templateId } : {}),
       blocks,
     };
   } finally {

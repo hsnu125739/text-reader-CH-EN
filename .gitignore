@@ -10,3 +10,4 @@ server/data/
 credentials/
 *-sa.json
 *service-account*.json
+corpus/private/

@@ -1,6 +1,7 @@
 import type {
   AudioCacheEntry,
   DocumentRecord,
+  LexiconEntry,
   SentenceItem,
   UserSettings,
 } from '@reader/shared';
@@ -11,6 +12,7 @@ import {
   type TtsResponse,
 } from '../api/client';
 import { getAudio, putAudio } from '../db/storage';
+import { getReadingOption } from './speech';
 import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './ssml';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';
@@ -80,6 +82,20 @@ export function createDefaultPlayerAdapters(): PlayerAdapters {
   };
 }
 
+function sameSpeechOptions(prev: UserSettings, next: UserSettings): boolean {
+  const keys = new Set([
+    ...Object.keys(prev.readingOptions ?? {}),
+    ...Object.keys(next.readingOptions ?? {}),
+    'bible.skipCitations',
+  ]);
+  for (const key of keys) {
+    if (getReadingOption(prev, key) !== getReadingOption(next, key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function formatError(err: unknown): string {
   if (err instanceof ApiClientError) {
     if (err.code === 'QUOTA_EXCEEDED') return err.message;
@@ -96,6 +112,7 @@ export class ReaderPlayer {
   private audio: PlayerAudioElement;
   private doc: DocumentRecord | null = null;
   private settings: UserSettings;
+  private userLexicon: readonly LexiconEntry[] = [];
   private state: PlayerState;
   private onState: (state: PlayerState) => void;
   private onProgress: (documentId: string, index: number) => void;
@@ -211,8 +228,7 @@ export class ReaderPlayer {
   }
 
   updateSettings(settings: UserSettings): void {
-    const speechOptionsChanged =
-      settings.skipBibleCitations !== this.settings.skipBibleCitations;
+    const speechOptionsChanged = !sameSpeechOptions(this.settings, settings);
     this.settings = settings;
     this.audio.playbackRate = settings.playbackRate;
     if (speechOptionsChanged) {
@@ -223,13 +239,23 @@ export class ReaderPlayer {
     }
   }
 
+  updateLexicon(entries: readonly LexiconEntry[]): void {
+    this.userLexicon = entries;
+    this.abortAllInFlight();
+  }
+
   async playFrom(index: number): Promise<void> {
     if (!this.doc || this.doc.sentences.length === 0) return;
     let clamped = Math.max(0, Math.min(index, this.doc.sentences.length - 1));
     let prepared: PreparedSentenceSpeech | null = null;
     // 若勾選「略過引用經文」或清理後無可唸內容，自動跳到下一句
     while (clamped < this.doc.sentences.length) {
-      prepared = prepareSentenceSpeech(this.doc, this.doc.sentences[clamped], this.settings);
+      prepared = prepareSentenceSpeech(
+        this.doc,
+        this.doc.sentences[clamped],
+        this.settings,
+        this.userLexicon
+      );
       if (prepared) break;
       clamped++;
     }
@@ -476,7 +502,7 @@ export class ReaderPlayer {
       const idx = currentIndex + offset;
       if (idx >= doc.sentences.length) break;
       const sentence = doc.sentences[idx];
-      const prepared = prepareSentenceSpeech(doc, sentence, this.settings);
+      const prepared = prepareSentenceSpeech(doc, sentence, this.settings, this.userLexicon);
       if (!prepared) continue;
       // Silently swallow abort/prefetch errors; actual play will surface error if needed
       this.fetchSentenceAudio(doc, sentence, prepared).catch(() => {

@@ -1,0 +1,21 @@
+{
+  "blockCount": 7,
+  "roleCounts": {
+    "body": 3,
+    "h2": 3,
+    "quote": 1
+  },
+  "sentenceCount": 9,
+  "totalBillableChars": 793,
+  "sentenceHashes": [
+    "6315aaa98be71da015b169c764ce07757e052efae726f9be74982b4e507080d3",
+    "13d440f9d641270cad4b7c5f8347d464f735522f068b6ad3a956af10157dcec1",
+    "15371aaa96f836137c88b4dd75c885bd0ad32cfbb4633f2e5009ee46fa3be320",
+    "b3c14d0da07863d99727f7d164854f721f2c358298fb5a5ad825c40fd6098524",
+    "a66b0fcfd295151c91e8bd4e3efa129370fd4dc39866ecd5d729469f735d354f",
+    "e6066e37c39e8aa23c3cc18536b95743391e83dae898f4dfde261c9c6e0b1612",
+    "ace86a14223acfc2849435e911c00d5980349110a66af85c1b8a2c021f5e36df",
+    "fcb35fccb6eda345cb797e2797d2ba023f54aeb441af2c0102816f895986f4dc",
+    "81db03f33377ea8d6fc63cfe4c56518ec226ac7857dd32aa84e56f301741913c"
+  ]
+}

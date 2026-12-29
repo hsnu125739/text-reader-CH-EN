@@ -1,7 +1,7 @@
 # 文字朗讀器（中英文 PWA）— 完整系統規格書
 
-> 版本：v1.0.0（設計定案）  
-> 狀態：待確認後進入 Milestone 1 實作  
+> 版本：v1.2.0（已完成 Milestone 1–4 與架構演進 P0–P5）  
+> 狀態：P0–P5 全數完成（P5 待總驗收）  
 > 語言：繁體中文（產品支援繁/簡中文與英文）
 
 ---
@@ -234,6 +234,14 @@ export interface ApiError {
 - `prefetchCount`: `2`（允許調整 `2` 或 `3`）
 - `cacheLimitBytes`: `209715200`（200 MB）
 
+### 3.2 架構演進資料模型擴充（P0–P4，`shared/types.ts`）
+- **管線版本**：匯出 `CURRENT_PIPELINE_VERSION = 2`，用於書架頁偵測舊版文件並提示重新分析。
+- **角色與特徵**：`BlockRole` 擴充 `'code' | 'table' | 'footnote'`（先由確定性規則產生，預設跳過 `noise` / `code` / `footnote`）；新增 `FeatureId`（`'bible_refs' | 'footnotes' | 'code' | 'tables' | 'numeric_dense' | 'latin_dense' | 'dialogue' | 'lyrics_like' | 'math'`）。
+- **區塊溯源與品質旗標（`TextBlock`）**：新增 `anchor?`（`${pageNumber}|${normalizedFirst24}|${occurrence}`）、`roleSource?`（`'rule' | 'ai' | 'user'`）、`roleConfidence?`、`flags?`（`low_confidence`、`ai_rule_disagree`、`none_answer`、`outline_sequence_break`、`heading_too_long`）。
+- **文件層分析與覆寫（`DocumentRecord`）**：新增 `features?`、`categorySource?`、`categoryConfidence?`、`pageCategoryConfidences?`、`sourceId?`、`fingerprintSignature?`、`analysis?`（`{ pipelineVersion, categorySource, categoryConfidence?, templateId? }`）、`overrides?: BlockOverride[]`、`unmatchedOverrides?: UnmatchedOverride[]`、`previousSnapshot?`。
+- **設定遷移（`UserSettings`）**：新增 `readingOptions: Record<string, boolean | string>`（預設 `{ 'bible.skipCitations': false, 'bible.expandRefs': true }`，`migrateSettings()` 自動遷移舊版 `skipBibleCitations`）與 `saveSourceLocally: boolean`（預設 `true`）。
+- **IndexedDB v2 新增儲存表（`web/src/db/storage.ts`）**：保留既有 `documents`、`audioCache`、`settings`，新增 `sources`（`SourceBlobRecord`，含 `by-documentId` 索引、SHA-256 與 `byteLength`）、`templates`（`TemplateFingerprintRecord`，含 `confirmed` / `lastModifiedByUser?`）與 `lexicon`（`LexiconEntry`，預留供 P5）。`deleteDocument` 同步清除對應 `sources` 紀錄，並支援 `requestPersistentStorage()`。
+
 ---
 
 ## 4. 多格式匯入與解析管線
@@ -363,6 +371,19 @@ export interface ApiError {
 | `body`（段落末句） | `<speak>{text}<break time="320ms"/></speak>` | 段落間自然換氣停頓 |
 
 - **特殊注意**：若使用者選用 `Chirp 3: HD`，若上游針對部分 `cmn-TW` 語音回傳不支援特定 SSML 屬性（如 `pitch` 半音調整），後端需依語音等級僅套用該層級支援的標籤（`Chirp 3: HD` 使用 `<break>` 與 `rate`）。
+
+### 6.4 朗讀稿層與選項註冊表（P1，`web/src/core/speech/`）
+畫面原文（`TextBlock.text`）永遠不被改寫；所有送往 TTS 的內容統一由「標註（Annotate）→ 政策（Policy）→ 渲染（Render）」純函式產生：
+- **`options.ts`**：以 `READING_OPTIONS` 註冊表管理選項（首批：`bible.skipCitations`、`bible.expandRefs`），透過 `getApplicableReadingOptions(doc)` 依類別與特徵動態決定 UI 選項，並以 `resolveReadingProfile(category, settings, features?)` 合併政策與各角色韻律表。
+- **`script.ts`**：`annotateText()` 依優先序產生非重疊 `Span[]`（`url > footnote_mark > citation_paren > citation_dash > bible_ref`），`sentences.ts` 確保分句不切入 `Span` 內部；`renderSentenceScript()` / `renderDocumentScript()` 輸出 `{ display, spoken, edits, billableChars }`、`totalBillableChars` 與純文字 `plainText`（供閱讀頁「朗讀稿」diff 檢視、原因說明、額度警示與 `.txt` 匯出）。
+- **`ssml-builder.ts`**：型別化 SSML 節點 AST（`text`/`break`/`prosody`/`phoneme`/`say-as`/`sub`）搭配 `TIER_SSML_CAPABILITIES`（自動移除 `chirp3_hd` 不支援的 `pitch`/`volume`），並提供 `validateSsmlWellFormed()` 以 `DOMParser` 驗證 XML 合法性。
+- **HTML / DOCX 前置解析強化**：HTML `PRE` 改輸出 `role: 'code'`、`skipped: true`；HTML `<table>` 依表頭組裝「欄名：內容」輸出 `role: 'table'`；HTML 註腳容器與 DOCX `word/footnotes.xml`、`word/endnotes.xml` 輸出 `role: 'footnote'`、`skipped: true`。
+
+### 6.5 特徵層、來源重跑、信心與範本指紋（P2–P4）
+- **特徵層（P2，`web/src/core/features.ts`）**：建立聖經 66 卷章數上限表 `BIBLE_BOOK_MAX_CHAPTERS` 與 `isValidBibleChapter()`（攔截 `羅99:1`、`太35:1` 等越界章數）；`detectDocumentFeatures()` 確定性偵測 9 項 `FeatureId`；`BlockRule.appliesTo` 擴充支援 `{ feature: FeatureId }`；`bible.skipCitations` / `bible.expandRefs` 改為 `category === 'bible_outline' || features.includes('bible_refs')` 觸發（一般文章含 `彼前三18` 亦能自動展開）。
+- **來源保留與重跑（P3，`web/src/core/reanalyze.ts`）**：`finalizeDocument` 自動補上 `anchor` 與 `analysis.pipelineVersion`。編輯模式修改 `role`/`skipped`/`text` 時以 `recordUserOverride()` 記錄覆寫；`reanalyzeDocument()` 有原始檔時完整重跑階段 ①～⑤（`mode: 'full'`），無原始檔時降級重套規則（`mode: 'rules_only'`），並保留單層 `previousSnapshot` 供一鍵還原；區塊邊界變動時依精準錨點或同頁前 12 字前綴轉移 `role`/`skipped`，無法確定的文字編輯列入 `unmatchedOverrides` 不靜默丟棄。設定頁支援 `saveSourceLocally` 開關、用量顯示與全部清除。
+- **信心與範本指紋（P4，`web/src/core/confidence.ts`、`templates.ts`）**：保留 `/api/ai-clean` 回傳的 `confidence` 與 `'none'` 旗標；`detectBlockQualityFlags()` 產生 `low_confidence`（暫定門檻 `0.72`）、`heading_too_long` 與經文綱目 `outline_sequence_break`（大／中／小點序列檢查），透過 `getReviewQueueBlocks()` 驅動閱讀頁「待確認 N 處」導覽條。PDF 與 URL 匯入時提取 `fingerprintSignature`，**同一簽章同類別連續兩次無人修正即自動生效為範本**（命中時跳過 AI 分類並標示「範本沿用」）；使用者手動改分類立即呼叫 `invalidateTemplateOnUserOverride()` 停用舊範本，絕不覆蓋手動決定。未開啟 `perPageClassify` 時，整份分類低信心（`< 0.72`）之多頁 PDF 會自動升級呼叫 `classifyPages`。
+- **文字正規化與發音詞典（P5，`web/src/core/speech/normalizer.ts`、`lexicon.ts`）**：依 P0b 發音探針真實聽測（對 175 · 可接受 22 · 錯 42）實作零額外 SSML 字元的文字層修正——66 卷全名冒號章節（`羅馬書8:28`→`羅馬書8章28節`）、千分位逗號與 `NT$` 貨幣、版本號（`v2.1.0`→`版本2點1點0`）、耗時（`00:45:12`）、比分（`勝率 2:0`）、評分斜線（`4/5 顆星`）、序數羅馬數字（`第IV節`）、整千年份（`2000年`→`兩千年`）、台灣單位（`kg`/`cm²`/`m²`/`cm`/`km`）、台灣市話／手機、代碼逐位讀、獨立大寫序號 `參`→`三`；內建 4 筆實測同音詞條（`使徒行傳`→`使徒行撰`、`帖撒羅尼迦`→`鐵撒羅尼迦`、`為人`→`維人`、`重達`→`眾達`），並支援 IDB `lexicon` store 使用者覆寫（`replace` / `phoneme` / `sub`，純文字模式安全降級）、朗讀稿行內「修正發音」與設定頁詞典管理。`READING_OPTIONS` 註冊 `speech.normalize` 與 `speech.lexicon`（皆預設開啟）；對全 10 案黃金測試集計費字元增量為 **+0 字元**。
 
 ---
 
@@ -573,6 +594,11 @@ QUOTA_STORE_PATH=./data/quota.json
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-decision-2
 ```
+
+### 10.3 黃金測試集與 CI 閘門（P0，`corpus/`）
+- **公開／私有分區**：`corpus/public/<case>/` 存放可提交的合成／公有領域回歸案例（涵蓋全 5 類別）；`corpus/private/<case>/` 已列入 `.gitignore`，僅存放本機私有樣本，CI 或未配置環境自動略過且不視為失敗。
+- **兩層驗證（`web/test/corpus/run.test.ts`）**：硬斷言（`case.json`：`category`、`features`、`roles`、`noise`、`spoken`、`mustNotSpeak`、`skipBibleCitations`）與軟基準（`baseline.json`：`blockCount`、`roleCounts`、`sentenceCount`、`totalBillableChars`、每句 `cacheKeyInput` SHA-256 雜湊）。
+- **指令與 CI**：`npm.cmd run corpus` 驗證，`UPDATE_CORPUS_BASELINE=1` 更新基準；`.github/workflows/deploy-pages.yml` 已於建置前加入 `npm run typecheck && npm test` 自動把關公開案例與單元測試。
 
 ---
 

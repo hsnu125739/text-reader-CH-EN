@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
+  type BlockOverride,
   type DocCategory,
   type DocumentRecord,
+  type LexiconEntry,
   type QuotaStatus,
+  type TemplateFingerprintRecord,
   type TextBlock,
   type UserSettings,
 } from '@reader/shared';
@@ -18,7 +21,7 @@ import {
   verifyPasscode,
   type VoiceOption,
 } from './api/client';
-import { LibraryView } from './components/LibraryView';
+import { LibraryView, type RawSourceInput } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { reconcileVoiceSettings, SettingsDrawer } from './components/SettingsDrawer';
 import { UnlockView } from './components/UnlockView';
@@ -29,18 +32,40 @@ import {
   restoreRuleRoles,
   selectBlocksForAiClean,
   updateDocumentBlocks,
-  updateDocumentCategory,
   updateDocumentMixedLangMode,
 } from './core/pipeline';
 import {
+  buildSourceBlobRecord,
+  reanalyzeDocument,
+  restorePreviousSnapshot,
+} from './core/reanalyze';
+import {
+  invalidateTemplateOnUserOverride,
+  matchTemplate,
+  recordTemplateObservation,
+} from './core/templates';
+import {
+  clearAllSources,
   clearAudioCache,
+  clearLexicon,
+  clearTemplates,
   deleteDocument,
+  deleteLexiconEntry,
+  deleteTemplate,
   getCachedDocumentIds,
   getCacheUsage,
   getSettings,
+  getSourceByDocumentId,
+  getSourcesUsage,
   listDocuments,
+  listLexicon,
+  listTemplates,
+  requestPersistentStorage,
   saveDocument,
+  saveLexiconEntry,
   saveSettings,
+  saveSource,
+  saveTemplate,
   updateDocumentProgress,
 } from './db/storage';
 
@@ -62,9 +87,12 @@ export function App() {
 
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
+  const [templates, setTemplates] = useState<TemplateFingerprintRecord[]>([]);
+  const [lexicon, setLexicon] = useState<LexiconEntry[]>([]);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [cachedDocIds, setCachedDocIds] = useState<Set<string>>(() => new Set());
   const [cacheUsage, setCacheUsage] = useState({ bytes: 0, count: 0 });
+  const [sourcesUsage, setSourcesUsage] = useState({ bytes: 0, count: 0 });
 
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
@@ -88,9 +116,14 @@ export function App() {
   }, [settings.theme, settings.fontSizePx, settings.lineHeight]);
 
   const refreshCacheStats = useCallback(async () => {
-    const [usage, ids] = await Promise.all([getCacheUsage(), getCachedDocumentIds()]);
+    const [usage, ids, srcUsage] = await Promise.all([
+      getCacheUsage(),
+      getCachedDocumentIds(),
+      getSourcesUsage(),
+    ]);
     setCacheUsage(usage);
     setCachedDocIds(ids);
+    setSourcesUsage(srcUsage);
   }, []);
 
   const refreshQuota = useCallback(async () => {
@@ -132,13 +165,17 @@ export function App() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [loadedSettings, loadedDocs] = await Promise.all([
+      const [loadedSettings, loadedDocs, loadedTemplates, loadedLexicon] = await Promise.all([
         getSettings(),
         listDocuments(),
+        listTemplates(),
+        listLexicon(),
       ]);
       if (!alive) return;
       setSettings(loadedSettings);
       setDocs(loadedDocs);
+      setTemplates(loadedTemplates);
+      setLexicon(loadedLexicon);
       await refreshCacheStats();
 
       const stored = getStoredPasscode();
@@ -200,6 +237,10 @@ export function App() {
   }, [settings]);
 
   useEffect(() => {
+    playerRef.current?.updateLexicon(lexicon);
+  }, [lexicon]);
+
+  useEffect(() => {
     playerRef.current?.setDocument(activeDoc);
   }, [activeDoc]);
 
@@ -222,9 +263,32 @@ export function App() {
     }
   };
 
-  const handleImportComplete = async (doc: DocumentRecord) => {
-    await saveDocument(doc);
-    setDocs((prev) => [doc, ...prev.filter((d) => d.id !== doc.id)]);
+  const handleImportComplete = async (doc: DocumentRecord, rawSource?: RawSourceInput) => {
+    let docToSave = doc;
+    if (settings.saveSourceLocally && rawSource) {
+      void requestPersistentStorage();
+      const source = await buildSourceBlobRecord(doc.id, rawSource.format, rawSource.data, {
+        fileName: rawSource.fileName,
+        sourceRef: rawSource.sourceRef,
+        mimeType: rawSource.mimeType,
+      });
+      await saveSource(source);
+      docToSave = { ...doc, sourceId: source.id };
+    }
+    await saveDocument(docToSave);
+    setDocs((prev) => [docToSave, ...prev.filter((d) => d.id !== docToSave.id)]);
+    if (
+      docToSave.fingerprintSignature &&
+      (docToSave.categorySource === 'ai' || docToSave.categorySource === 'fingerprint')
+    ) {
+      const updatedTpl = recordTemplateObservation(templates, {
+        ...docToSave.fingerprintSignature,
+        category: docToSave.category ?? 'prose',
+      });
+      await saveTemplate(updatedTpl);
+      setTemplates((prev) => [updatedTpl, ...prev.filter((t) => t.id !== updatedTpl.id)]);
+    }
+    await refreshCacheStats();
   };
 
   const handleDeleteDoc = async (id: string) => {
@@ -234,18 +298,69 @@ export function App() {
     await refreshCacheStats();
   };
 
-  const handleUpdateBlocks = async (blocks: TextBlock[]) => {
+  const handleUpdateBlocks = async (blocks: TextBlock[], overrides?: BlockOverride[]) => {
     if (!activeDoc) return;
     const updated = updateDocumentBlocks(activeDoc, blocks, settings.mixedLangMode);
-    setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+    const nextDoc = overrides ? { ...updated, overrides } : updated;
+    setDocs((prev) => prev.map((d) => (d.id === nextDoc.id ? nextDoc : d)));
+    await saveDocument(nextDoc);
+  };
+
+  const handleReanalyzeDoc = async (targetDoc: DocumentRecord, categoryOverride?: DocCategory) => {
+    const source = await getSourceByDocumentId(targetDoc.id);
+    const { doc: updated, mode } = await reanalyzeDocument(targetDoc, source, {
+      category: categoryOverride,
+      mixedLangMode: settings.mixedLangMode,
+    });
     await saveDocument(updated);
+    setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+    if (activeDocId === targetDoc.id) {
+      setAiNotice({
+        type: 'info',
+        message:
+          mode === 'rules_only'
+            ? '此文件未保留原始檔，僅重套規則（無法重切版面）。'
+            : '已以原始檔完成重新分析。',
+      });
+    }
   };
 
   const handleChangeCategory = async (category: DocCategory) => {
     if (!activeDoc) return;
-    const updated = updateDocumentCategory(activeDoc, category, settings.mixedLangMode);
-    setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-    await saveDocument(updated);
+    try {
+      const targetTemplateId =
+        activeDoc.analysis?.templateId ??
+        (activeDoc.fingerprintSignature
+          ? matchTemplate(activeDoc.fingerprintSignature, templates, { onlyConfirmed: false })?.id
+          : undefined);
+      const invalidated = invalidateTemplateOnUserOverride(templates, targetTemplateId, category);
+      if (invalidated) {
+        await saveTemplate(invalidated);
+        setTemplates((prev) => [invalidated, ...prev.filter((t) => t.id !== invalidated.id)]);
+      }
+      await handleReanalyzeDoc(activeDoc, category);
+    } catch (err) {
+      setAiNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : '重新分析失敗，請稍後再試。',
+      });
+    }
+  };
+
+  const handleRestorePreviousSnapshot = async () => {
+    if (!activeDoc?.previousSnapshot) return;
+    const restored = restorePreviousSnapshot(activeDoc, settings.mixedLangMode);
+    await saveDocument(restored);
+    setDocs((prev) => prev.map((d) => (d.id === restored.id ? restored : d)));
+    setAiNotice({ type: 'info', message: '已還原至上一版分析結果。' });
+  };
+
+  const handleDismissUnmatchedOverrides = async () => {
+    if (!activeDoc) return;
+    const nextDoc = { ...activeDoc };
+    delete nextDoc.unmatchedOverrides;
+    await saveDocument(nextDoc);
+    setDocs((prev) => prev.map((d) => (d.id === nextDoc.id ? nextDoc : d)));
   };
 
   const handleAiClean = async () => {
@@ -296,6 +411,48 @@ export function App() {
     await refreshCacheStats();
   };
 
+  const handleClearSources = async () => {
+    await clearAllSources();
+    const cleaned = docs.map((d) => {
+      if (!d.sourceId) return d;
+      const copy = { ...d };
+      delete copy.sourceId;
+      return copy;
+    });
+    await Promise.all(
+      cleaned.filter((d, i) => d !== docs[i]).map((d) => saveDocument(d)),
+    );
+    setDocs(cleaned);
+    await refreshCacheStats();
+  };
+
+  const handleDeleteTemplate = async (id: string) => {
+    await deleteTemplate(id);
+    setTemplates((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  const handleClearTemplates = async () => {
+    await clearTemplates();
+    setTemplates([]);
+  };
+
+  const handleSaveLexiconEntry = async (entry: LexiconEntry) => {
+    const existing = lexicon.find((item) => item.match === entry.match);
+    const saved: LexiconEntry = existing ? { ...entry, id: existing.id } : entry;
+    await saveLexiconEntry(saved);
+    setLexicon((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+  };
+
+  const handleDeleteLexiconEntry = async (id: string) => {
+    await deleteLexiconEntry(id);
+    setLexicon((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleClearLexicon = async () => {
+    await clearLexicon();
+    setLexicon([]);
+  };
+
   const handleRateChange = (rate: number) => {
     playerRef.current?.setPlaybackRate(rate);
     const next = { ...settings, playbackRate: rate };
@@ -321,11 +478,22 @@ export function App() {
         <ReaderView
           doc={activeDoc}
           playerState={playerState}
+          settings={settings}
+          userLexicon={lexicon}
+          onSaveLexiconEntry={(entry) => void handleSaveLexiconEntry(entry)}
+          quota={quota}
           aiAssistEnabled={settings.aiAssistEnabled}
-          skipBibleCitations={settings.skipBibleCitations}
-          onToggleSkipBibleCitations={(next) =>
-            handleSettingsChange({ ...settings, skipBibleCitations: next })
-          }
+          onChangeReadingOption={(id, value) => {
+            const nextReadingOptions = {
+              ...settings.readingOptions,
+              [id]: value,
+            };
+            handleSettingsChange({
+              ...settings,
+              readingOptions: nextReadingOptions,
+              ...(id === 'bible.skipCitations' ? { skipBibleCitations: Boolean(value) } : {}),
+            });
+          }}
           aiBusy={aiBusy}
           aiNotice={aiNotice}
           onDismissAiNotice={() => setAiNotice(null)}
@@ -341,7 +509,9 @@ export function App() {
           }}
           onAiClean={() => void handleAiClean()}
           onRestoreRules={() => void handleRestoreRules()}
-          onUpdateBlocks={(blocks) => void handleUpdateBlocks(blocks)}
+          onRestorePreviousSnapshot={() => void handleRestorePreviousSnapshot()}
+          onDismissUnmatchedOverrides={() => void handleDismissUnmatchedOverrides()}
+          onUpdateBlocks={(blocks, overrides) => void handleUpdateBlocks(blocks, overrides)}
           onChangeCategory={(category) => void handleChangeCategory(category)}
           onPlaySentence={(idx) => void playerRef.current?.playFrom(idx)}
           onTogglePlay={() => playerRef.current?.togglePlay()}
@@ -354,6 +524,7 @@ export function App() {
       ) : (
         <LibraryView
           docs={docs}
+          templates={templates}
           cachedDocIds={cachedDocIds}
           theme={settings.theme}
           aiAssistEnabled={settings.aiAssistEnabled}
@@ -375,6 +546,7 @@ export function App() {
             setActiveDocId(doc.id);
           }}
           onImportComplete={handleImportComplete}
+          onReanalyzeDoc={(doc) => handleReanalyzeDoc(doc)}
           onDeleteDoc={handleDeleteDoc}
         />
       )}
@@ -390,6 +562,15 @@ export function App() {
         onRefreshQuota={() => void refreshQuota()}
         cacheUsage={cacheUsage}
         onClearCache={() => void handleClearCache()}
+        sourcesUsage={sourcesUsage}
+        onClearSources={() => void handleClearSources()}
+        templates={templates}
+        onDeleteTemplate={(id) => void handleDeleteTemplate(id)}
+        onClearTemplates={() => void handleClearTemplates()}
+        lexicon={lexicon}
+        onSaveLexiconEntry={(entry) => void handleSaveLexiconEntry(entry)}
+        onDeleteLexiconEntry={(id) => void handleDeleteLexiconEntry(id)}
+        onClearLexicon={() => void handleClearLexicon()}
       />
     </>
   );

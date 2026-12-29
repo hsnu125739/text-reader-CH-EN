@@ -1,0 +1,24 @@
+{
+  "id": "prose-web",
+  "license": "synthetic",
+  "category": "prose",
+  "sourceFormat": "url",
+  "sourceRef": "https://example.com/corpus/prose-web",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      { "startsWith": "深層閱讀與語音輔助筆記", "role": "h2" },
+      { "startsWith": "排版與節奏", "role": "h2" },
+      { "startsWith": "好的閱讀工具應當安靜退到內容之後", "role": "quote" },
+      { "startsWith": "隱私與離線能力", "role": "h2" }
+    ],
+    "spoken": [
+      "排版與節奏",
+      "所有文件都在瀏覽器端完成解析與分句"
+    ],
+    "mustNotSpeak": [
+      "首頁導覽",
+      "側邊欄熱門推薦"
+    ]
+  }
+}

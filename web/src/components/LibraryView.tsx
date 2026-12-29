@@ -1,10 +1,12 @@
 import { useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
+  CURRENT_PIPELINE_VERSION,
   DOC_CATEGORY_LABELS,
   type DocumentRecord,
   type ImportProgress,
   type MixedLangMode,
   type SourceFormat,
+  type TemplateFingerprintRecord,
 } from '@reader/shared';
 import { classifyDocument, classifyDocumentPages, fetchUrl } from '../api/client';
 import {
@@ -15,6 +17,7 @@ import {
   type DocumentPagesClassifier,
 } from '../core/pipeline';
 import { getDistinctDocCategories } from '../core/rule-registry';
+import { matchTemplate } from '../core/templates';
 import { Dialog } from './Dialog';
 import { IconMoon, IconPlus, IconSettings, IconSun, IconTrash } from './icons';
 
@@ -37,8 +40,17 @@ const LAYOUT_LABELS = {
 
 type ImportTab = 'paste' | 'file' | 'url';
 
+export interface RawSourceInput {
+  format: SourceFormat;
+  data: Blob | string;
+  fileName?: string;
+  sourceRef?: string;
+  mimeType?: string;
+}
+
 interface LibraryViewProps {
   docs: DocumentRecord[];
+  templates: TemplateFingerprintRecord[];
   cachedDocIds: Set<string>;
   theme: 'paper' | 'dark';
   aiAssistEnabled: boolean;
@@ -47,7 +59,8 @@ interface LibraryViewProps {
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenDoc: (doc: DocumentRecord) => void;
-  onImportComplete: (doc: DocumentRecord) => Promise<void>;
+  onImportComplete: (doc: DocumentRecord, rawSource?: RawSourceInput) => Promise<void>;
+  onReanalyzeDoc: (doc: DocumentRecord) => Promise<void>;
   onDeleteDoc: (id: string) => Promise<void>;
 }
 
@@ -66,6 +79,7 @@ function formatRemaining(doc: DocumentRecord): string {
 
 export function LibraryView({
   docs,
+  templates,
   cachedDocIds,
   theme,
   aiAssistEnabled,
@@ -75,6 +89,7 @@ export function LibraryView({
   onOpenSettings,
   onOpenDoc,
   onImportComplete,
+  onReanalyzeDoc,
   onDeleteDoc,
 }: LibraryViewProps) {
   const [importOpen, setImportOpen] = useState(false);
@@ -87,6 +102,7 @@ export function LibraryView({
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentRecord | null>(null);
+  const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   function resetImportState() {
@@ -100,8 +116,8 @@ export function LibraryView({
     setImportOpen(true);
   }
 
-  async function finalizeImport(doc: DocumentRecord) {
-    await onImportComplete(doc);
+  async function finalizeImport(doc: DocumentRecord, rawSource?: RawSourceInput) {
+    await onImportComplete(doc, rawSource);
     setPasteTitle('');
     setPasteText('');
     setUrlInput('');
@@ -111,11 +127,16 @@ export function LibraryView({
   }
 
   const classifier: DocumentClassifier | undefined = aiAssistEnabled
-    ? async (sample) => (await classifyDocument(sample)).category
+    ? classifyDocument
     : undefined;
 
-  const pageClassifier: DocumentPagesClassifier | undefined =
-    aiAssistEnabled && perPageClassify ? classifyDocumentPages : undefined;
+  // 即使未開啟逐頁分類，仍提供 classifyPages 供低信心多頁 PDF 自適應升級
+  const pageClassifier: DocumentPagesClassifier | undefined = aiAssistEnabled
+    ? classifyDocumentPages
+    : undefined;
+
+  const templateMatcher = (cand: { sourceKind: 'pdf' | 'url'; name: string; signature: Record<string, unknown> }) =>
+    matchTemplate(cand, templates);
 
   async function handlePasteSubmit(e: FormEvent) {
     e.preventDefault();
@@ -133,7 +154,7 @@ export function LibraryView({
         classify: classifier,
         mixedLangMode,
       });
-      await finalizeImport(doc);
+      await finalizeImport(doc, { format: 'paste', data: pasteText });
     } catch (err) {
       setError(err instanceof Error ? err.message : '文字解析失敗');
       setBusy(false);
@@ -149,9 +170,16 @@ export function LibraryView({
       const doc = await parseLocalFile(file, (p) => setProgress(p), {
         classify: classifier,
         classifyPages: pageClassifier,
+        perPageClassify,
+        matchTemplate: templateMatcher,
         mixedLangMode,
       });
-      await finalizeImport(doc);
+      await finalizeImport(doc, {
+        format: doc.sourceFormat,
+        data: file,
+        fileName: file.name,
+        ...(file.type ? { mimeType: file.type } : {}),
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : '檔案解析失敗');
       setBusy(false);
@@ -184,9 +212,15 @@ export function LibraryView({
       });
       const doc = await parseFetchedHtmlAsync(res.html, res.sourceFormat, res.finalUrl, {
         classify: classifier,
+        matchTemplate: templateMatcher,
         mixedLangMode,
       });
-      await finalizeImport(doc);
+      await finalizeImport(doc, {
+        format: res.sourceFormat,
+        data: res.html,
+        sourceRef: res.finalUrl,
+        mimeType: 'text/html;charset=utf-8',
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : '連結匯入失敗');
       setBusy(false);
@@ -271,6 +305,26 @@ export function LibraryView({
                     )}
                     {isCached && <span className="badge badge-accent">離線可聽</span>}
                     {doc.aiCleaned && <span className="badge">AI 已整理</span>}
+                    {(doc.analysis?.pipelineVersion ?? 0) < CURRENT_PIPELINE_VERSION && (
+                      <>
+                        <span className="badge">有較新解析版本可用</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={reanalyzingId === doc.id}
+                          onClick={async () => {
+                            setReanalyzingId(doc.id);
+                            try {
+                              await onReanalyzeDoc(doc);
+                            } finally {
+                              setReanalyzingId(null);
+                            }
+                          }}
+                        >
+                          {reanalyzingId === doc.id ? '分析中…' : '重新分析'}
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   <div>

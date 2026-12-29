@@ -1,11 +1,14 @@
 import {
+  CURRENT_PIPELINE_VERSION,
   DEFAULT_SETTINGS,
   type BlockRole,
   type DocCategory,
   type DocumentRecord,
+  type FingerprintSignature,
   type ImportProgress,
   type MixedLangMode,
   type ParseResult,
+  type TemplateFingerprintRecord,
   type TextBlock,
 } from '@reader/shared';
 import { parseDocxFile } from '../parsers/docx';
@@ -15,6 +18,8 @@ import { parseMarkdown } from '../parsers/md';
 import { parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import { BIBLE_VERSE_LINE_RE } from './cleaner';
+import { detectBlockQualityFlags } from './confidence';
+import { detectDocumentFeatures } from './features';
 import { applyRulesForBlocksByPage, applyRulesForCategory } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
 
@@ -24,36 +29,66 @@ export interface DocumentSample {
   imageMimeType?: 'image/jpeg';
 }
 
-export type DocumentClassifier = (sample: DocumentSample) => Promise<DocCategory>;
+export interface DocumentClassifyResult {
+  category: DocCategory;
+  confidence: number;
+}
+
+export interface DocumentPagesClassifyResult {
+  categories: Record<number, DocCategory>;
+  confidences: Record<number, number>;
+}
+
+export type DocumentClassifier = (sample: DocumentSample) => Promise<DocumentClassifyResult>;
 
 export type DocumentPagesClassifier = (
   pages: { pageNumber: number; sampleText: string }[]
-) => Promise<Record<number, DocCategory>>;
+) => Promise<DocumentPagesClassifyResult>;
 
 export interface ParseOptions {
   /** 直接指定互斥類別（跳過 AI 分類） */
   category?: DocCategory;
   /** 直接指定各頁互斥類別（跳過 AI 分類） */
   pageCategories?: Record<number, DocCategory>;
+  /** 強制每一頁獨立判定類別（false 時僅於低信心自動升級） */
+  perPageClassify?: boolean;
+  /** 比對已確認之本機範本指紋，命中時跳過 AI 分類呼叫 */
+  matchTemplate?: (candidate: FingerprintSignature) => TemplateFingerprintRecord | null;
   /** 開啟 AI 整理時傳入：先呼叫 Gemini Decision 2 判定類別，失敗則安全退回 'prose' */
   classify?: DocumentClassifier;
-  /** 開啟「每一頁獨立判定類別」時傳入：針對 PDF 各頁批次呼叫 Decision 2 */
+  /** 開啟「每一頁獨立判定類別」或自適應升級時傳入：針對 PDF 各頁批次呼叫 Decision 2 */
   classifyPages?: DocumentPagesClassifier;
   /** 分句與混讀模式（預設 DEFAULT_SETTINGS.mixedLangMode） */
   mixedLangMode?: MixedLangMode;
 }
 
+interface ResolvedCategoryMeta {
+  category: DocCategory;
+  categorySource: 'ai' | 'fingerprint' | 'default';
+  categoryConfidence?: number;
+  templateId?: string;
+}
+
 async function resolveCategory(
   sample: DocumentSample,
   options?: ParseOptions
-): Promise<DocCategory> {
-  if (options?.category) return options.category;
-  if (!options?.classify || !sample.sampleText.trim()) return 'prose';
+): Promise<ResolvedCategoryMeta> {
+  if (options?.category) {
+    return { category: options.category, categorySource: 'default' };
+  }
+  if (!options?.classify || !sample.sampleText.trim()) {
+    return { category: 'prose', categorySource: 'default' };
+  }
   try {
-    return await options.classify(sample);
+    const res = await options.classify(sample);
+    return {
+      category: res.category,
+      categorySource: 'ai',
+      categoryConfidence: res.confidence,
+    };
   } catch (err) {
     console.warn('文件分類失敗，降級為一般文章規則：', err);
-    return 'prose';
+    return { category: 'prose', categorySource: 'default' };
   }
 }
 
@@ -73,6 +108,9 @@ const VALID_ROLES = new Set<BlockRole>([
   'body',
   'quote',
   'noise',
+  'code',
+  'table',
+  'footnote',
 ]);
 
 function generateDocumentId(): string {
@@ -82,16 +120,49 @@ function generateDocumentId(): string {
   return `doc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/**
+ * 同步為每個區塊產生可讀且確定的穩定錨點（`${pageNumber ?? 0}|${正規化前24字}|${同錨重複序號}`），
+ * 供後續重新分析時精準與前綴轉移使用者覆寫。
+ */
+export function assignBlockAnchors(blocks: TextBlock[]): TextBlock[] {
+  const seen = new Map<string, number>();
+  return blocks.map((block) => {
+    const page = block.pageNumber ?? 0;
+    const norm = block.text.replace(/[\s\u00A0\u3000|]+/g, '').slice(0, 24);
+    const baseKey = `${page}|${norm}`;
+    const occ = seen.get(baseKey) ?? 0;
+    seen.set(baseKey, occ + 1);
+    const anchor = `${baseKey}|${occ}`;
+    return block.anchor === anchor ? block : { ...block, anchor };
+  });
+}
+
 function finalizeDocument(
   parsed: ParseResult,
-  category: DocCategory = parsed.category ?? 'prose',
+  meta: {
+    category: DocCategory;
+    categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+    categoryConfidence?: number;
+    templateId?: string;
+  } = { category: parsed.category ?? 'prose' },
   mixedLangMode: MixedLangMode = DEFAULT_SETTINGS.mixedLangMode
 ): DocumentRecord {
+  const { category } = meta;
+  const categorySource = meta.categorySource ?? parsed.categorySource ?? 'default';
+  const categoryConfidence = meta.categoryConfidence ?? parsed.categoryConfidence;
+  const templateId = meta.templateId ?? parsed.templateId;
   // PDF 解析器內部已完成 applyRulesForBlocksByPage，避免重複清理
-  const blocks =
+  const ruledBlocks =
     parsed.sourceFormat === 'pdf'
       ? parsed.blocks
-      : applyRulesForBlocksByPage(parsed.blocks, category, parsed.pageCategories);
+      : applyRulesForBlocksByPage(
+          parsed.blocks,
+          category,
+          parsed.pageCategories,
+          detectDocumentFeatures(parsed.blocks, category)
+        );
+  const blocks = detectBlockQualityFlags(assignBlockAnchors(ruledBlocks), category);
+  const features = detectDocumentFeatures(blocks, category);
   const primaryLang = detectPrimaryLang(blocks);
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
     blocks,
@@ -107,8 +178,21 @@ function finalizeDocument(
     ...(parsed.sourceRef ? { sourceRef: parsed.sourceRef } : {}),
     detectedLayout: parsed.detectedLayout,
     category,
+    categorySource,
+    ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
     ...(parsed.pageCategories ? { pageCategories: parsed.pageCategories } : {}),
+    ...(parsed.pageCategoryConfidences
+      ? { pageCategoryConfidences: parsed.pageCategoryConfidences }
+      : {}),
     ...(parsed.skippedImagePages?.length ? { skippedImagePages: parsed.skippedImagePages } : {}),
+    features,
+    analysis: {
+      pipelineVersion: CURRENT_PIPELINE_VERSION,
+      categorySource,
+      ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
+      ...(templateId ? { templateId } : {}),
+    },
+    ...(parsed.fingerprintSignature ? { fingerprintSignature: parsed.fingerprintSignature } : {}),
     primaryLang,
     blocks,
     sentences,
@@ -129,7 +213,11 @@ export function parsePastedText(
   options?: Pick<ParseOptions, 'category' | 'mixedLangMode'>
 ): DocumentRecord {
   const parsed = parsePlainText(text, title, 'paste');
-  return finalizeDocument(parsed, options?.category ?? 'prose', options?.mixedLangMode);
+  return finalizeDocument(
+    parsed,
+    { category: options?.category ?? 'prose', categorySource: 'default' },
+    options?.mixedLangMode
+  );
 }
 
 /**
@@ -141,8 +229,8 @@ export async function parsePastedTextAsync(
   options?: ParseOptions
 ): Promise<DocumentRecord> {
   const parsed = parsePlainText(text, title, 'paste');
-  const category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
-  return finalizeDocument(parsed, category, options?.mixedLangMode);
+  const meta = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
+  return finalizeDocument(parsed, meta, options?.mixedLangMode);
 }
 
 async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
@@ -178,12 +266,22 @@ export async function parseLocalFile(
   const buffer = await readFileAsArrayBuffer(file);
 
   let parsed: ParseResult;
-  let category: DocCategory = options?.category ?? 'prose';
+  let meta: {
+    category: DocCategory;
+    categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+    categoryConfidence?: number;
+    templateId?: string;
+  } = { category: options?.category ?? 'prose', categorySource: 'default' };
 
   if (ext === 'pdf') {
     onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
     parsed = await parsePdfFile(buffer, fileName, onProgress, options);
-    category = parsed.category ?? category;
+    meta = {
+      category: parsed.category ?? meta.category,
+      categorySource: parsed.categorySource ?? 'default',
+      categoryConfidence: parsed.categoryConfidence,
+      ...(parsed.templateId ? { templateId: parsed.templateId } : {}),
+    };
   } else {
     onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
     switch (ext) {
@@ -205,11 +303,11 @@ export async function parseLocalFile(
           `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
         );
     }
-    category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
+    meta = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
   }
 
   onProgress?.({ stage: 'analyzing', message: '正在進行分句與語系分析…' });
-  const record = finalizeDocument(parsed, category, options?.mixedLangMode);
+  const record = finalizeDocument(parsed, meta, options?.mixedLangMode);
   onProgress?.({ stage: 'done', message: '匯入完成' });
   return record;
 }
@@ -224,7 +322,11 @@ export function parseFetchedHtml(
   options?: Pick<ParseOptions, 'category' | 'mixedLangMode'>
 ): DocumentRecord {
   const parsed = parseHtmlString(html, sourceFormat, sourceRef);
-  return finalizeDocument(parsed, options?.category ?? 'prose', options?.mixedLangMode);
+  return finalizeDocument(
+    parsed,
+    { category: options?.category ?? 'prose', categorySource: 'default' },
+    options?.mixedLangMode
+  );
 }
 
 /**
@@ -237,8 +339,18 @@ export async function parseFetchedHtmlAsync(
   options?: ParseOptions
 ): Promise<DocumentRecord> {
   const parsed = parseHtmlString(html, sourceFormat, sourceRef);
-  const category = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
-  return finalizeDocument(parsed, category, options?.mixedLangMode);
+  const matchedTemplate =
+    !options?.category && parsed.fingerprintSignature && options?.matchTemplate
+      ? options.matchTemplate(parsed.fingerprintSignature)
+      : null;
+  const meta: ResolvedCategoryMeta = matchedTemplate
+    ? {
+        category: matchedTemplate.category,
+        categorySource: 'fingerprint',
+        templateId: matchedTemplate.id,
+      }
+    : await resolveCategory(sampleFromBlocks(parsed.blocks), options);
+  return finalizeDocument(parsed, meta, options?.mixedLangMode);
 }
 
 /**
@@ -248,17 +360,31 @@ function rebuildDocument(
   doc: DocumentRecord,
   blocks: TextBlock[],
   mixedLangMode: MixedLangMode,
-  patch?: Partial<Pick<DocumentRecord, 'aiCleaned' | 'category' | 'pageCategories'>>
+  patch?: Partial<
+    Pick<
+      DocumentRecord,
+      | 'aiCleaned'
+      | 'category'
+      | 'categorySource'
+      | 'categoryConfidence'
+      | 'pageCategories'
+      | 'pageCategoryConfidences'
+    >
+  >
 ): DocumentRecord {
+  const effectiveCategory = patch?.category ?? doc.category ?? 'prose';
+  const flaggedBlocks = detectBlockQualityFlags(blocks, effectiveCategory);
+  const features = detectDocumentFeatures(flaggedBlocks, effectiveCategory);
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
-    blocks,
+    flaggedBlocks,
     doc.primaryLang,
     mixedLangMode
   );
   const next: DocumentRecord = {
     ...doc,
     ...patch,
-    blocks,
+    features,
+    blocks: flaggedBlocks,
     sentences,
     totalEstimatedSeconds,
     lastSentenceIndex: Math.min(
@@ -267,8 +393,14 @@ function rebuildDocument(
     ),
     updatedAt: new Date().toISOString(),
   };
+  if (next.categoryConfidence === undefined) {
+    delete next.categoryConfidence;
+  }
   if (next.pageCategories === undefined) {
     delete next.pageCategories;
+  }
+  if (next.pageCategoryConfidences === undefined) {
+    delete next.pageCategoryConfidences;
   }
   return next;
 }
@@ -302,10 +434,14 @@ export function updateDocumentCategory(
   category: DocCategory,
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
-  const blocks = applyRulesForCategory(doc.blocks, category);
+  const initialFeatures = detectDocumentFeatures(doc.blocks, category);
+  const blocks = applyRulesForCategory(doc.blocks, category, initialFeatures);
   return rebuildDocument(doc, blocks, mixedLangMode, {
     category,
+    categorySource: 'user',
+    categoryConfidence: undefined,
     pageCategories: undefined,
+    pageCategoryConfidences: undefined,
   });
 }
 
@@ -334,14 +470,22 @@ function extractPrevTail(text: string): string {
   return `…${trimmed.slice(-(AI_PREV_TAIL_CHARS - 1))}`;
 }
 
+function isDefaultSkippedRole(role: BlockRole): boolean {
+  return role === 'noise' || role === 'code' || role === 'footnote';
+}
+
+function isConfirmedSkipped(block: TextBlock): boolean {
+  return isDefaultSkippedRole(block.ruleRole) && block.skipped;
+}
+
 function isDefinitelyNotNeedingAi(
   block: TextBlock,
   index: number,
   total: number,
   pageEdgeIds: Set<string>
 ): boolean {
-  // 1. 規則已確認為雜訊且預設跳過
-  if (block.ruleRole === 'noise' && block.skipped) return true;
+  // 1. 規則已確認為雜訊／程式碼／註腳且預設跳過
+  if (isConfirmedSkipped(block)) return true;
 
   const trimmed = block.text.trim();
   // 2. 明確章節／綱目序號標題
@@ -380,7 +524,7 @@ export function selectBlocksForAiClean(blocks: TextBlock[]): {
   const pageFirst = new Map<number, string>();
   const pageLast = new Map<number, string>();
   for (const b of blocks) {
-    if (b.pageNumber === undefined || (b.ruleRole === 'noise' && b.skipped)) continue;
+    if (b.pageNumber === undefined || isConfirmedSkipped(b)) continue;
     if (!pageFirst.has(b.pageNumber)) pageFirst.set(b.pageNumber, b.id);
     pageLast.set(b.pageNumber, b.id);
   }
@@ -393,9 +537,9 @@ export function selectBlocksForAiClean(blocks: TextBlock[]): {
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
-    const isConfirmedNoise = block.ruleRole === 'noise' && block.skipped;
+    const isSkipped = isConfirmedSkipped(block);
     const prevTail = extractPrevTail(lastValidText);
-    if (!isConfirmedNoise) {
+    if (!isSkipped) {
       lastValidText = block.text;
     }
     if (isDefinitelyNotNeedingAi(block, i, blocks.length, pageEdgeIds)) continue;
@@ -420,18 +564,39 @@ export function selectBlocksForAiClean(blocks: TextBlock[]): {
   return { candidates, duplicateGroups };
 }
 
+export interface AiDecisionInput {
+  id: string;
+  role: BlockRole | 'none';
+  confidence?: number;
+}
+
+function toggleFlag(
+  flags: string[] | undefined,
+  flag: string,
+  present: boolean
+): string[] | undefined {
+  const set = new Set(flags ?? []);
+  if (present) set.add(flag);
+  else set.delete(flag);
+  return set.size > 0 ? Array.from(set) : undefined;
+}
+
 /**
  * 將代表區塊的 AI 決策展開至所有內容相同的重複區塊。
  */
 export function expandAiDecisions(
-  decisions: { id: string; role: BlockRole }[],
+  decisions: AiDecisionInput[],
   duplicateGroups: Map<string, string[]>
-): { id: string; role: BlockRole }[] {
-  const expanded: { id: string; role: BlockRole }[] = [];
+): AiDecisionInput[] {
+  const expanded: AiDecisionInput[] = [];
   for (const d of decisions) {
     const ids = duplicateGroups.get(d.id) ?? [d.id];
     for (const id of ids) {
-      expanded.push({ id, role: d.role });
+      expanded.push({
+        id,
+        role: d.role,
+        ...(d.confidence !== undefined ? { confidence: d.confidence } : {}),
+      });
     }
   }
   return expanded;
@@ -440,45 +605,77 @@ export function expandAiDecisions(
 /**
  * 套用 Gemini AI 智慧整理的區塊分類決策：
  * - 100% 保留原有 TextBlock.text 與 ruleRole 不改寫
- * - 僅更新 role 與 skipped（role === 'noise' 自動設為 skipped: true）
+ * - 'none' 回應保留原有 role / skipped，僅記錄 roleConfidence 與 'none_answer' 旗標
+ * - 有效 BlockRole 更新 role、skipped（role === 'noise'）、roleSource: 'ai'、roleConfidence 與旗標
  */
 export function applyAiDecisions(
   doc: DocumentRecord,
-  decisions: { id: string; role: BlockRole }[],
+  decisions: AiDecisionInput[],
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
-  const decisionMap = new Map<string, BlockRole>();
+  const decisionMap = new Map<string, AiDecisionInput>();
   for (const item of decisions) {
-    if (VALID_ROLES.has(item.role)) {
-      decisionMap.set(item.id, item.role);
+    if (item.role === 'none' || VALID_ROLES.has(item.role)) {
+      decisionMap.set(item.id, item);
     }
   }
 
   const updatedBlocks: TextBlock[] = doc.blocks.map((block) => {
-    const nextRole = decisionMap.get(block.id);
-    if (!nextRole) return block;
-    return {
+    const decision = decisionMap.get(block.id);
+    if (!decision) return block;
+
+    const confidencePatch =
+      decision.confidence !== undefined ? { roleConfidence: decision.confidence } : {};
+
+    if (decision.role === 'none') {
+      const nextFlags = toggleFlag(block.flags, 'none_answer', true);
+      return {
+        ...block,
+        ...confidencePatch,
+        ...(nextFlags ? { flags: nextFlags } : {}),
+      };
+    }
+
+    const nextRole = decision.role;
+    let nextFlags = toggleFlag(block.flags, 'none_answer', false);
+    nextFlags = toggleFlag(nextFlags, 'ai_rule_disagree', nextRole !== block.ruleRole);
+    const nextBlock: TextBlock = {
       ...block,
       role: nextRole,
-      skipped: nextRole === 'noise',
+      skipped: isDefaultSkippedRole(nextRole),
+      roleSource: 'ai',
+      ...confidencePatch,
     };
+    if (nextFlags) nextBlock.flags = nextFlags;
+    else delete nextBlock.flags;
+    return nextBlock;
   });
 
   return rebuildDocument(doc, updatedBlocks, mixedLangMode, { aiCleaned: true });
 }
 
 /**
- * 一鍵還原所有區塊至規則引擎原始判定的 ruleRole 與 skipped 狀態。
+ * 一鍵還原所有區塊至規則引擎原始判定的 ruleRole 與 skipped 狀態，並清除 AI 欄位。
  */
 export function restoreRuleRoles(
   doc: DocumentRecord,
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
-  const restoredBlocks: TextBlock[] = doc.blocks.map((block) => ({
-    ...block,
-    role: block.ruleRole,
-    skipped: block.ruleRole === 'noise',
-  }));
+  const restoredBlocks: TextBlock[] = doc.blocks.map((block) => {
+    const nextFlags = block.flags?.filter(
+      (f) => f !== 'none_answer' && f !== 'ai_rule_disagree'
+    );
+    const nextBlock: TextBlock = {
+      ...block,
+      role: block.ruleRole,
+      skipped: isDefaultSkippedRole(block.ruleRole),
+      roleSource: 'rule',
+    };
+    delete nextBlock.roleConfidence;
+    if (nextFlags && nextFlags.length > 0) nextBlock.flags = nextFlags;
+    else delete nextBlock.flags;
+    return nextBlock;
+  });
 
   return rebuildDocument(doc, restoredBlocks, mixedLangMode, { aiCleaned: false });
 }

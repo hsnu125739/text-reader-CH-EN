@@ -439,6 +439,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
           q_1: { type: 'choice', choice: 'noise', confidence: 0.97 },
           q_2: { type: 'choice', choice: 'none', confidence: 0.9 },
           q_3: { type: 'choice', choice: 'invalid-role' },
+          q_4: { type: 'choice', choice: 'body' },
           unknown_key: { type: 'choice', choice: 'h2' },
         },
         usage: { total_input_tokens: 120, total_output_tokens: 0, total_tokens: 120 },
@@ -463,6 +464,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
           { id: 'b-2', preview: '- 1 -', charCount: 5, pageNumber: 2, prevTail: '…上一段末尾。' },
           { id: 'b-3', preview: '混合區塊', charCount: 4, pageNumber: 2 },
           { id: 'b-4', preview: '保留段落', charCount: 4 },
+          { id: 'b-5', preview: '缺信心度', charCount: 4 },
         ],
       }),
     });
@@ -470,8 +472,10 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       decisions: [
-        { id: 'b-1', role: 'h1' },
-        { id: 'b-2', role: 'noise' },
+        { id: 'b-1', role: 'h1', confidence: 0.99 },
+        { id: 'b-2', role: 'noise', confidence: 0.97 },
+        { id: 'b-3', role: 'none', confidence: 0.9 },
+        { id: 'b-5', role: 'body', confidence: 0 },
       ],
     });
     assert.equal(capturedUrl, 'https://generativelanguage.googleapis.com/v1beta/decisions');

@@ -11,7 +11,8 @@ export interface AiCleanBlockInput {
 
 export interface AiCleanDecision {
   id: string;
-  role: BlockRole;
+  role: BlockRole | 'none';
+  confidence: number;
 }
 
 export interface GeminiClientOptions {
@@ -20,9 +21,11 @@ export interface GeminiClientOptions {
   fetchFn?: typeof fetch;
 }
 
+type AiCleanRole = Exclude<BlockRole, 'code' | 'table' | 'footnote'>;
+
 const DEFAULT_MODEL = 'gemini-decision-2';
 const DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions';
-const VALID_ROLES = new Set<BlockRole>(['h1', 'h2', 'h3', 'body', 'quote', 'noise']);
+const VALID_ROLES = new Set<AiCleanRole>(['h1', 'h2', 'h3', 'body', 'quote', 'noise']);
 const VALID_CATEGORIES = new Set<DocCategory>(DOC_CATEGORIES.map((c) => c.id));
 export const MAX_BLOCKS_PER_BATCH = 80;
 export const MAX_PAGES_PER_BATCH = 40;
@@ -31,8 +34,12 @@ export const MAX_PREV_TAIL_CHARS = 25;
 export const MAX_CLASSIFY_TEXT_CHARS = 2000;
 export const MAX_PAGE_SAMPLE_CHARS = 500;
 
-export function isValidBlockRole(value: unknown): value is BlockRole {
-  return typeof value === 'string' && VALID_ROLES.has(value as BlockRole);
+export function isValidBlockRole(value: unknown): value is AiCleanRole {
+  return typeof value === 'string' && VALID_ROLES.has(value as AiCleanRole);
+}
+
+function toFiniteConfidence(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 export function isValidDocCategory(value: unknown): value is DocCategory {
@@ -91,7 +98,7 @@ const ROLE_GUIDE = [
   '每筆格式：[編號] 頁碼(若有) 全段字數 | 前段末尾：前一區塊的最後一小段(若有) | 本段開頭：待判斷區塊前50字',
 ].join('\n');
 
-const COMPACT_ROLE_CRITERIA: Record<BlockRole | 'none', string> = {
+const COMPACT_ROLE_CRITERIA: Record<AiCleanRole | 'none', string> = {
   h1: '主標',
   h2: '副標',
   h3: '小標',
@@ -192,8 +199,14 @@ export async function classifyBlocksWithGemini(
   const decisions: AiCleanDecision[] = [];
   for (let i = 0; i < blocks.length; i++) {
     const answer = answers[`q_${i}`];
-    if (!answer || !isValidBlockRole(answer.choice)) continue;
-    decisions.push({ id: blocks[i].id, role: answer.choice });
+    if (!answer) continue;
+    if (answer.choice === 'none' || isValidBlockRole(answer.choice)) {
+      decisions.push({
+        id: blocks[i].id,
+        role: answer.choice,
+        confidence: toFiniteConfidence(answer.confidence),
+      });
+    }
   }
   return decisions;
 }
@@ -239,12 +252,7 @@ export async function classifyDocumentCategoryWithGemini(
   if (!answer || !isValidDocCategory(answer.choice)) {
     throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini Decisions API 回傳了無效的文件類別。');
   }
-  const confidence =
-    typeof answer.confidence === 'number' && Number.isFinite(answer.confidence)
-      ? answer.confidence
-      : 0;
-
-  return { category: answer.choice, confidence };
+  return { category: answer.choice, confidence: toFiniteConfidence(answer.confidence) };
 }
 
 export async function classifyPagesWithGemini(
@@ -284,14 +292,10 @@ export async function classifyPagesWithGemini(
   for (const p of pages) {
     const answer = answers[`page_${p.pageNumber}`];
     if (!answer || !isValidDocCategory(answer.choice)) continue;
-    const confidence =
-      typeof answer.confidence === 'number' && Number.isFinite(answer.confidence)
-        ? answer.confidence
-        : 0;
     results.push({
       pageNumber: p.pageNumber,
       category: answer.choice,
-      confidence,
+      confidence: toFiniteConfidence(answer.confidence),
     });
   }
   if (results.length === 0) {

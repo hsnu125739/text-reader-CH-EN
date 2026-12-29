@@ -1,0 +1,26 @@
+{
+  "id": "bible-outline-pdf",
+  "license": "synthetic-public-domain",
+  "category": "bible_outline",
+  "skipBibleCitations": true,
+  "expect": {
+    "category": "bible_outline",
+    "features": ["bible_refs"],
+    "roles": [
+      { "startsWith": "壹 信徒（二）", "role": "h1" },
+      { "startsWith": "一 耶和華是我的牧者", "role": "h2" }
+    ],
+    "noise": [
+      "© 2026 Public Domain Corpus"
+    ],
+    "spoken": [
+      "信徒（二）",
+      "羅馬書一章1節",
+      "詩篇23篇1節"
+    ],
+    "mustNotSpeak": [
+      "——四25",
+      "© 2026 Public Domain Corpus"
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 import { Readability } from '@mozilla/readability';
 import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
 import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
+import { extractUrlTemplateSignature } from '../core/templates';
 
 const SKIP_TAGS = new Set([
   'SCRIPT',
@@ -14,7 +15,6 @@ const SKIP_TAGS = new Set([
   'FORM',
   'BUTTON',
   'TEMPLATE',
-  'PRE',
 ]);
 
 const HEADING_ROLE: Record<string, BlockRole> = {
@@ -59,7 +59,54 @@ const LEAF_BLOCK_TAGS = new Set([
   'DT',
   'DD',
   'FIGCAPTION',
+  'PRE',
 ]);
+
+const FOOTNOTE_ID_RE = /^(?:fn|footnote)/i;
+
+function isFootnoteContainer(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  if (tag !== 'SECTION' && tag !== 'OL' && tag !== 'DIV') return false;
+  return el.classList.contains('footnotes') || el.classList.contains('reflist');
+}
+
+function isFootnoteItem(el: Element): boolean {
+  const role = el.getAttribute('role')?.toLowerCase();
+  if (role === 'doc-footnote' || role === 'doc-endnote') return true;
+  return el.tagName.toUpperCase() === 'LI' && FOOTNOTE_ID_RE.test(el.id);
+}
+
+function getDirectTableRows(table: Element): { row: Element; inHead: boolean }[] {
+  const out: { row: Element; inHead: boolean }[] = [];
+  for (const child of Array.from(table.children)) {
+    const tag = child.tagName.toUpperCase();
+    if (tag === 'TR') {
+      out.push({ row: child, inHead: false });
+    } else if (tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT') {
+      const inHead = tag === 'THEAD';
+      for (const sub of Array.from(child.children)) {
+        if (sub.tagName.toUpperCase() === 'TR') {
+          out.push({ row: sub, inHead });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function getRowCells(row: Element): { text: string; isHeader: boolean }[] {
+  const cells: { text: string; isHeader: boolean }[] = [];
+  for (const child of Array.from(row.children)) {
+    const tag = child.tagName.toUpperCase();
+    if (tag === 'TD' || tag === 'TH') {
+      cells.push({
+        text: normalizeWhitespace(child.textContent ?? ''),
+        isHeader: tag === 'TH',
+      });
+    }
+  }
+  return cells;
+}
 
 const CJK_OR_PUNCT_CLASS =
   '[\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uF900-\\uFAFF，。！？；：、（）「」『』《》【】—…﹔]';
@@ -84,7 +131,7 @@ function normalizeWhitespace(text: string): string {
 function hasBlockElementChild(el: Element): boolean {
   for (const child of Array.from(el.children)) {
     const tag = child.tagName.toUpperCase();
-    if (LEAF_BLOCK_TAGS.has(tag) || BLOCK_CONTAINERS.has(tag)) {
+    if (LEAF_BLOCK_TAGS.has(tag) || BLOCK_CONTAINERS.has(tag) || isFootnoteItem(child)) {
       return true;
     }
   }
@@ -93,7 +140,7 @@ function hasBlockElementChild(el: Element): boolean {
 
 /**
  * 從 DOM 根元素抽取語意 TextBlock[]（供 html、gdoc、docx、epub 共用）。
- * 保留 h1-h3、blockquote（quote）、p/li（body），並跳過 nav/footer/aside/script/style/pre。
+ * 保留 h1-h3、blockquote（quote）、p/li（body）、table（欄名：內容）、pre（code，預設跳過）、註腳（footnote，預設跳過）。
  */
 export function extractBlocksFromElement(
   root: Element,
@@ -102,8 +149,10 @@ export function extractBlocksFromElement(
   const blocks: TextBlock[] = [];
   let seq = 0;
 
-  const pushBlock = (rawText: string, role: BlockRole) => {
-    const text = normalizeWhitespace(rawText);
+  const pushBlock = (rawText: string, role: BlockRole, preserveWhitespace = false) => {
+    const text = preserveWhitespace
+      ? rawText.replace(/\r\n/g, '\n').trim()
+      : normalizeWhitespace(rawText);
     if (!text) return;
     seq++;
     blocks.push({
@@ -113,8 +162,43 @@ export function extractBlocksFromElement(
       ruleRole: role,
       text,
       ...(pageNumber !== undefined ? { pageNumber } : {}),
-      skipped: role === 'noise',
+      skipped: role === 'noise' || role === 'code' || role === 'footnote',
     });
+  };
+
+  const emitTable = (table: Element) => {
+    const rows = getDirectTableRows(table);
+    if (rows.length === 0) return;
+
+    let headers: string[] = [];
+    let dataStartIndex = 0;
+    const firstCells = getRowCells(rows[0].row);
+    if (firstCells.length > 0 && (rows[0].inHead || firstCells.some((c) => c.isHeader))) {
+      headers = firstCells.map((c) => c.text);
+      dataStartIndex = 1;
+    }
+
+    const hasHeaders = headers.some((h) => h.length > 0);
+    for (let i = dataStartIndex; i < rows.length; i++) {
+      const cells = getRowCells(rows[i].row);
+      if (cells.length === 0) continue;
+      const parts: string[] = [];
+      if (hasHeaders) {
+        for (let c = 0; c < cells.length; c++) {
+          const val = cells[c].text;
+          if (!val) continue;
+          const header = headers[c] ?? '';
+          parts.push(header ? `${header}：${val}` : val);
+        }
+      } else {
+        for (const cell of cells) {
+          if (cell.text) parts.push(cell.text);
+        }
+      }
+      if (parts.length > 0) {
+        pushBlock(parts.join('；'), 'table');
+      }
+    }
   };
 
   const isBlockOrSkipNode = (node: Node): node is Element => {
@@ -144,11 +228,45 @@ export function extractBlocksFromElement(
 
   const walk = (el: Element) => {
     const tag = el.tagName.toUpperCase();
+    // 註腳須先於 SKIP_TAGS 判定，否則 <aside role="doc-footnote"> 會被略過
+    if (isFootnoteItem(el)) {
+      pushBlock(el.textContent ?? '', 'footnote');
+      return;
+    }
+    if (isFootnoteContainer(el)) {
+      const items = el.querySelectorAll('li');
+      if (items.length > 0) {
+        for (const item of Array.from(items)) {
+          pushBlock(item.textContent ?? '', 'footnote');
+        }
+        return;
+      }
+      const paras = el.querySelectorAll('p');
+      if (paras.length > 0) {
+        for (const p of Array.from(paras)) {
+          pushBlock(p.textContent ?? '', 'footnote');
+        }
+        return;
+      }
+      pushBlock(el.textContent ?? '', 'footnote');
+      return;
+    }
+
     if (SKIP_TAGS.has(tag)) return;
     if (
       SKIP_CONTAINER_ID_RE.test(el.id) ||
       el.classList.contains('pg-boilerplate')
     ) {
+      return;
+    }
+
+    if (tag === 'PRE') {
+      pushBlock(el.textContent ?? '', 'code', true);
+      return;
+    }
+
+    if (tag === 'TABLE') {
+      emitTable(el);
       return;
     }
 
@@ -285,11 +403,14 @@ export function parseHtmlString(
     );
   }
 
+  const fingerprintSignature = extractUrlTemplateSignature(sourceRef);
+
   return {
     title: titleText,
     sourceFormat: 'url',
     sourceRef,
     detectedLayout: 'horizontal',
+    ...(fingerprintSignature ? { fingerprintSignature } : {}),
     blocks: extracted,
   };
 }

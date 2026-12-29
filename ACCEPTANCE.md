@@ -1,7 +1,7 @@
 # 文字朗讀器（中英文 PWA）— 驗收標準
 
 > 對應規格：[DESIGN.md](./DESIGN.md)  
-> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-10。
+> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-15。
 
 ---
 
@@ -106,3 +106,29 @@
 - **後端測試（`node:test`）**：涵蓋通行碼 fail-fast／常數時間比對、SSRF 各類阻擋與轉址重驗、`QuotaStore` 三語音等級獨立硬鎖／台北時間月份鍵／併發原子性／超額 0 上游呼叫、`/api/ai-clean` Decisions API（`v1beta/decisions`、`gemini-decision-2`、`choice` 問題）429 映射與答案驗證、`/api/tts` `Chirp 3: HD` SSML 相容處理。
 - **前端測試（`vitest`）**：涵蓋 `txt`（UTF-8/Big5）、`md`、`docx`、`epub` 解析、分句／語系／SSML 組裝、Readability 去噪與 SPA 空殼偵測，以及**程式化生成真實 PDF bytes** 測試：中文直排右至左還原、橫排雙欄左→右與連字號修復、跨頁頁首頁尾與頁碼除噪、字級標題偵測、純圖片掃描 PDF 阻擋。
 - **全專案檢查與瀏覽器實跑**：`npm.cmd run typecheck`、`npm.cmd run build`、`npm.cmd test` 全部通過；並啟動本機前後端進行瀏覽器實跑驗證（桌面與 `375px` 手機視窗），確認無 console error 與水平溢出。
+
+## AC-11：黃金測試集與 CI 閘門（P0）
+- **公開／私有隔離**：`corpus/private/` 須在 `.gitignore` 中，`git status -uall --short` 與 `git ls-files corpus/private` 均為 0 筆；`corpus/public/` 僅含合成或公有領域案例（至少 5 案，涵蓋全 5 類別）。
+- **自動略過與雙層驗證**：`web/test/corpus/run.test.ts` 缺省 `corpus/private/` 時明確印出略過訊息且不失敗；逐案驗證 `case.json` 硬斷言（`category`、`features`、`roles`、`noise`、`spoken`、`mustNotSpeak`、`skipBibleCitations`）與 `baseline.json` 軟基準（`blockCount`、`roleCounts`、`sentenceCount`、`totalBillableChars`、每句 `cacheKeyInput` SHA-256）。
+- **確定性與 CI**：支援 `UPDATE_CORPUS_BASELINE=1` 更新基準且連續重跑一致；`.github/workflows/deploy-pages.yml` 於 build 前執行 `npm run typecheck && npm test`。
+
+## AC-12：朗讀稿層與設定遷移（P1）
+- **行為等價**：`web/src/core/speech/` 重構後，全黃金測試集每句 `cacheKeyInput` SHA-256 與 P0 基準逐位元組相同（確保既有 IndexedDB `audioCache` 不失效）。
+- **型別化 SSML**：`ssml-builder.ts` 依語音等級能力表剝除不支援屬性（如 `chirp3_hd` 去 `pitch`），全角色輸出皆通過 `DOMParser` well-formed XML 檢查。
+- **設定遷移與 UI**：`migrateSettings()` 自動將舊版 `skipBibleCitations: true` 遷移至 `readingOptions['bible.skipCitations'] = true`；閱讀頁依 `getApplicableReadingOptions(doc)` 動態產生選項，並提供「朗讀稿」diff 檢視（含 `SPAN_TYPE_LABELS` 原因、字元消耗預估與超額警示）及純文字 `.txt` 匯出。
+
+## AC-13：特徵層與防誤判（P2）
+- **66 卷章數上限**：`BIBLE_BOOK_MAX_CHAPTERS` 攔截越界章數（如 `羅99:1`、`太35:1`、`羅二十1`），且維持 `大約 10:30`、`最多 1:2` 等既有防誤判測試全過。
+- **跨類別特徵偵測**：`detectDocumentFeatures()` 確定性偵測 9 項 `FeatureId`；一般文章（`prose`）內含合法聖經出處（如 `彼前三18`）時自動偵測 `bible_refs` 並展開為 `彼得前書三章18節`，不含特徵之文件維持零漂移。
+- **HTML / DOCX 區塊角色**：HTML `PRE` 輸出 `code`（預設跳過，不再靜默消失）、HTML `<table>` 輸出保留欄名關聯的 `table`、HTML 與 DOCX 註腳輸出 `footnote`（預設跳過），且 `selectBlocksForAiClean` 不送出已跳過的 `code`/`footnote`。
+
+## AC-14：來源保留、覆寫重跑、信心佇列與範本指紋（P3–P4）
+- **IndexedDB v2 與原始檔管理**：`reader-db` 升級至 v2（`sources`、`templates`、`lexicon`），`deleteDocument` 同步刪除對應 `sources`；設定頁提供 `saveSourceLocally` 開關、儲存用量與「刪除全部原始檔（保留文字）」。
+- **覆寫與重新分析**：編輯區塊記錄 `anchor` 覆寫（含舊版無 `anchor` 文件首次編輯固定基準錨點）；`reanalyzeDocument()` 有原檔時完整重跑階段 ①～⑤（`mode: 'full'`），無原檔降級 `mode: 'rules_only'` 並提示；保留單層 `previousSnapshot` 供還原，未能確定轉移的文字編輯列入 `unmatchedOverrides` 不靜默丟棄。
+- **信心與待確認佇列**：保留 `/api/ai-clean` 的 `confidence` 與 `'none'` 旗標，偵測 `low_confidence`、`heading_too_long` 與經文綱目 `outline_sequence_break`；閱讀頁分類徽章顯示來源與信心，並提供「待確認 N 處」導覽與「確認沒問題」動作（設 `roleSource: 'user'` 並寫入覆寫）。
+- **範本指紋與自適應升級**：同一簽章同類別連續兩次無人修正自動轉為 `confirmed: true`，命中時跳過 AI 分類並標示「範本沿用」；使用者手動改判分類立即停用該範本，絕不覆蓋手動決定；設定頁支援範本檢視、單筆刪除與清空；未開 `perPageClassify` 時低信心（`< 0.72`）多頁 PDF 自動升級呼叫 `classifyPages`。
+
+## AC-15：文字正規化與發音詞典（P5）
+- **P0b 實測修正與防誤判**：涵蓋聖經全名冒號章節、千分位逗號與 `NT$`、`v2.1.0` 版本號、耗時、比分、評分斜線、序數羅馬數字、`2000年`、台灣單位、台灣市話／手機、代碼逐位讀、獨立大寫序號 `參`→`三`；且 `參加`/`參考`/`2026/01/05`/`10:30`/`I am` 均不誤改。
+- **詞典合併與純文字安全降級**：內建 4 筆同音詞條（`使徒行傳`、`帖撒羅尼迦`、`為人`、`重達`），支援使用者覆寫及 `replace` / `phoneme` / `sub`（`ssmlEnabled: false` 時 `phoneme` 安全略過、`replace` 照常生效）；變更詞典時中止預載並僅重合成受影響句。
+- **UI 與零額外字元成本**：閱讀頁「朗讀稿」檢視顯示具體規則原因（`edit.reason`）並提供行內「修正發音」表單；設定頁提供「發音詞典管理」（新增／刪除／清空自訂詞條、唯讀檢視內建詞條）；全黃金測試集計費字元增量為 **+0 字元**。

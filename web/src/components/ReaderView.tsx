@@ -6,19 +6,42 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import {
   DOC_CATEGORIES,
   DOC_CATEGORY_LABELS,
+  type BlockOverride,
   type BlockRole,
   type DocCategory,
   type DocumentRecord,
+  type LexiconEntry,
+  type QuotaStatus,
   type SentenceItem,
   type TextBlock,
+  type UserSettings,
 } from '@reader/shared';
+import { BLOCK_FLAG_LABELS, getReviewQueueBlocks } from '../core/confidence';
 import type { PlayerState, SleepTimerMode } from '../core/player';
-import { docHasCategory, getDistinctDocCategories } from '../core/rule-registry';
-import { IconBack, IconEdit, IconList, IconSettings, IconSparkle } from './icons';
+import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
+import { getDistinctDocCategories } from '../core/rule-registry';
+import {
+  getApplicableReadingOptions,
+  getReadingOption,
+  inferVoiceTier,
+  renderDocumentScript,
+  SPAN_TYPE_LABELS,
+  type SpanEdit,
+} from '../core/speech';
+import {
+  IconBack,
+  IconDownload,
+  IconEdit,
+  IconFileText,
+  IconList,
+  IconSettings,
+  IconSparkle,
+} from './icons';
 import { MiniPlayer } from './MiniPlayer';
 import { TocDrawer } from './TocDrawer';
 
@@ -47,15 +70,64 @@ const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
   { value: 'h3', label: '小標題 H3' },
   { value: 'body', label: '正文' },
   { value: 'quote', label: '引言' },
+  { value: 'table', label: '表格' },
+  { value: 'code', label: '程式碼／略過' },
+  { value: 'footnote', label: '註腳／略過' },
   { value: 'noise', label: '雜訊／略過' },
 ];
+
+type ReaderMode = 'read' | 'edit' | 'script';
+
+interface ScriptEditSelection {
+  sentenceId: string;
+  key: string;
+}
+
+function editSelectionKey(edit: SpanEdit): string {
+  return `${edit.start}:${edit.end}:${edit.spanType}`;
+}
+
+function formatCategoryBadge(doc: DocumentRecord): string {
+  const label = DOC_CATEGORY_LABELS[doc.category ?? 'prose'];
+  const source = doc.categorySource ?? doc.analysis?.categorySource;
+  const conf = doc.categoryConfidence ?? doc.analysis?.categoryConfidence;
+  if (source === 'ai' && conf !== undefined) {
+    return `${label} · AI ${Math.round(conf * 100)}%`;
+  }
+  if (source === 'ai') return `${label} · AI`;
+  if (source === 'fingerprint') return `${label} · 範本沿用`;
+  if (source === 'user') return `${label} · 手動`;
+  return label;
+}
+
+const TIER_LABELS = {
+  wavenet: 'WaveNet',
+  neural2: 'Neural2',
+  chirp3_hd: 'Chirp 3: HD',
+} as const;
+
+function downloadPlainText(title: string, text: string): void {
+  const safeName = title.replace(/[\\/:*?"<>|]/g, '_').trim() || 'document';
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeName}-朗讀稿.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
 
 interface ReaderViewProps {
   doc: DocumentRecord;
   playerState: PlayerState;
+  settings: UserSettings;
+  userLexicon: readonly LexiconEntry[];
+  onSaveLexiconEntry: (entry: LexiconEntry) => void;
+  quota: QuotaStatus | null;
   aiAssistEnabled: boolean;
-  skipBibleCitations: boolean;
-  onToggleSkipBibleCitations: (next: boolean) => void;
+  onChangeReadingOption: (id: string, value: boolean | string) => void;
   aiBusy: boolean;
   aiNotice: { type: 'info' | 'error'; message: string } | null;
   onDismissAiNotice: () => void;
@@ -63,7 +135,9 @@ interface ReaderViewProps {
   onOpenSettings: () => void;
   onAiClean: () => void;
   onRestoreRules: () => void;
-  onUpdateBlocks: (blocks: TextBlock[]) => void;
+  onRestorePreviousSnapshot: () => void;
+  onDismissUnmatchedOverrides: () => void;
+  onUpdateBlocks: (blocks: TextBlock[], overrides?: BlockOverride[]) => void;
   onChangeCategory: (category: DocCategory) => void;
   onPlaySentence: (sentenceIndex: number) => void;
   onTogglePlay: () => void;
@@ -77,9 +151,12 @@ interface ReaderViewProps {
 export function ReaderView({
   doc,
   playerState,
+  settings,
+  userLexicon,
+  onSaveLexiconEntry,
+  quota,
   aiAssistEnabled,
-  skipBibleCitations,
-  onToggleSkipBibleCitations,
+  onChangeReadingOption,
   aiBusy,
   aiNotice,
   onDismissAiNotice,
@@ -87,6 +164,8 @@ export function ReaderView({
   onOpenSettings,
   onAiClean,
   onRestoreRules,
+  onRestorePreviousSnapshot,
+  onDismissUnmatchedOverrides,
   onUpdateBlocks,
   onChangeCategory,
   onPlaySentence,
@@ -101,9 +180,19 @@ export function ReaderView({
     typeof window !== 'undefined' ? window.matchMedia(TOC_WIDE_QUERY).matches : false,
   );
   const [tocOpen, setTocOpen] = useState(false);
-  const [editMode, setEditMode] = useState(false);
+  const [mode, setMode] = useState<ReaderMode>('read');
+  const [selectedEdit, setSelectedEdit] = useState<ScriptEditSelection | null>(null);
+  const [fixSentenceId, setFixSentenceId] = useState<string | null>(null);
+  const [fixMatch, setFixMatch] = useState('');
+  const [fixAction, setFixAction] = useState<LexiconEntry['action']>('replace');
+  const [fixValue, setFixValue] = useState('');
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewIndex, setReviewIndex] = useState(0);
   const [expandedSkipped, setExpandedSkipped] = useState<Set<string>>(() => new Set());
   const [autoFollow, setAutoFollow] = useState(true);
+
+  const editMode = mode === 'edit';
+  const scriptMode = mode === 'script';
 
   const tocId = useId();
   const tocBtnRef = useRef<HTMLButtonElement>(null);
@@ -149,6 +238,26 @@ export function ReaderView({
     return map;
   }, [doc.sentences]);
 
+  const applicableOptions = useMemo(() => getApplicableReadingOptions(doc), [doc]);
+
+  const reviewQueue = useMemo(() => getReviewQueueBlocks(doc.blocks), [doc.blocks]);
+  const safeReviewIndex = Math.min(reviewIndex, Math.max(0, reviewQueue.length - 1));
+  const reviewBlock = reviewOpen ? (reviewQueue[safeReviewIndex] ?? null) : null;
+
+  const script = useMemo(
+    () => (scriptMode ? renderDocumentScript(doc, settings, userLexicon) : null),
+    [scriptMode, doc, settings, userLexicon],
+  );
+
+  const activeVoice = doc.primaryLang === 'en' ? settings.enVoiceName : settings.zhVoiceName;
+  const activeTier = inferVoiceTier(activeVoice, settings.defaultTier);
+  const tierUsage = quota?.tiers[activeTier];
+  const remainingChars = tierUsage
+    ? Math.max(0, tierUsage.hardLimitChars - tierUsage.usedChars)
+    : null;
+  const exceedsQuota =
+    script !== null && remainingChars !== null && script.totalBillableChars > remainingChars;
+
   const currentSentence = doc.sentences[playerState.currentIndex] ?? null;
 
   function scrollToElement(el: HTMLElement | undefined): void {
@@ -162,14 +271,14 @@ export function ReaderView({
 
   // Auto-follow active sentence when playing or index changes
   useEffect(() => {
-    if (!autoFollow || editMode) return;
+    if (!autoFollow || mode !== 'read') return;
     if (skipAutoFollowOnceRef.current) {
       skipAutoFollowOnceRef.current = false;
       return;
     }
     const el = sentenceRefs.current.get(playerState.currentIndex);
     if (el) scrollToElement(el);
-  }, [playerState.currentIndex, autoFollow, editMode]);
+  }, [playerState.currentIndex, autoFollow, mode]);
 
   function findVisibleAnchorBlock(): { blockId: string; offsetTop: number } | null {
     const clampOffset = (top: number) =>
@@ -200,11 +309,20 @@ export function ReaderView({
   }
 
   function handleToggleEditMode() {
-    pendingAnchorRef.current = findVisibleAnchorBlock();
+    if (!scriptMode) {
+      pendingAnchorRef.current = findVisibleAnchorBlock();
+    }
     if (editMode) {
       skipAutoFollowOnceRef.current = true;
+      setMode('read');
+    } else {
+      setMode('edit');
     }
-    setEditMode((v) => !v);
+  }
+
+  function handleToggleScriptMode() {
+    setSelectedEdit(null);
+    setMode((prev) => (prev === 'script' ? 'read' : 'script'));
   }
 
   // 切換閱讀／編輯模式後，於繪製前立即對齊同一區塊位置
@@ -248,8 +366,47 @@ export function ReaderView({
   }
 
   function updateBlock(blockId: string, patch: Partial<TextBlock>) {
-    const nextBlocks = doc.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b));
-    onUpdateBlocks(nextBlocks);
+    // 舊版文件若尚無 anchor，先於首次編輯時固定基準錨點，避免每次輸入產生不同覆寫
+    const baseBlocks = doc.blocks.every((b) => b.anchor)
+      ? doc.blocks
+      : assignBlockAnchors(doc.blocks);
+    const nextBlocks = baseBlocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b));
+    const overridePatch: Partial<Pick<TextBlock, 'role' | 'skipped' | 'text'>> = {};
+    if (patch.role !== undefined) overridePatch.role = patch.role;
+    if (patch.skipped !== undefined) overridePatch.skipped = patch.skipped;
+    if (patch.text !== undefined) overridePatch.text = patch.text;
+    const nextOverrides =
+      Object.keys(overridePatch).length > 0
+        ? recordUserOverride({ ...doc, blocks: baseBlocks }, blockId, overridePatch)
+        : doc.overrides;
+    onUpdateBlocks(nextBlocks, nextOverrides);
+  }
+
+  function confirmReviewBlock(block: TextBlock) {
+    const baseBlocks = doc.blocks.every((b) => b.anchor)
+      ? doc.blocks
+      : assignBlockAnchors(doc.blocks);
+    const nextBlocks = baseBlocks.map((b) => {
+      if (b.id !== block.id) return b;
+      const next: TextBlock = { ...b, roleSource: 'user' };
+      delete next.flags;
+      return next;
+    });
+    const nextOverrides = recordUserOverride(
+      { ...doc, blocks: baseBlocks },
+      block.id,
+      { role: block.role, skipped: block.skipped },
+    );
+    onUpdateBlocks(nextBlocks, nextOverrides);
+  }
+
+  function jumpToReviewBlock(idx: number) {
+    const clamped = Math.min(Math.max(0, idx), Math.max(0, reviewQueue.length - 1));
+    setReviewIndex(clamped);
+    const target = reviewQueue[clamped];
+    if (target) {
+      requestAnimationFrame(() => scrollToElement(blockRefs.current.get(target.id)));
+    }
   }
 
   function toggleSkippedPeek(blockId: string) {
@@ -291,6 +448,16 @@ export function ReaderView({
           <h1 className="topbar-title">{doc.title}</h1>
         </div>
         <div className="topbar-actions">
+          <button
+            type="button"
+            className={`btn btn-sm${scriptMode ? ' btn-active' : ' btn-ghost'}`}
+            onClick={handleToggleScriptMode}
+            aria-pressed={scriptMode}
+            title="朗讀稿預覽與字元估算"
+          >
+            <IconFileText width={16} height={16} />
+            <span className="hide-xs">朗讀稿</span>
+          </button>
           <button
             type="button"
             className={`btn btn-sm${editMode ? ' btn-active' : ' btn-ghost'}`}
@@ -345,10 +512,27 @@ export function ReaderView({
         ) : (
           <span className="badge">AI 整理已關閉（僅通用規則）</span>
         )}
+        {doc.previousSnapshot && (
+          <button type="button" className="btn btn-sm" onClick={onRestorePreviousSnapshot}>
+            還原上一版分析
+          </button>
+        )}
+        {reviewQueue.length > 0 && (
+          <button
+            type="button"
+            className={`btn btn-sm${reviewOpen ? ' btn-active' : ''}`}
+            onClick={() => {
+              const nextOpen = !reviewOpen;
+              setReviewOpen(nextOpen);
+              if (nextOpen) jumpToReviewBlock(safeReviewIndex);
+            }}
+          >
+            待確認 {reviewQueue.length} 處
+          </button>
+        )}
         {(() => {
           const distinctCategories = getDistinctDocCategories(doc);
           const isMixed = distinctCategories.length > 1;
-          const hasBibleOutline = docHasCategory(doc, 'bible_outline');
           return (
             <>
               {editMode ? (
@@ -377,21 +561,46 @@ export function ReaderView({
                 <span className="badge">
                   {isMixed
                     ? `逐頁分類（${distinctCategories.length} 類）`
-                    : DOC_CATEGORY_LABELS[doc.category ?? 'prose']}
+                    : formatCategoryBadge(doc)}
                 </span>
               )}
-              {hasBibleOutline && (
-                <label
-                  className="badge"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={skipBibleCitations}
-                    onChange={(e) => onToggleSkipBibleCitations(e.target.checked)}
-                  />
-                  閱讀時略過引用經文
-                </label>
+              {applicableOptions.map((opt) =>
+                opt.type === 'toggle' ? (
+                  <label
+                    key={opt.id}
+                    className="badge"
+                    title={opt.hint}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(getReadingOption(settings, opt.id))}
+                      onChange={(e) => onChangeReadingOption(opt.id, e.target.checked)}
+                    />
+                    {opt.label}
+                  </label>
+                ) : (
+                  <label
+                    key={opt.id}
+                    className="badge"
+                    title={opt.hint}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <span>{opt.label}</span>
+                    <select
+                      className="select category-select"
+                      aria-label={opt.label}
+                      value={String(getReadingOption(settings, opt.id) ?? opt.default)}
+                      onChange={(e) => onChangeReadingOption(opt.id, e.target.value)}
+                    >
+                      {(opt.choices ?? []).map((choice) => (
+                        <option key={choice.value} value={choice.value}>
+                          {choice.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ),
               )}
             </>
           );
@@ -407,6 +616,108 @@ export function ReaderView({
         <div className="reader-toolbar-sub">
           <div className="alert alert-info" style={{ width: '100%', marginBottom: 0 }} role="status">
             此 PDF 有 {doc.skippedImagePages.length} 頁為純圖片（第 {formatPageRanges(doc.skippedImagePages)} 頁），因不支援 OCR 已自動略過。
+          </div>
+        </div>
+      )}
+
+      {reviewBlock && (
+        <div className="reader-toolbar-sub">
+          <div className="review-bar" role="status">
+            <div className="review-bar-head">
+              <strong>
+                待確認 {safeReviewIndex + 1} / {reviewQueue.length}
+              </strong>
+              <div className="review-bar-nav">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={safeReviewIndex <= 0}
+                  onClick={() => jumpToReviewBlock(safeReviewIndex - 1)}
+                >
+                  上一項
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={safeReviewIndex >= reviewQueue.length - 1}
+                  onClick={() => jumpToReviewBlock(safeReviewIndex + 1)}
+                >
+                  下一項
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setReviewOpen(false)}
+                >
+                  收合
+                </button>
+              </div>
+            </div>
+            <div className="badge-row">
+              {(reviewBlock.flags ?? []).map((flag) => (
+                <span key={flag} className="badge">
+                  {BLOCK_FLAG_LABELS[flag] ?? flag}
+                </span>
+              ))}
+            </div>
+            <p className="review-bar-preview">{reviewBlock.text}</p>
+            <div className="review-bar-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => scrollToElement(blockRefs.current.get(reviewBlock.id))}
+              >
+                跳至區塊
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => confirmReviewBlock(reviewBlock)}
+              >
+                確認沒問題
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setMode('edit');
+                  requestAnimationFrame(() =>
+                    scrollToElement(blockRefs.current.get(reviewBlock.id)),
+                  );
+                }}
+              >
+                進入編輯
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {doc.unmatchedOverrides && doc.unmatchedOverrides.length > 0 && (
+        <div className="reader-toolbar-sub">
+          <div
+            className="alert alert-warn"
+            style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 0 }}
+            role="status"
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <strong>重新分析後有 {doc.unmatchedOverrides.length} 筆手動文字編輯未能自動對應</strong>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onDismissUnmatchedOverrides}
+              >
+                清除提示
+              </button>
+            </div>
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: '0.84rem' }}>
+              {doc.unmatchedOverrides.map((item) => (
+                <li key={item.anchor}>
+                  <span style={{ color: 'var(--text-muted)' }}>原段開頭「{item.preview}」：</span>
+                  {item.text}
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
@@ -430,6 +741,203 @@ export function ReaderView({
         </div>
       )}
 
+      {scriptMode && script ? (
+        <section className="script-view" aria-label="朗讀稿檢視">
+          <div className="script-summary">
+            <div className="script-summary-stats">
+              <strong>本篇預估消耗 {script.totalBillableChars.toLocaleString('zh-TW')} 字元</strong>
+              <span className="field-hint">
+                共 {script.sentences.length} 句
+                {remainingChars !== null
+                  ? `・${TIER_LABELS[activeTier]} 本月剩餘 ${remainingChars.toLocaleString('zh-TW')} 字元`
+                  : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => downloadPlainText(doc.title, script.plainText)}
+              disabled={!script.plainText}
+            >
+              <IconDownload width={15} height={15} />
+              匯出朗讀稿 (.txt)
+            </button>
+          </div>
+
+          {exceedsQuota && remainingChars !== null && (
+            <div className="alert alert-warn" role="alert">
+              本篇預估消耗（{script.totalBillableChars.toLocaleString('zh-TW')} 字元）已超過 {TIER_LABELS[activeTier]} 本月剩餘安全額度（{remainingChars.toLocaleString('zh-TW')} 字元），建議先切換語音等級或僅朗讀部分段落。
+            </div>
+          )}
+
+          <ol className="script-list">
+            {script.sentences.map((s, idx) => {
+              const isActive = idx === playerState.currentIndex;
+              const isEmptySpoken = s.spoken.length === 0;
+              const activeNote =
+                selectedEdit?.sentenceId === s.sentenceId
+                  ? (s.edits.find((e) => editSelectionKey(e) === selectedEdit.key) ?? null)
+                  : null;
+
+              const nodes: ReactNode[] = [];
+              let cursor = 0;
+              s.edits.forEach((edit, editIndex) => {
+                if (edit.start > cursor) {
+                  nodes.push(s.display.slice(cursor, edit.start));
+                }
+                const reason = edit.reason ?? SPAN_TYPE_LABELS[edit.spanType];
+                const key = editSelectionKey(edit);
+                const isSelected =
+                  selectedEdit?.sentenceId === s.sentenceId && selectedEdit.key === key;
+                const handleSelect = () => {
+                  setSelectedEdit(isSelected ? null : { sentenceId: s.sentenceId, key });
+                };
+                nodes.push(
+                  <span
+                    key={`${s.sentenceId}-e${editIndex}`}
+                    className={`script-diff${isSelected ? ' script-diff--selected' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    title={reason}
+                    aria-label={`${reason}：${edit.from}${edit.to ? ` 改為 ${edit.to}` : ' 已略過'}`}
+                    onClick={handleSelect}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelect();
+                      }
+                    }}
+                  >
+                    <del className="script-del">{edit.from}</del>
+                    {edit.to && <ins className="script-ins">{edit.to}</ins>}
+                  </span>,
+                );
+                cursor = edit.end;
+              });
+              if (cursor < s.display.length) {
+                nodes.push(s.display.slice(cursor));
+              }
+
+              return (
+                <li
+                  key={s.sentenceId}
+                  className={`script-item${isActive ? ' script-item--active' : ''}${isEmptySpoken ? ' script-item--skipped' : ''}`}
+                >
+                  <div className="script-item-head">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm script-item-idx"
+                      onClick={() => onPlaySentence(idx)}
+                      disabled={isEmptySpoken}
+                      title={isEmptySpoken ? '此句無可朗讀內容' : `從第 ${idx + 1} 句開始朗讀`}
+                    >
+                      #{idx + 1}
+                    </button>
+                    <div className="script-item-actions">
+                      <span className="script-item-meta">
+                        {isEmptySpoken ? '已略過' : `${s.billableChars} 字元`}
+                      </span>
+                      {!isEmptySpoken && (
+                        <button
+                          type="button"
+                          className={`btn btn-ghost btn-sm script-fix-trigger${fixSentenceId === s.sentenceId ? ' btn-active' : ''}`}
+                          onClick={() => {
+                            if (fixSentenceId === s.sentenceId) {
+                              setFixSentenceId(null);
+                            } else {
+                              setFixSentenceId(s.sentenceId);
+                              setFixMatch('');
+                              setFixAction('replace');
+                              setFixValue('');
+                            }
+                          }}
+                        >
+                          修正發音
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="script-item-text">{nodes}</div>
+                  {activeNote && (
+                    <div className="script-edit-note" role="status">
+                      {activeNote.reason ?? SPAN_TYPE_LABELS[activeNote.spanType]}：
+                      「{activeNote.from}」→ {activeNote.to ? `「${activeNote.to}」` : '（略過）'}
+                    </div>
+                  )}
+                  {fixSentenceId === s.sentenceId && (
+                    <form
+                      className="script-fix-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const match = fixMatch.trim();
+                        const value = fixValue.trim();
+                        if (!match || !value) return;
+                        const id =
+                          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                            ? crypto.randomUUID()
+                            : `lex-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                        onSaveLexiconEntry({
+                          id,
+                          match,
+                          action: fixAction,
+                          value,
+                          source: 'user',
+                        });
+                        setFixSentenceId(null);
+                        setFixMatch('');
+                        setFixValue('');
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="原文詞語"
+                        aria-label="原文詞語"
+                        value={fixMatch}
+                        onChange={(e) => setFixMatch(e.target.value)}
+                      />
+                      <select
+                        className="select"
+                        aria-label="修正方式"
+                        value={fixAction}
+                        onChange={(e) => setFixAction(e.target.value as LexiconEntry['action'])}
+                      >
+                        <option value="replace">同音字替換</option>
+                        <option value="phoneme">拼音 (SSML)</option>
+                        <option value="sub">別名 (SSML)</option>
+                      </select>
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder={fixAction === 'phoneme' ? '拼音（如 san1）' : '改讀為'}
+                        aria-label="目標讀音或替換文字"
+                        value={fixValue}
+                        onChange={(e) => setFixValue(e.target.value)}
+                      />
+                      <div className="script-fix-form-btns">
+                        <button
+                          type="submit"
+                          className="btn btn-primary btn-sm"
+                          disabled={!fixMatch.trim() || !fixValue.trim()}
+                        >
+                          儲存
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setFixSentenceId(null)}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ) : (
       <article className="reader-article" aria-label={doc.title}>
         {doc.blocks.map((block) => {
           const registerRef = (el: HTMLElement | null) => {
@@ -452,7 +960,11 @@ export function ReaderView({
                     value={block.role}
                     onChange={(e) => {
                       const role = e.target.value as BlockRole;
-                      updateBlock(block.id, { role, skipped: role === 'noise' });
+                      updateBlock(block.id, {
+                        role,
+                        roleSource: 'user',
+                        skipped: role === 'noise' || role === 'code' || role === 'footnote',
+                      });
                     }}
                   >
                     {ROLE_OPTIONS.map((opt) => (
@@ -564,8 +1076,9 @@ export function ReaderView({
           );
         })}
       </article>
+      )}
 
-      {currentSentence && (editMode || !autoFollow) && (
+      {currentSentence && !scriptMode && (editMode || !autoFollow) && (
         <button
           type="button"
           className="btn btn-primary follow-fab"

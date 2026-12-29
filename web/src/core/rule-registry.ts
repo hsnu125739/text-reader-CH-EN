@@ -1,4 +1,10 @@
-import type { BlockRole, DocCategory, DocumentRecord, TextBlock } from '@reader/shared';
+import type {
+  BlockRole,
+  DocCategory,
+  DocumentRecord,
+  FeatureId,
+  TextBlock,
+} from '@reader/shared';
 import {
   cleanTextForSpeech,
   collapseCjkSpaces,
@@ -10,11 +16,13 @@ import {
   stripBulletPrefix,
 } from './cleaner';
 
+export type RuleAppliesTo = 'common' | readonly DocCategory[] | { feature: FeatureId };
+
 export interface BlockRule {
   id: string;
   description: string;
-  /** 'common' 套用至所有文件；陣列則僅套用至指定互斥類別 */
-  appliesTo: 'common' | readonly DocCategory[];
+  /** 'common' 套用至所有文件；陣列套用至指定互斥類別；{ feature } 套用至具備該特徵的文件 */
+  appliesTo: RuleAppliesTo;
   apply(blocks: TextBlock[]): TextBlock[];
 }
 
@@ -167,20 +175,34 @@ export function getPdfLayoutPolicy(category: DocCategory = 'prose'): PdfLayoutPo
   return PDF_LAYOUT_POLICIES[category];
 }
 
-export function getRulesForCategory(category: DocCategory = 'prose'): BlockRule[] {
-  const common = BLOCK_RULES.filter((r) => r.appliesTo === 'common');
-  const specific = BLOCK_RULES.filter(
+export function getRulesForCategory(
+  category: DocCategory = 'prose',
+  features: readonly FeatureId[] = [],
+  rules: readonly BlockRule[] = BLOCK_RULES
+): BlockRule[] {
+  const featureSet = features.length > 0 ? new Set(features) : null;
+  const common = rules.filter((r) => r.appliesTo === 'common');
+  const specific = rules.filter(
     (r) => Array.isArray(r.appliesTo) && r.appliesTo.includes(category)
   );
-  return [...common, ...specific];
+  const byFeature = featureSet
+    ? rules.filter(
+        (r) =>
+          typeof r.appliesTo === 'object' &&
+          'feature' in r.appliesTo &&
+          featureSet.has(r.appliesTo.feature)
+      )
+    : [];
+  return [...common, ...specific, ...byFeature];
 }
 
 export function applyRulesForCategory(
   blocks: TextBlock[],
-  category: DocCategory = 'prose'
+  category: DocCategory = 'prose',
+  features: readonly FeatureId[] = []
 ): TextBlock[] {
   let current = blocks.filter((b) => b.text.trim().length > 0);
-  for (const rule of getRulesForCategory(category)) {
+  for (const rule of getRulesForCategory(category, features)) {
     current = rule.apply(current);
   }
   return current.map((block, index) => ({
@@ -192,16 +214,17 @@ export function applyRulesForCategory(
 }
 
 /**
- * 依各區塊的 pageNumber 套用對應頁面的互斥類別規則（通用規則 + 該頁專屬規則）。
+ * 依各區塊的 pageNumber 套用對應頁面的互斥類別規則（通用規則 + 該頁專屬規則 + 特徵規則）。
  * 未提供 pageCategories 時直接退回 applyRulesForCategory。
  */
 export function applyRulesForBlocksByPage(
   blocks: TextBlock[],
   fallbackCategory: DocCategory = 'prose',
-  pageCategories?: Record<number, DocCategory>
+  pageCategories?: Record<number, DocCategory>,
+  features: readonly FeatureId[] = []
 ): TextBlock[] {
   if (!pageCategories) {
-    return applyRulesForCategory(blocks, fallbackCategory);
+    return applyRulesForCategory(blocks, fallbackCategory, features);
   }
   const out: TextBlock[] = [];
   for (const block of blocks) {
@@ -210,7 +233,7 @@ export function applyRulesForBlocksByPage(
       (block.pageNumber !== undefined ? pageCategories[block.pageNumber] : undefined) ??
       fallbackCategory;
     let current = [block];
-    for (const rule of getRulesForCategory(category)) {
+    for (const rule of getRulesForCategory(category, features)) {
       current = rule.apply(current);
     }
     out.push(...current);

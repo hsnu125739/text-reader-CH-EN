@@ -543,4 +543,129 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       ['body', '(一) 向己死'],
     ]);
   });
+
+  it('HTML 正確保留 pre(code)、table(欄名：內容) 與各類註腳容器(footnote)', () => {
+    const html = `<!doctype html>
+      <html>
+        <head><title>技術文件 - Google 文件</title></head>
+        <body>
+          <h1>系統說明</h1>
+          <pre><code>const x = 1;\nconsole.log(x);</code></pre>
+          <table>
+            <thead><tr><th>項目</th><th>數值</th></tr></thead>
+            <tbody>
+              <tr><td>速度</td><td>120ms</td></tr>
+              <tr><td>快取</td><td>200MB</td></tr>
+            </tbody>
+          </table>
+          <table>
+            <tr><td>無標頭A</td><td>無標頭B</td></tr>
+          </table>
+          <aside role="doc-footnote">側邊註腳說明</aside>
+          <section class="footnotes">
+            <ol>
+              <li id="fn:1">第一條註腳</li>
+              <li id="footnote-2">第二條註腳</li>
+            </ol>
+          </section>
+          <div class="reflist">
+            <ol><li>參考文獻一</li></ol>
+          </div>
+          <ol>
+            <li id="fn3">獨立註腳項</li>
+          </ol>
+          <div>內嵌正文<aside role="doc-footnote">內嵌註腳</aside></div>
+        </body>
+      </html>`;
+    const doc = parseFetchedHtml(html, 'gdoc', 'https://docs.google.com/document/d/tech/edit');
+    expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['h1', false, '系統說明'],
+      ['code', true, 'const x = 1;\nconsole.log(x);'],
+      ['table', false, '項目：速度；數值：120ms'],
+      ['table', false, '項目：快取；數值：200MB'],
+      ['table', false, '無標頭A；無標頭B'],
+      ['footnote', true, '側邊註腳說明'],
+      ['footnote', true, '第一條註腳'],
+      ['footnote', true, '第二條註腳'],
+      ['footnote', true, '參考文獻一'],
+      ['footnote', true, '獨立註腳項'],
+      ['body', false, '內嵌正文'],
+      ['footnote', true, '內嵌註腳'],
+    ]);
+  });
+
+  it('DOCX 從 footnotes.xml / endnotes.xml 擷取註腳且不誤將表格或 mammoth 註腳清單當正文', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        <Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>
+        <Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>
+      </Types>`
+    );
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`
+    );
+    zip.file(
+      'word/_rels/document.xml.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>
+        <Relationship Id="rIdEn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/>
+      </Relationships>`
+    );
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:r><w:t>主文內容</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
+          <w:tbl>
+            <w:tr>
+              <w:trPr><w:tblHeader/></w:trPr>
+              <w:tc><w:p><w:r><w:t>欄位</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>內容</w:t></w:r></w:p></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>作者</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>測試</w:t></w:r></w:p></w:tc>
+            </w:tr>
+          </w:tbl>
+        </w:body>
+      </w:document>`
+    );
+    zip.file(
+      'word/footnotes.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:footnote>
+        <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:t>...</w:t></w:r></w:p></w:footnote>
+        <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>這是真實註腳一。</w:t></w:r></w:p></w:footnote>
+      </w:footnotes>`
+    );
+    zip.file(
+      'word/endnotes.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:endnote>
+        <w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>這是真實尾註一。</w:t></w:r></w:p></w:endnote>
+      </w:endnotes>`
+    );
+    const buf = await zip.generateAsync({ type: 'arraybuffer' });
+    const doc = await parseLocalFile(makeFile(buf, 'notes-table.docx'));
+    expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
+      ['body', false, '主文內容'],
+      ['table', false, '欄位：作者；內容：測試'],
+      ['footnote', true, '[1] 這是真實註腳一。'],
+      ['footnote', true, '[1] 這是真實尾註一。'],
+    ]);
+  });
 });

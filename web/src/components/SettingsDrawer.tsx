@@ -1,11 +1,16 @@
+import { useState } from 'react';
 import {
+  DOC_CATEGORY_LABELS,
   TIER_FREE_CHARS,
   TIER_HARD_LIMITS,
+  type LexiconEntry,
   type QuotaStatus,
+  type TemplateFingerprintRecord,
   type UserSettings,
   type VoiceTier,
 } from '@reader/shared';
 import type { VoiceOption } from '../api/client';
+import { BUILTIN_LEXICON } from '../core/speech';
 import { Dialog } from './Dialog';
 import { IconMoon, IconSun } from './icons';
 
@@ -54,6 +59,15 @@ interface SettingsDrawerProps {
   onRefreshQuota: () => void;
   cacheUsage: { bytes: number; count: number };
   onClearCache: () => void;
+  sourcesUsage: { bytes: number; count: number };
+  onClearSources: () => void;
+  templates: TemplateFingerprintRecord[];
+  onDeleteTemplate: (id: string) => void;
+  onClearTemplates: () => void;
+  lexicon: LexiconEntry[];
+  onSaveLexiconEntry: (entry: LexiconEntry) => void;
+  onDeleteLexiconEntry: (id: string) => void;
+  onClearLexicon: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -161,7 +175,19 @@ export function SettingsDrawer({
   onRefreshQuota,
   cacheUsage,
   onClearCache,
+  sourcesUsage,
+  onClearSources,
+  templates,
+  onDeleteTemplate,
+  onClearTemplates,
+  lexicon,
+  onSaveLexiconEntry,
+  onDeleteLexiconEntry,
+  onClearLexicon,
 }: SettingsDrawerProps) {
+  const [lexMatch, setLexMatch] = useState('');
+  const [lexAction, setLexAction] = useState<LexiconEntry['action']>('replace');
+  const [lexValue, setLexValue] = useState('');
   const zhGroups = buildVoiceGroups(voices, 'zh');
   const enGroups = buildVoiceGroups(voices, 'en-US');
   const zhOptions = zhGroups.flatMap((g) => g.voices.map((v) => v.name));
@@ -336,6 +362,21 @@ export function SettingsDrawer({
         </div>
 
         <div className="field">
+          <label className="switch-row" htmlFor="save-source-toggle">
+            <span className="field-label">本機保存原始檔</span>
+            <input
+              id="save-source-toggle"
+              type="checkbox"
+              checked={settings.saveSourceLocally}
+              onChange={(e) => onChange({ ...settings, saveSourceLocally: e.target.checked })}
+            />
+          </label>
+          <p className="field-hint">
+            僅存於此瀏覽器 IndexedDB，供未來切換分類或新版解析管線完整重跑，不會上傳至伺服器。
+          </p>
+        </div>
+
+        <div className="field">
           <label htmlFor="prefetch-select" className="field-label">預載句數</label>
           <select
             id="prefetch-select"
@@ -405,6 +446,190 @@ export function SettingsDrawer({
             清除快取
           </button>
         </div>
+      </section>
+
+      <section className="settings-section">
+        <h3 className="settings-heading">本機保留原始檔</h3>
+        <div className="switch-row">
+          <span className="field-hint">
+            已保存 {sourcesUsage.count} 份（{formatBytes(sourcesUsage.bytes)}）
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={sourcesUsage.count === 0}
+            onClick={onClearSources}
+          >
+            刪除全部原始檔（保留文字）
+          </button>
+        </div>
+      </section>
+      <section className="settings-section">
+        <div className="switch-row">
+          <h3 className="settings-heading" style={{ margin: 0 }}>範本指紋管理</h3>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={templates.length === 0}
+            onClick={onClearTemplates}
+          >
+            全部清空
+          </button>
+        </div>
+        {templates.length === 0 ? (
+          <p className="field-hint">
+            尚未建立範本。同一版面連續兩次匯入且未手動改判分類時，系統會自動建立範本以略過重複 AI 分類。
+          </p>
+        ) : (
+          <ul className="template-list">
+            {templates.map((tpl) => {
+              const statusLabel = tpl.lastModifiedByUser
+                ? '已停用'
+                : tpl.confirmed
+                  ? '已生效'
+                  : `觀察中 (${tpl.hitCount}/2)`;
+              return (
+                <li key={tpl.id} className="template-item">
+                  <div className="template-item-info">
+                    <strong className="template-item-name">{tpl.name}</strong>
+                    <div className="badge-row">
+                      <span className="badge">{tpl.sourceKind === 'pdf' ? 'PDF' : '網頁'}</span>
+                      <span className="badge">{DOC_CATEGORY_LABELS[tpl.category]}</span>
+                      <span className={`badge${tpl.confirmed ? ' badge-accent' : ''}`}>
+                        {statusLabel}
+                      </span>
+                      <span className="badge">命中 {tpl.hitCount} 次</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => onDeleteTemplate(tpl.id)}
+                  >
+                    刪除
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+      <section className="settings-section">
+        <div className="switch-row">
+          <h3 className="settings-heading" style={{ margin: 0 }}>發音詞典管理</h3>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={lexicon.length === 0}
+            onClick={onClearLexicon}
+          >
+            清空自訂
+          </button>
+        </div>
+        <form
+          className="lexicon-add-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const match = lexMatch.trim();
+            const value = lexValue.trim();
+            if (!match || !value) return;
+            const id =
+              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `lex-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            onSaveLexiconEntry({ id, match, action: lexAction, value, source: 'user' });
+            setLexMatch('');
+            setLexValue('');
+          }}
+        >
+          <input
+            type="text"
+            className="input"
+            placeholder="詞語（如：為人）"
+            aria-label="新增詞語"
+            value={lexMatch}
+            onChange={(e) => setLexMatch(e.target.value)}
+          />
+          <select
+            className="select"
+            aria-label="詞條方式"
+            value={lexAction}
+            onChange={(e) => setLexAction(e.target.value as LexiconEntry['action'])}
+          >
+            <option value="replace">同音字替換</option>
+            <option value="phoneme">拼音 (SSML)</option>
+            <option value="sub">別名 (SSML)</option>
+          </select>
+          <input
+            type="text"
+            className="input"
+            placeholder={lexAction === 'phoneme' ? '拼音（如 wei2 ren2）' : '替換文字'}
+            aria-label="新增目標值"
+            value={lexValue}
+            onChange={(e) => setLexValue(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="btn btn-primary btn-sm"
+            disabled={!lexMatch.trim() || !lexValue.trim()}
+          >
+            新增
+          </button>
+        </form>
+        {lexicon.length === 0 ? (
+          <p className="field-hint" style={{ marginTop: 8 }}>
+            尚未新增自訂詞條。可於此或「朗讀稿」模式每句旁點選「修正發音」新增。
+          </p>
+        ) : (
+          <ul className="template-list">
+            {lexicon.map((entry) => (
+              <li key={entry.id} className="template-item">
+                <div className="template-item-info">
+                  <strong className="template-item-name">
+                    {entry.match} → {entry.value}
+                  </strong>
+                  <div className="badge-row">
+                    <span className="badge">
+                      {entry.action === 'phoneme'
+                        ? '拼音'
+                        : entry.action === 'sub'
+                          ? '別名'
+                          : '替換'}
+                    </span>
+                    <span className="badge badge-accent">自訂</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => onDeleteLexiconEntry(entry.id)}
+                >
+                  刪除
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <details className="lexicon-builtin">
+          <summary className="field-hint">
+            內建詞典（{BUILTIN_LEXICON.length} 筆，由聽測校準）
+          </summary>
+          <ul className="template-list">
+            {BUILTIN_LEXICON.map((entry) => (
+              <li key={entry.id} className="template-item">
+                <div className="template-item-info">
+                  <strong className="template-item-name">
+                    {entry.match} → {entry.value}
+                  </strong>
+                  <div className="badge-row">
+                    <span className="badge">內建</span>
+                    {entry.note && <span className="badge">{entry.note}</span>}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
       </section>
     </Dialog>
   );

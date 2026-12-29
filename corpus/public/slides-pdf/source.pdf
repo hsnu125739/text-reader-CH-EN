@@ -1,0 +1,111 @@
+%PDF-1.4
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 8 0 R 10 0 R 12 0 R ] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 584 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<21> <FE>
+endcodespacerange
+22 beginbfchar
+<21> <2022>
+<22> <0020>
+<23> <004D>
+<24> <0069>
+<25> <006C>
+<26> <0065>
+<27> <0073>
+<28> <0074>
+<29> <006F>
+<2A> <006E>
+<2B> <0063>
+<2C> <0072>
+<2D> <0070>
+<2E> <0075>
+<2F> <0077>
+<30> <0062>
+<31> <0061>
+<32> <006B>
+<33> <0067>
+<34> <0068>
+<35> <0043>
+<36> <0049>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 33 /LastChar 54 /Widths [ 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 ] /ToUnicode 5 0 R >>
+endobj
+7 0 obj
+<< /Length 365 >>
+stream
+BT /F2 28 Tf 1 0 0 1 72 740 Tm (Quarterly Project Briefing) Tj ET
+BT /F3 14 Tf 1 0 0 1 72 670 Tm <2122232425262728292A2622292A26222B292C2D2E27222726282E2D> Tj ET
+BT /F3 14 Tf 1 0 0 1 72 642 Tm <2122232425262728292A2622282F29223031272625242A262225292B32242A33> Tj ET
+BT /F3 14 Tf 1 0 0 1 72 614 Tm <2122232425262728292A262228342C262622353622282627282233312826> Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 6 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 6 0 R >> >> /Contents 9 0 R >>
+endobj
+11 0 obj
+<< /Length 208 >>
+stream
+BT /F2 28 Tf 1 0 0 1 72 740 Tm (Summary and Next Steps) Tj ET
+BT /F1 14 Tf 1 0 0 1 72 670 Tm (Phase summary confirmed by review.) Tj ET
+BT /F1 14 Tf 1 0 0 1 72 642 Tm (All synthetic assets stay public.) Tj ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 6 0 R >> >> /Contents 11 0 R >>
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000019 00000 n 
+0000000068 00000 n 
+0000000141 00000 n 
+0000000238 00000 n 
+0000000340 00000 n 
+0000000975 00000 n 
+0000001238 00000 n 
+0000001654 00000 n 
+0000001802 00000 n 
+0000001851 00000 n 
+0000002000 00000 n 
+0000002260 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R >>
+startxref
+2410
+%%EOF

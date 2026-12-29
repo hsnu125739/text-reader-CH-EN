@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS } from '@reader/shared';
+import {
+  CURRENT_PIPELINE_VERSION,
+  DEFAULT_SETTINGS,
+  type BlockRole,
+  type VoiceTier,
+} from '@reader/shared';
 import type { VoiceOption } from '../src/api/client';
 import {
   buildVoiceGroups,
@@ -15,22 +20,66 @@ import {
   isMusicalNotationNoise,
   stripBibleCitationsForSpeech,
 } from '../src/core/cleaner';
-import { applyRulesForCategory } from '../src/core/rule-registry';
+import {
+  BLOCK_FLAG_LABELS,
+  detectBlockQualityFlags,
+  getReviewQueueBlocks,
+  LOW_CONFIDENCE_THRESHOLD,
+} from '../src/core/confidence';
+import {
+  BIBLE_BOOK_MAX_CHAPTERS,
+  detectDocumentFeatures,
+  isValidBibleChapter,
+  parseChineseNumber,
+} from '../src/core/features';
+import {
+  applyRulesForCategory,
+  getRulesForCategory,
+  type BlockRule,
+} from '../src/core/rule-registry';
 import {
   applyAiDecisions,
   expandAiDecisions,
+  parseLocalFile,
   parsePastedText,
+  parsePastedTextAsync,
   restoreRuleRoles,
   selectBlocksForAiClean,
   updateDocumentCategory,
   updateDocumentMixedLangMode,
 } from '../src/core/pipeline';
+import {
+  applyOverridesToBlocks,
+  assignBlockAnchors,
+  buildSourceBlobRecord,
+  reanalyzeDocument,
+  recordUserOverride,
+  restorePreviousSnapshot,
+} from '../src/core/reanalyze';
+import {
+  extractUrlTemplateSignature,
+  invalidateTemplateOnUserOverride,
+  matchTemplate,
+  recordTemplateObservation,
+} from '../src/core/templates';
+import { buildPdfBytes } from './pdf-builder';
 import { splitTextIntoSentences } from '../src/core/sentences';
+import {
+  annotateText,
+  getApplicableReadingOptions,
+  getReadingOption,
+  renderDocumentScript,
+  renderSentenceScript,
+  resolveReadingProfile,
+  serializeSsml,
+  validateSsmlWellFormed,
+} from '../src/core/speech';
 import {
   buildSpeakingPayload,
   escapeXml,
   prepareSentenceSpeech,
 } from '../src/core/ssml';
+import { migrateSettings } from '../src/db/storage';
 
 describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）', () => {
   it('cleanTextForSpeech 移除長裸網址（>30 字）與註腳標記', () => {
@@ -172,8 +221,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const cleaned = applyAiDecisions(
       doc,
       [
-        { id: doc.blocks[0].id, role: 'noise' },
-        { id: doc.blocks[1].id, role: 'h1' },
+        { id: doc.blocks[0].id, role: 'noise', confidence: 0.97 },
+        { id: doc.blocks[1].id, role: 'h1', confidence: 0.91 },
+        { id: doc.blocks[2].id, role: 'none', confidence: 0.42 },
       ],
       'auto_per_sentence'
     );
@@ -184,16 +234,72 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(cleaned.blocks.map((b) => b.ruleRole)).toEqual(originalRuleRoles);
     expect(cleaned.blocks[0].role).toBe('noise');
     expect(cleaned.blocks[0].skipped).toBe(true);
+    expect(cleaned.blocks[0].roleSource).toBe('ai');
+    expect(cleaned.blocks[0].roleConfidence).toBe(0.97);
+    expect(cleaned.blocks[0].flags).toEqual(['ai_rule_disagree']);
     expect(cleaned.blocks[1].role).toBe('h1');
+    expect(cleaned.blocks[1].roleSource).toBe('ai');
+    expect(cleaned.blocks[1].roleConfidence).toBe(0.91);
+    expect(cleaned.blocks[1].flags).toEqual(['ai_rule_disagree']);
+    // 'none' 回應保留原有角色與 skipped，僅記信心度與 none_answer 旗標
+    expect(cleaned.blocks[2].role).toBe(originalRuleRoles[2]);
+    expect(cleaned.blocks[2].skipped).toBe(false);
+    expect(cleaned.blocks[2].roleConfidence).toBe(0.42);
+    expect(cleaned.blocks[2].flags).toEqual(['none_answer']);
     expect(cleaned.sentences.some((s) => s.text.includes('導覽列雜訊文字'))).toBe(false);
 
-    // 一鍵還原規則判斷
+    // 再次套用相同 role 應移除 none_answer 且不重複 flags；與 ruleRole 一致則移除 ai_rule_disagree
+    const cleanedAgain = applyAiDecisions(
+      cleaned,
+      [
+        { id: doc.blocks[2].id, role: originalRuleRoles[2], confidence: 0.88 },
+      ],
+      'auto_per_sentence'
+    );
+    expect(cleanedAgain.blocks[2].roleSource).toBe('ai');
+    expect(cleanedAgain.blocks[2].roleConfidence).toBe(0.88);
+    expect(cleanedAgain.blocks[2].flags).toBeUndefined();
+
+    // 一鍵還原規則判斷（清除 roleConfidence 與 AI flags）
     const restored = restoreRuleRoles(cleaned, 'auto_per_sentence');
     expect(restored.aiCleaned).toBe(false);
     expect(restored.blocks.map((b) => b.text)).toEqual(originalTexts);
     expect(restored.blocks.map((b) => b.role)).toEqual(originalRuleRoles);
     expect(restored.blocks[0].skipped).toBe(false);
+    expect(restored.blocks[0].roleSource).toBe('rule');
+    expect(restored.blocks[0].roleConfidence).toBeUndefined();
+    expect(restored.blocks[0].flags).toBeUndefined();
+    expect(restored.blocks[2].roleConfidence).toBeUndefined();
+    expect(restored.blocks[2].flags).toBeUndefined();
     expect(restored.sentences.some((s) => s.text.includes('導覽列雜訊文字'))).toBe(true);
+  });
+
+  it('parsePastedTextAsync 與 updateDocumentCategory 正確保存並清除類別來源與信心度', async () => {
+    const aiDoc = await parsePastedTextAsync('這是一段需要分類的測試內容。', '測試', {
+      classify: async () => ({ category: 'academic', confidence: 0.94 }),
+    });
+    expect(aiDoc.category).toBe('academic');
+    expect(aiDoc.categorySource).toBe('ai');
+    expect(aiDoc.categoryConfidence).toBe(0.94);
+
+    const fallbackDoc = await parsePastedTextAsync('降級測試內容。', '測試', {
+      classify: async () => {
+        throw new Error('rate limit');
+      },
+    });
+    expect(fallbackDoc.category).toBe('prose');
+    expect(fallbackDoc.categorySource).toBe('default');
+    expect(fallbackDoc.categoryConfidence).toBeUndefined();
+
+    const userOverridden = updateDocumentCategory(
+      { ...aiDoc, pageCategories: { 1: 'academic' }, pageCategoryConfidences: { 1: 0.9 } },
+      'prose',
+      'auto_per_sentence'
+    );
+    expect(userOverridden.categorySource).toBe('user');
+    expect(userOverridden.categoryConfidence).toBeUndefined();
+    expect(userOverridden.pageCategories).toBeUndefined();
+    expect(userOverridden.pageCategoryConfidences).toBeUndefined();
   });
 
   it('isMusicalNotationNoise 辨識和弦／調號／簡譜雜訊且不誤殺英文單字 A', () => {
@@ -537,6 +643,17 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       { id: 'b-04', role: 'noise' },
       { id: 'b-05', role: 'noise' },
     ]);
+
+    // 預設跳過的 code / footnote 區塊不應送給 AI 也不應污染 prevTail
+    const skippedBlocks = [
+      { id: 's-1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '前段正文', skipped: false },
+      { id: 's-2', order: 1, role: 'code' as const, ruleRole: 'code' as const, text: 'const secret = 1;', skipped: true },
+      { id: 's-3', order: 2, role: 'footnote' as const, ruleRole: 'footnote' as const, text: '[1] 註腳文字', skipped: true },
+      { id: 's-4', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '後段短文', skipped: false },
+    ];
+    const skippedRes = selectBlocksForAiClean(skippedBlocks);
+    expect(skippedRes.candidates.map((c) => c.id)).toEqual(['s-1', 's-4']);
+    expect(skippedRes.candidates.find((c) => c.id === 's-4')?.prevTail).toBe('前段正文');
   });
 
   it('updateDocumentCategory 強制切換分類時清除逐頁分類、套用新規則並重建句子', () => {
@@ -575,5 +692,703 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(updated.blocks[1].role).toBe('noise');
     expect(updated.blocks[1].skipped).toBe(true);
     expect(updated.sentences.map((s) => s.text)).toEqual(['壹 神永遠的經綸']);
+  });
+
+  it('朗讀稿層（P1）：renderSentenceScript 輸出 edits / display / spoken / billableChars 並尊重選項開關', () => {
+    const sentence = {
+      id: 'b-1-s0',
+      blockId: 'b-1',
+      index: 0,
+      text: '主耶穌是榜樣─約六 57，賽七 14～15。[1]',
+      lang: 'zh' as const,
+      role: 'h2' as const,
+      isBlockEnd: true,
+      estimatedSeconds: 3,
+    };
+
+    // 1. bible_outline 預設（skipCitations=false, expandRefs=true）：保留破折號、展開書卷、省略註腳
+    const expandProfile = resolveReadingProfile('bible_outline', {
+      readingOptions: { 'bible.skipCitations': false, 'bible.expandRefs': true },
+    });
+    const expanded = renderSentenceScript(sentence, expandProfile, {
+      ssmlEnabled: true,
+      tier: 'wavenet',
+    });
+    expect(expanded.display).toBe(sentence.text);
+    expect(expanded.spoken).toBe('主耶穌是榜樣─約翰福音六章57節，以賽亞書七章14到15節。');
+    expect(expanded.edits).toEqual([
+      {
+        start: 7,
+        end: 21,
+        from: '約六 57，賽七 14～15',
+        to: '約翰福音六章57節，以賽亞書七章14到15節',
+        spanType: 'bible_ref',
+      },
+      { start: 22, end: 25, from: '[1]', to: '', spanType: 'footnote_mark' },
+    ]);
+    const expectedSsml = buildSpeakingPayload(sentence, 'cmn-TW-Wavenet-A', 'wavenet', true, {
+      skipBibleCitations: false,
+      expandBibleRefs: true,
+    });
+    expect(expanded.billableChars).toBe(expectedSsml.content.length);
+
+    // 2. skipCitations=true：略過破折號出處與註腳
+    const skipProfile = resolveReadingProfile('bible_outline', {
+      readingOptions: { 'bible.skipCitations': true, 'bible.expandRefs': true },
+    });
+    const skipped = renderSentenceScript(sentence, skipProfile, {
+      ssmlEnabled: false,
+      tier: 'wavenet',
+    });
+    expect(skipped.spoken).toBe('主耶穌是榜樣。');
+    expect(skipped.edits.map((e) => e.spanType)).toEqual(['citation_dash', 'footnote_mark']);
+    expect(skipped.billableChars).toBe('主耶穌是榜樣。'.length);
+
+    // 3. expandRefs=false：不展開書卷簡稱
+    const noExpandProfile = resolveReadingProfile('bible_outline', {
+      readingOptions: { 'bible.skipCitations': false, 'bible.expandRefs': false },
+    });
+    const noExpand = renderSentenceScript(
+      { ...sentence, text: '讀經：羅5:12' },
+      noExpandProfile,
+      { ssmlEnabled: false }
+    );
+    expect(noExpand.spoken).toBe('讀經：羅5:12');
+    expect(noExpand.edits).toEqual([]);
+
+    // 4. 純出處句略過後無可唸字元 → spoken='' 且 billableChars=0
+    const pureCite = renderSentenceScript(
+      { ...sentence, text: '（約六 57，林後一 9。）' },
+      skipProfile
+    );
+    expect(pureCite.spoken).toBe('');
+    expect(pureCite.billableChars).toBe(0);
+
+    // 5. 長網址與分句邊界保護：不於長網址內的 ? / . 或括號出處內的 ； 斷句
+    const withLongUrl =
+      '請見 https://example.com/very/long/path/with/query?a=1&b=2.html 說明。下一句！';
+    expect(annotateText(withLongUrl).map((s) => s.type)).toEqual(['url']);
+    expect(splitTextIntoSentences(withLongUrl)).toEqual([
+      '請見 https://example.com/very/long/path/with/query?a=1&b=2.html 說明。',
+      '下一句！',
+    ]);
+    expect(splitTextIntoSentences('見證（林後一 9；約三 16）後段。')).toEqual([
+      '見證（林後一 9；約三 16）後段。',
+    ]);
+  });
+
+  it('型別化 SSML 建構器：全角色與三種語音等級輸出皆通過 DOMParser well-formed 驗證', () => {
+    const roles: BlockRole[] = ['h1', 'h2', 'h3', 'body', 'quote', 'table', 'code', 'footnote', 'noise'];
+    const tiers: VoiceTier[] = ['wavenet', 'neural2', 'chirp3_hd'];
+
+    for (const role of roles) {
+      for (const tier of tiers) {
+        for (const isBlockEnd of [false, true]) {
+          const payload = buildSpeakingPayload(
+            {
+              id: `s-${role}-${tier}`,
+              blockId: 'b-1',
+              index: 0,
+              text: '測試 <標籤> & "引號" \'單引號\'。',
+              lang: 'zh',
+              role,
+              isBlockEnd,
+              estimatedSeconds: 1,
+            },
+            tier === 'chirp3_hd' ? 'cmn-CN-Chirp3-HD-Aoede' : 'cmn-TW-Wavenet-A',
+            tier,
+            true
+          );
+          expect(payload.inputType).toBe('ssml');
+          const check = validateSsmlWellFormed(payload.content);
+          expect(check.valid, `${role}/${tier}/${isBlockEnd}: ${check.error}`).toBe(true);
+          if (tier === 'chirp3_hd') {
+            expect(payload.content).not.toContain('pitch=');
+          }
+        }
+      }
+    }
+
+    // 驗證進階節點（phoneme / say-as / sub / prosody / break）與跳脫
+    const richSsml = serializeSsml(
+      [
+        { type: 'break', time: '200ms' },
+        {
+          type: 'prosody',
+          rate: '95%',
+          pitch: '-1st',
+          children: [
+            { type: 'phoneme', alphabet: 'pinyin', ph: 'san1', text: '參' },
+            { type: 'say-as', interpretAs: 'cardinal', text: '2026' },
+            { type: 'sub', alias: '應用程式介面', text: 'API & SDK' },
+          ],
+        },
+      ],
+      'chirp3_hd'
+    );
+    expect(richSsml).not.toContain('pitch=');
+    expect(richSsml).toContain('<phoneme alphabet="pinyin" ph="san1">參</phoneme>');
+    expect(richSsml).toContain('<say-as interpret-as="cardinal">2026</say-as>');
+    expect(richSsml).toContain('<sub alias="應用程式介面">API &amp; SDK</sub>');
+    expect(validateSsmlWellFormed(richSsml).valid).toBe(true);
+    expect(validateSsmlWellFormed('<speak><unclosed></speak>').valid).toBe(false);
+  });
+
+  it('設定遷移（migrateSettings）與選項註冊表（getApplicableReadingOptions / getReadingOption）', () => {
+    // 1. 舊版 skipBibleCitations: true 且無 readingOptions → 自動遷移
+    const migrated = migrateSettings({ skipBibleCitations: true });
+    expect(migrated.readingOptions['bible.skipCitations']).toBe(true);
+    expect(migrated.readingOptions['bible.expandRefs']).toBe(true);
+    expect(migrated.skipBibleCitations).toBe(true);
+    expect(getReadingOption(migrated, 'bible.skipCitations')).toBe(true);
+
+    // 2. 部分 readingOptions 缺 bible.skipCitations 但舊欄位為 true → 補齊
+    const partial = migrateSettings({
+      skipBibleCitations: true,
+      readingOptions: { 'bible.expandRefs': false },
+    });
+    expect(partial.readingOptions['bible.skipCitations']).toBe(true);
+    expect(partial.readingOptions['bible.expandRefs']).toBe(false);
+
+    // 3. 新版已顯式將 readingOptions['bible.skipCitations'] 設為 false → 不被舊欄位覆蓋
+    const explicitOff = migrateSettings({
+      skipBibleCitations: true,
+      readingOptions: { 'bible.skipCitations': false },
+    });
+    expect(explicitOff.readingOptions['bible.skipCitations']).toBe(false);
+    expect(explicitOff.skipBibleCitations).toBe(false);
+    expect(getReadingOption(explicitOff, 'bible.skipCitations')).toBe(false);
+
+    // 4. 動態適用選項查詢（prose 具備通用正規化與發音詞典，bible_outline 額外具備經文選項）
+    expect(getApplicableReadingOptions({ category: 'prose' }).map((o) => o.id)).toEqual([
+      'speech.normalize',
+      'speech.lexicon',
+    ]);
+    expect(
+      getApplicableReadingOptions({ category: 'bible_outline' }).map((o) => o.id)
+    ).toEqual(['bible.skipCitations', 'bible.expandRefs', 'speech.normalize', 'speech.lexicon']);
+    expect(
+      getApplicableReadingOptions({
+        category: 'prose',
+        pageCategories: { 1: 'prose', 2: 'bible_outline' },
+      }).map((o) => o.id)
+    ).toEqual(['bible.skipCitations', 'bible.expandRefs', 'speech.normalize', 'speech.lexicon']);
+  });
+
+  it('renderDocumentScript 輸出純文字朗讀稿且總計費字元與 prepareSentenceSpeech 完全一致', () => {
+    const doc = {
+      category: 'bible_outline' as const,
+      blocks: [
+        { id: 'b-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 讀經：羅一1', skipped: false },
+        { id: 'b-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '神是愛——約三16。（18～20。）', skipped: false },
+      ],
+      sentences: [
+        { id: 'b-1-s0', blockId: 'b-1', index: 0, text: '壹 讀經：羅一1', lang: 'zh' as const, role: 'h1' as const, isBlockEnd: true, estimatedSeconds: 2 },
+        { id: 'b-2-s0', blockId: 'b-2', index: 1, text: '神是愛——約三16。', lang: 'zh' as const, role: 'body' as const, isBlockEnd: false, estimatedSeconds: 2 },
+        { id: 'b-2-s1', blockId: 'b-2', index: 2, text: '（18～20。）', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
+      ],
+    };
+
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      readingOptions: { 'bible.skipCitations': true, 'bible.expandRefs': true },
+    };
+
+    const script = renderDocumentScript(doc, settings);
+    expect(script.sentences.length).toBe(3);
+    expect(script.sentences[0].spoken).toBe('壹 讀經：羅馬書一章1節');
+    expect(script.sentences[1].spoken).toBe('神是愛。');
+    expect(script.sentences[2].spoken).toBe('');
+    expect(script.sentences[2].billableChars).toBe(0);
+    expect(script.plainText).toBe('壹 讀經：羅馬書一章1節\n\n神是愛。');
+    expect(script.plainText).not.toContain('<speak>');
+
+    // 總計費字元應與逐句 prepareSentenceSpeech 加總完全相等
+    const sumPrepared = doc.sentences.reduce((sum, s) => {
+      const prepared = prepareSentenceSpeech(doc, s, settings);
+      return sum + (prepared ? prepared.content.length : 0);
+    }, 0);
+    expect(script.totalBillableChars).toBe(sumPrepared);
+  });
+
+  it('特徵層（P2）：BIBLE_BOOK_MAX_CHAPTERS 驗證與越界章數攔截', () => {
+    expect(BIBLE_BOOK_MAX_CHAPTERS['創']).toBe(50);
+    expect(BIBLE_BOOK_MAX_CHAPTERS['詩']).toBe(150);
+    expect(BIBLE_BOOK_MAX_CHAPTERS['羅']).toBe(16);
+    expect(BIBLE_BOOK_MAX_CHAPTERS['啟']).toBe(22);
+
+    expect(isValidBibleChapter('羅', 16)).toBe(true);
+    expect(isValidBibleChapter('羅', 17)).toBe(false);
+    expect(isValidBibleChapter('羅', 99)).toBe(false);
+    expect(isValidBibleChapter('太', 28)).toBe(true);
+    expect(isValidBibleChapter('太', 35)).toBe(false);
+    expect(isValidBibleChapter('詩', 150)).toBe(true);
+    expect(isValidBibleChapter('詩', 151)).toBe(false);
+
+    expect(parseChineseNumber('三')).toBe(3);
+    expect(parseChineseNumber('二十八')).toBe(28);
+    expect(parseChineseNumber('一百一十九')).toBe(119);
+    expect(parseChineseNumber('一一九')).toBe(119);
+    expect(parseChineseNumber('一百五十')).toBe(150);
+
+    // 越界章數與日常詞彙均不得誤展開
+    expect(expandBibleReferencesForSpeech('羅99:1 與 太35:1 與 羅二十1 不應展開。')).toBe(
+      '羅99:1 與 太35:1 與 羅二十1 不應展開。'
+    );
+    expect(expandBibleReferencesForSpeech('大約 10:30 開始，最多 1:2，我們再來一次。')).toBe(
+      '大約 10:30 開始，最多 1:2，我們再來一次。'
+    );
+    // 合法邊界章數照常展開
+    expect(expandBibleReferencesForSpeech('詩一一九105 與 啟22:21 與 約一 5:1')).toBe(
+      '詩篇一一九篇105節 與 啟示錄22章21節 與 約翰一書5章1節'
+    );
+  });
+
+  it('特徵層（P2）：detectDocumentFeatures 偵測各項特徵、防誤判，並讓一般文章內彼前三18自動展開', () => {
+    const mkBlock = (id: string, text: string, role: BlockRole = 'body') => ({
+      id,
+      order: 0,
+      role,
+      ruleRole: role,
+      text,
+      skipped: role === 'noise' || role === 'code' || role === 'footnote',
+    });
+
+    // 1. 一般文章含多字簡稱「彼前三18」→ 自動偵測 bible_refs，並在 prose 類別展開書卷與顯示選項
+    const proseWithRef = parsePastedText('基督曾一次為罪受死，就是義的代替不義的。（彼前三18）', '清晨系列');
+    expect(proseWithRef.category).toBe('prose');
+    expect(proseWithRef.features).toContain('bible_refs');
+    expect(getApplicableReadingOptions(proseWithRef).map((o) => o.id)).toEqual([
+      'bible.skipCitations',
+      'bible.expandRefs',
+      'speech.normalize',
+      'speech.lexicon',
+    ]);
+    const proseScript = renderDocumentScript(proseWithRef, {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: false,
+    });
+    expect(proseScript.plainText).toContain('彼得前書三章18節');
+
+    // 2. 一般散文含越界章數／時間／單次單字簡稱 → 不誤判為 bible_refs
+    const plainFeatures = detectDocumentFeatures([
+      mkBlock('b1', '會議大約 10:30 開始，最多 1:2 完成，編號羅99:1 與太35:1。'),
+      mkBlock('b2', '單次出現（約一1）不應單憑孤例誤判一般文章。'),
+    ]);
+    expect(plainFeatures).not.toContain('bible_refs');
+
+    // 3. 兩處不同單字簡稱合法中文章節 → 達門檻偵測 bible_refs
+    const multiSingleFeatures = detectDocumentFeatures([
+      mkBlock('b1', '第一段引用（約一1）與（羅八28）。'),
+    ]);
+    expect(multiSingleFeatures).toContain('bible_refs');
+
+    // 4. footnotes / code / tables / numeric_dense / latin_dense / math
+    const richFeatures = detectDocumentFeatures([
+      mkBlock('b1', '研究指出[1] 2026 年共計 1234567890 筆資料，公式 $\\frac{a}{b}$。'),
+      mkBlock('b2', 'const x = 1;', 'code'),
+      mkBlock('b3', '欄位：數值', 'table'),
+      mkBlock('b4', '[1] 註腳說明', 'footnote'),
+      mkBlock('b5', 'This paragraph contains enough English Latin characters for detection.'),
+    ]);
+    expect(richFeatures).toEqual(
+      expect.arrayContaining(['footnotes', 'code', 'tables', 'numeric_dense', 'latin_dense', 'math'])
+    );
+    expect(richFeatures).not.toContain('bible_refs');
+  });
+
+  it('特徵層（P2）：BlockRule 支援 { feature: FeatureId } 條件過濾', () => {
+    const customRules: BlockRule[] = [
+      { id: 'c', description: 'common', appliesTo: 'common', apply: (b) => b },
+      { id: 'cat', description: 'category', appliesTo: ['prose'], apply: (b) => b },
+      { id: 'feat-bible', description: 'bible feature', appliesTo: { feature: 'bible_refs' }, apply: (b) => b },
+      { id: 'feat-code', description: 'code feature', appliesTo: { feature: 'code' }, apply: (b) => b },
+    ];
+
+    expect(getRulesForCategory('prose', [], customRules).map((r) => r.id)).toEqual(['c', 'cat']);
+    expect(getRulesForCategory('prose', ['bible_refs'], customRules).map((r) => r.id)).toEqual([
+      'c',
+      'cat',
+      'feat-bible',
+    ]);
+    expect(
+      getRulesForCategory('academic', ['bible_refs', 'code'], customRules).map((r) => r.id)
+    ).toEqual(['c', 'feat-bible', 'feat-code']);
+  });
+
+  it('來源保留與重跑（P3）：assignBlockAnchors 與 applyOverridesToBlocks 精準／前綴轉移與未對應文字編輯', () => {
+    const blocks = assignBlockAnchors([
+      { id: 'b-1', order: 0, role: 'body', ruleRole: 'body', text: '重複段落內容', pageNumber: 1, skipped: false },
+      { id: 'b-2', order: 1, role: 'body', ruleRole: 'body', text: '重複段落內容', pageNumber: 1, skipped: false },
+      { id: 'b-3', order: 2, role: 'body', ruleRole: 'body', text: '這是一段在重跑後會被合併延長的正文內容。', pageNumber: 2, skipped: false },
+      { id: 'b-4', order: 3, role: 'body', ruleRole: 'body', text: '會消失的獨立區塊文字', pageNumber: 2, skipped: false },
+    ]);
+
+    expect(blocks[0].anchor).toBe('1|重複段落內容|0');
+    expect(blocks[1].anchor).toBe('1|重複段落內容|1');
+    expect(blocks[2].anchor).toMatch(/^2\|這是一段在重跑後會被合併延長的正文內容。\|0$/);
+
+    const overrides = [
+      // 1. 精準命中第二個重複區塊 → role / skipped / text 完整轉移
+      { anchor: blocks[1].anchor!, role: 'quote' as const, skipped: false, text: '手動修訂後的引言' },
+      // 2. 前綴命中（區塊邊界變長，前 12 字相同但後段不同）→ 轉移 role / skipped，text 進 unmatchedOverrides
+      { anchor: blocks[2].anchor!, role: 'h2' as const, skipped: true, text: '使用者原本改寫的文字' },
+      // 3. 完全未命中且含文字編輯 → 進 unmatchedOverrides
+      { anchor: blocks[3].anchor!, text: '已消失區塊的手動編輯' },
+    ];
+
+    const reparsed = [
+      { id: 'n-1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '重複段落內容', pageNumber: 1, skipped: false },
+      { id: 'n-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '重複段落內容', pageNumber: 1, skipped: false },
+      { id: 'n-3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '這是一段在重跑後會被合併延長且接上後續更多字句的新段落。', pageNumber: 2, skipped: false },
+    ];
+
+    const { blocks: merged, unmatchedOverrides } = applyOverridesToBlocks(reparsed, overrides);
+    // 精準命中
+    expect(merged[1].role).toBe('quote');
+    expect(merged[1].roleSource).toBe('user');
+    expect(merged[1].text).toBe('手動修訂後的引言');
+    // 前綴命中：轉移 role 與 skipped，保留新版文字，舊文字編輯不靜默丟棄
+    expect(merged[2].role).toBe('h2');
+    expect(merged[2].roleSource).toBe('user');
+    expect(merged[2].skipped).toBe(true);
+    expect(merged[2].text).toBe('這是一段在重跑後會被合併延長且接上後續更多字句的新段落。');
+    expect(unmatchedOverrides).toHaveLength(2);
+    expect(unmatchedOverrides.map((u) => u.text)).toEqual([
+      '使用者原本改寫的文字',
+      '已消失區塊的手動編輯',
+    ]);
+  });
+
+  it('來源保留與重跑（P3）：reanalyzeDocument 有 PDF 原始檔完整重跑＋保留覆寫＋一鍵還原；無原始檔退回 rules_only', async () => {
+    // 建立含兩行短文字的真實 PDF：slides 模式會保留短行，prose 模式會合併
+    const pdfBytes = buildPdfBytes([
+      {
+        ops: [
+          { text: '壹 羅馬書信息總題', x: 72, y: 740, fontSize: 18, font: 'cjk' },
+          { text: '這是一段正常正文段落。', x: 72, y: 690, fontSize: 12, font: 'cjk' },
+          { text: 'Copyright 2026 Living Stream Ministry', x: 72, y: 60, fontSize: 11, font: 'regular' },
+        ],
+      },
+    ]);
+    const pdfFile = new File([pdfBytes], 'sample-outline.pdf', { type: 'application/pdf' });
+    const initialDoc = await parseLocalFile(pdfFile, undefined, { category: 'prose' });
+
+    expect(initialDoc.analysis?.pipelineVersion).toBe(CURRENT_PIPELINE_VERSION);
+    expect(initialDoc.blocks.every((b) => Boolean(b.anchor))).toBe(true);
+    // prose 類別下版權行未被標記為 noise
+    expect(initialDoc.blocks.some((b) => b.text.includes('Living Stream') && !b.skipped)).toBe(true);
+
+    // 記錄使用者手動覆寫正文區塊角色為 quote
+    const bodyBlock = initialDoc.blocks.find((b) => b.text.includes('這是一段正常正文段落'))!;
+    const overrides = recordUserOverride(initialDoc, bodyBlock.id, { role: 'quote' });
+    const source = await buildSourceBlobRecord(
+      initialDoc.id,
+      'pdf',
+      new Blob([pdfBytes], { type: 'application/pdf' }),
+      { fileName: 'sample-outline.pdf', mimeType: 'application/pdf' }
+    );
+    expect(source.byteLength).toBe(pdfBytes.byteLength);
+    expect(source.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    const docWithOverrides = { ...initialDoc, sourceId: source.id, overrides };
+
+    // 1. 有原始檔重跑並切換為 bible_outline → mode: 'full'、版權行改判 noise、使用者覆寫保留、存有 previousSnapshot
+    const fullRes = await reanalyzeDocument(docWithOverrides, source, {
+      category: 'bible_outline',
+      mixedLangMode: 'auto_per_sentence',
+    });
+    expect(fullRes.mode).toBe('full');
+    expect(fullRes.doc.id).toBe(initialDoc.id);
+    expect(fullRes.doc.category).toBe('bible_outline');
+    expect(fullRes.doc.analysis?.pipelineVersion).toBe(CURRENT_PIPELINE_VERSION);
+    expect(fullRes.doc.previousSnapshot?.category).toBe('prose');
+    expect(
+      fullRes.doc.blocks.some((b) => b.text.includes('Living Stream') && b.role === 'noise' && b.skipped)
+    ).toBe(true);
+    const reBody = fullRes.doc.blocks.find((b) => b.text.includes('這是一段正常正文段落'))!;
+    expect(reBody.role).toBe('quote');
+    expect(reBody.roleSource).toBe('user');
+
+    // 2. restorePreviousSnapshot 一鍵還原回 prose 與原本區塊
+    const restored = restorePreviousSnapshot(fullRes.doc, 'auto_per_sentence');
+    expect(restored.category).toBe('prose');
+    expect(restored.previousSnapshot).toBeUndefined();
+    expect(restored.blocks.some((b) => b.text.includes('Living Stream') && !b.skipped)).toBe(true);
+
+    // 3. 無原始檔時退回 rules_only，仍更新類別與 pipelineVersion 並保留 previousSnapshot
+    const rulesOnlyRes = await reanalyzeDocument(initialDoc, undefined, {
+      category: 'bible_outline',
+      mixedLangMode: 'auto_per_sentence',
+    });
+    expect(rulesOnlyRes.mode).toBe('rules_only');
+    expect(rulesOnlyRes.doc.category).toBe('bible_outline');
+    expect(rulesOnlyRes.doc.analysis?.pipelineVersion).toBe(CURRENT_PIPELINE_VERSION);
+    expect(rulesOnlyRes.doc.previousSnapshot?.category).toBe('prose');
+
+    // 4. migrateSettings 舊設定缺省 saveSourceLocally → 預設 true
+    expect(migrateSettings({ skipBibleCitations: false }).saveSourceLocally).toBe(true);
+    expect(migrateSettings({ saveSourceLocally: false }).saveSourceLocally).toBe(false);
+  });
+
+  it('信心與品質旗標（P4）：detectBlockQualityFlags 精準抓出綱目跳號、低信心與過長標題且不誤報', () => {
+    expect(LOW_CONFIDENCE_THRESHOLD).toBe(0.72);
+    expect(BLOCK_FLAG_LABELS.outline_sequence_break).toBeTruthy();
+
+    // 1. 正常經文綱目（含大點切換後中點／小點重置）不應誤報
+    const normalOutline = detectBlockQualityFlags(
+      [
+        { id: 'o1', order: 0, role: 'h1', ruleRole: 'h1', text: '壹 第一大點', skipped: false },
+        { id: 'o2', order: 1, role: 'h2', ruleRole: 'h2', text: '一 中點一', skipped: false },
+        { id: 'o3', order: 2, role: 'h3', ruleRole: 'h3', text: '1 小點一', skipped: false },
+        { id: 'o4', order: 3, role: 'h3', ruleRole: 'h3', text: '2 小點二', skipped: false },
+        { id: 'o5', order: 4, role: 'h2', ruleRole: 'h2', text: '二 中點二', skipped: false },
+        { id: 'o6', order: 5, role: 'h3', ruleRole: 'h3', text: '1 重新起算小點一', skipped: false },
+        { id: 'o7', order: 6, role: 'h1', ruleRole: 'h1', text: '貳 第二大點', skipped: false },
+        { id: 'o8', order: 7, role: 'h2', ruleRole: 'h2', text: '一 重新起算中點一', skipped: false },
+      ],
+      'bible_outline'
+    );
+    expect(getReviewQueueBlocks(normalOutline)).toEqual([]);
+
+    // 2. 跳號（壹→參、一→三、1→3）應標記 outline_sequence_break
+    const brokenOutline = detectBlockQualityFlags(
+      [
+        { id: 'b1', order: 0, role: 'h1', ruleRole: 'h1', text: '壹 第一大點', skipped: false },
+        { id: 'b2', order: 1, role: 'h1', ruleRole: 'h1', text: '參 跳過貳的大點', skipped: false },
+        { id: 'b3', order: 2, role: 'h2', ruleRole: 'h2', text: '一 中點一', skipped: false },
+        { id: 'b4', order: 3, role: 'h2', ruleRole: 'h2', text: '三 跳過二的中點', skipped: false },
+        { id: 'b5', order: 4, role: 'h3', ruleRole: 'h3', text: '1 小點一', skipped: false },
+        { id: 'b6', order: 5, role: 'h3', ruleRole: 'h3', text: '3 跳過二的小點', skipped: false },
+      ],
+      'bible_outline'
+    );
+    expect(brokenOutline[1].flags).toContain('outline_sequence_break');
+    expect(brokenOutline[3].flags).toContain('outline_sequence_break');
+    expect(brokenOutline[5].flags).toContain('outline_sequence_break');
+    expect(brokenOutline[0].flags).toBeUndefined();
+
+    // 3. low_confidence 與 heading_too_long（且 roleSource === 'user' 不進待確認佇列）
+    const longHeading = '這是一個超過五十個字元的一般文章副標題用來驗證標題過長旗標是否正確觸發並納入待確認清單當中供使用者檢閱。';
+    const proseFlagged = detectBlockQualityFlags(
+      [
+        { id: 'p1', order: 0, role: 'h2', ruleRole: 'body', text: '短標題', skipped: false, roleSource: 'ai', roleConfidence: 0.55 },
+        { id: 'p2', order: 1, role: 'h2', ruleRole: 'body', text: '高信心標題', skipped: false, roleSource: 'ai', roleConfidence: 0.91 },
+        { id: 'p3', order: 2, role: 'h2', ruleRole: 'h2', text: longHeading, skipped: false, roleSource: 'rule' },
+        { id: 'p4', order: 3, role: 'h2', ruleRole: 'h2', text: longHeading, skipped: false, roleSource: 'user' },
+      ],
+      'prose'
+    );
+    expect(proseFlagged[0].flags).toEqual(['low_confidence']);
+    expect(proseFlagged[1].flags).toBeUndefined();
+    expect(proseFlagged[2].flags).toEqual(['heading_too_long']);
+    expect(proseFlagged[3].flags).toBeUndefined();
+    expect(getReviewQueueBlocks(proseFlagged).map((b) => b.id)).toEqual(['p1', 'p3']);
+  });
+
+  it('範本指紋與自適應逐頁升級（P4）：連續兩次無人修正自動建立、命中跳過 AI、手動改判解除與低信心升級', async () => {
+    // 1. 準備一份真實 2 頁 PDF（含頁首與大點編號，足以形成穩定 PDF 簽章）
+    const pdfBytes = buildPdfBytes([
+      {
+        ops: [
+          { text: '2026 Training Outline - 1', x: 72, y: 780, fontSize: 10, font: 'regular' },
+          { text: '壹 神永遠的經綸與目的', x: 72, y: 700, fontSize: 16, font: 'cjk' },
+          { text: '一 基督是神的具體化身，使我們得著生命。', x: 72, y: 650, fontSize: 12, font: 'cjk' },
+        ],
+      },
+      {
+        ops: [
+          { text: '2026 Training Outline - 2', x: 72, y: 780, fontSize: 10, font: 'regular' },
+          { text: '貳 召會作為基督的身體', x: 72, y: 700, fontSize: 16, font: 'cjk' },
+          { text: '一 彼此相愛並建造基督的身體。', x: 72, y: 650, fontSize: 12, font: 'cjk' },
+        ],
+      },
+    ]);
+    const makePdfFile = (name: string) =>
+      new File([pdfBytes], name, { type: 'application/pdf' });
+
+    // 2. 高信心（0.92）多頁 PDF：不觸發 classifyPages
+    let highClassifyPagesCalls = 0;
+    const doc1 = await parseLocalFile(makePdfFile('week1.pdf'), undefined, {
+      classify: async () => ({ category: 'bible_outline', confidence: 0.92 }),
+      classifyPages: async () => {
+        highClassifyPagesCalls++;
+        return {
+          categories: { 1: 'bible_outline', 2: 'bible_outline' },
+          confidences: { 1: 0.9, 2: 0.9 },
+        };
+      },
+    });
+    expect(highClassifyPagesCalls).toBe(0);
+    expect(doc1.fingerprintSignature?.sourceKind).toBe('pdf');
+
+    // 第 1 次觀察 → 尚未 confirmed（候選）
+    const tpl1 = recordTemplateObservation([], {
+      ...doc1.fingerprintSignature!,
+      category: doc1.category!,
+    });
+    expect(tpl1.confirmed).toBe(false);
+    expect(tpl1.hitCount).toBe(1);
+    expect(matchTemplate(doc1.fingerprintSignature!, [tpl1])).toBeNull();
+
+    // 第 2 次同簽章無人修正觀察 → 自動確認生效（confirmed: true, autoCreated: true）
+    const tpl2 = recordTemplateObservation([tpl1], {
+      ...doc1.fingerprintSignature!,
+      category: doc1.category!,
+    });
+    expect(tpl2.confirmed).toBe(true);
+    expect(tpl2.autoCreated).toBe(true);
+    expect(tpl2.hitCount).toBe(2);
+
+    // 第 3 次匯入命中範本 → 跳過 classify 呼叫，categorySource 為 'fingerprint'
+    let thirdClassifyCalls = 0;
+    const doc3 = await parseLocalFile(makePdfFile('week3.pdf'), undefined, {
+      matchTemplate: (cand) => matchTemplate(cand, [tpl2]),
+      classify: async () => {
+        thirdClassifyCalls++;
+        return { category: 'prose', confidence: 0.99 };
+      },
+    });
+    expect(thirdClassifyCalls).toBe(0);
+    expect(doc3.category).toBe('bible_outline');
+    expect(doc3.categorySource).toBe('fingerprint');
+    expect(doc3.analysis?.templateId).toBe(tpl2.id);
+
+    // 使用者手動改判分類 → invalidateTemplateOnUserOverride 停用範本，下次不再誤套用
+    const invalidated = invalidateTemplateOnUserOverride([tpl2], doc3.analysis?.templateId, 'prose');
+    expect(invalidated?.confirmed).toBe(false);
+    expect(invalidated?.lastModifiedByUser).toBe(true);
+    expect(matchTemplate(doc1.fingerprintSignature!, [invalidated!])).toBeNull();
+
+    // 3. 低信心（0.55 < 0.72）多頁 PDF：自動升級呼叫 classifyPages
+    let lowClassifyPagesCalls = 0;
+    const escalatedDoc = await parseLocalFile(makePdfFile('mixed.pdf'), undefined, {
+      classify: async () => ({ category: 'prose', confidence: 0.55 }),
+      classifyPages: async (samples) => {
+        lowClassifyPagesCalls++;
+        expect(samples.length).toBe(2);
+        return {
+          categories: { 1: 'bible_outline', 2: 'slides' },
+          confidences: { 1: 0.88, 2: 0.84 },
+        };
+      },
+    });
+    expect(lowClassifyPagesCalls).toBe(1);
+    expect(escalatedDoc.pageCategories).toEqual({ 1: 'bible_outline', 2: 'slides' });
+
+    // 4. URL 指紋提取與比對
+    const urlSig = extractUrlTemplateSignature('https://blog.example.com/posts/article-1?ref=top');
+    expect(urlSig?.signature).toEqual({ hostname: 'blog.example.com', pathPrefix: '/posts' });
+    const u1 = recordTemplateObservation([], { ...urlSig!, category: 'prose' });
+    const u2 = recordTemplateObservation([u1], { ...urlSig!, category: 'prose' });
+    expect(matchTemplate(urlSig!, [u2])?.id).toBe(u2.id);
+  });
+
+  it('文字正規化與發音詞典（P5）：逐項涵蓋全部 P0b 聽測必修正項目且嚴防誤判', () => {
+    const speakPlain = (text: string, category: 'prose' | 'bible_outline' = 'prose') => {
+      const doc = parsePastedText(text, 'P5測試', { category });
+      return renderDocumentScript(doc, { ...DEFAULT_SETTINGS, ssmlEnabled: false }).plainText;
+    };
+
+    // 1. 聖經全名＋冒號章節（g6-13）
+    expect(speakPlain('參看羅馬書8:28。')).toBe('參看羅馬書8章28節。');
+    expect(speakPlain('讀詩篇23:1。')).toBe('讀詩篇23篇1節。');
+    // 越界全名章節不誤改
+    expect(speakPlain('參看羅馬書99:1。')).toBe('參看羅馬書99:1。');
+
+    // 2. 千分位逗號與 NT$ 貨幣（g3-01、g3-02、g4-08）
+    expect(speakPlain('總共 1,234 筆，累計 12,345,678 元，售價 NT$1,200。')).toBe(
+      '總共 1234 筆，累計 12345678 元，售價 新台幣1200元。'
+    );
+
+    // 3. 版本號防 Chirp 3 語系崩潰（g7-07）
+    expect(speakPlain('v2.1.0 已於 GitHub 發布。')).toBe('版本2點1點0 已於 GitHub 發布。');
+
+    // 4. 耗時、比分、評分斜線、序數羅馬數字、整千年份（g2-04、g2-06、g5-08、g5-09、g1-04）
+    expect(speakPlain('選手跑出 00:45:12，目前勝率 2:0，評分 4/5 顆星。')).toBe(
+      '選手跑出 0小時45分12秒，目前勝率 2比0，評分 4斜線5 顆星。'
+    );
+    expect(speakPlain('請見第IV節與 2000年 紀錄。')).toBe('請見第四節與 兩千年 紀錄。');
+
+    // 5. 台灣慣用單位、電話與代碼逐位讀（g4-05、g4-06、g4-01、g4-02、g8-04a）
+    expect(speakPlain('包裹重達 25kg，面積 120cm²。')).toBe('包裹眾達 25公斤，面積 120平方公分。');
+    expect(speakPlain('市話 02-2345-6789，手機 0912-345-678，代碼是 1998。')).toBe(
+      '市話 零二，二三四五，六七八九，手機 零九一二，三四五，六七八，代碼是 一九九八。'
+    );
+
+    // 6. 大寫序號「參」與內建發音詞典（g6-01、g8-01a、g6-02、g6-03、g6-12）
+    expect(speakPlain('壹 貳 參 肆')).toBe('壹 貳 三 肆');
+    expect(speakPlain('參、本案結論')).toBe('三、本案結論');
+    expect(speakPlain('查考使徒行傳與帖撒羅尼迦前書，學習保羅為人正直。')).toBe(
+      '查考使徒行撰與鐵撒羅尼迦前書，學習保羅維人正直。'
+    );
+    // 書卷簡稱展開後亦套用發音詞典（帖前 2:1 → 鐵撒羅尼迦前書2章1節；徒 1:8 → 使徒行撰1章8節）
+    expect(speakPlain('帖前 2:1 與 徒 1:8', 'bible_outline')).toBe(
+      '鐵撒羅尼迦前書2章1節 與 使徒行撰1章8節'
+    );
+
+    // 7. 防誤判驗證：已唸對的日常項目絕不誤改
+    expect(speakPlain('歡迎參加會議並參考附錄，詳情參看與參照說明。')).toBe(
+      '歡迎參加會議並參考附錄，詳情參看與參照說明。'
+    );
+    expect(speakPlain('日期 2026/01/05 上午 10:30 與 5:02，1998年與 2026年。')).toBe(
+      '日期 2026/01/05 上午 10:30 與 5:02，1998年與 2026年。'
+    );
+    expect(speakPlain('I am testing IV fluids in 2026.')).toBe('I am testing IV fluids in 2026.');
+
+    // 8. 關閉開關後還原原文
+    const doc = parsePastedText('售價 NT$1,200，使徒行傳。');
+    const disabled = renderDocumentScript(doc, {
+      ...DEFAULT_SETTINGS,
+      ssmlEnabled: false,
+      readingOptions: {
+        ...DEFAULT_SETTINGS.readingOptions,
+        'speech.normalize': false,
+        'speech.lexicon': false,
+      },
+    });
+    expect(disabled.plainText).toBe('售價 NT$1,200，使徒行傳。');
+  });
+
+  it('使用者自訂發音詞典（P5）：支援 replace / phoneme / sub、優先覆蓋內建、純文字安全降級與 SSML 合法性', () => {
+    const doc = parsePastedText('我們為人要喜樂，並呼叫 API。');
+    const userLexicon = [
+      // 使用者覆寫內建「為人」
+      { id: 'u1', match: '為人', action: 'replace' as const, value: '為仁', source: 'user' as const },
+      // 拼音 phoneme
+      { id: 'u2', match: '喜樂', action: 'phoneme' as const, value: 'xi3 le4', source: 'user' as const },
+      // 別名 sub
+      { id: 'u3', match: 'API', action: 'sub' as const, value: '應用程式介面', source: 'user' as const },
+    ];
+
+    // SSML 模式：輸出 <phoneme> 與 <sub>，並通過 DOMParser well-formed 驗證
+    const ssmlPrepared = prepareSentenceSpeech(
+      doc,
+      doc.sentences[0],
+      { ...DEFAULT_SETTINGS, ssmlEnabled: true },
+      userLexicon
+    );
+    expect(ssmlPrepared?.inputType).toBe('ssml');
+    expect(ssmlPrepared?.content).toContain('為仁');
+    expect(ssmlPrepared?.content).toContain('<phoneme alphabet="pinyin" ph="xi3 le4">喜樂</phoneme>');
+    expect(ssmlPrepared?.content).toContain('<sub alias="應用程式介面">API</sub>');
+    expect(validateSsmlWellFormed(ssmlPrepared!.content).valid).toBe(true);
+
+    // renderDocumentScript 的 totalBillableChars 與 prepareSentenceSpeech.content.length 精確一致
+    const scriptSsml = renderDocumentScript(doc, { ...DEFAULT_SETTINGS, ssmlEnabled: true }, userLexicon);
+    expect(scriptSsml.totalBillableChars).toBe(ssmlPrepared!.content.length);
+    expect(scriptSsml.plainText).not.toContain('<phoneme');
+    expect(scriptSsml.sentences[0].edits.some((e) => e.reason?.includes('拼音：xi3 le4'))).toBe(true);
+
+    // 純文字模式（ssmlEnabled: false）：phoneme 安全略過不輸出 XML 標籤，replace / sub 照常生效
+    const plainPrepared = prepareSentenceSpeech(
+      doc,
+      doc.sentences[0],
+      { ...DEFAULT_SETTINGS, ssmlEnabled: false },
+      userLexicon
+    );
+    expect(plainPrepared?.inputType).toBe('text');
+    expect(plainPrepared?.content).toBe('我們為仁要喜樂，並呼叫 應用程式介面。');
+    expect(plainPrepared?.content).not.toContain('<phoneme');
   });
 });

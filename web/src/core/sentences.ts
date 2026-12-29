@@ -5,6 +5,11 @@ import type {
   TextBlock,
 } from '@reader/shared';
 import { cleanTextForSpeech } from './cleaner';
+import { annotateText, type Span } from './speech';
+
+function cutsInsideSpan(pos: number, spans: readonly Span[]): boolean {
+  return spans.some((span) => span.start < pos && pos < span.end);
+}
 
 const CJK_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/g;
 const LATIN_RE = /[A-Za-z]/g;
@@ -171,22 +176,26 @@ function splitLongSegment(segment: string): string[] {
       limit = Math.floor(limit * 0.85);
     }
 
+    const spans = annotateText(remaining);
     const minCut = Math.floor(limit * 0.4);
     let cutAt = -1;
 
-    // 優先於逗號、頓號、分號、冒號切分
+    // 優先於逗號、頓號、分號、冒號切分（且不切入標註區間內）
     for (let i = limit; i >= minCut; i--) {
       const ch = remaining[i - 1];
-      if (ch === '，' || ch === '、' || ch === '；' || ch === '：' || ch === ',' || ch === ';' || ch === ':') {
+      if (
+        (ch === '，' || ch === '、' || ch === '；' || ch === '：' || ch === ',' || ch === ';' || ch === ':') &&
+        !cutsInsideSpan(i, spans)
+      ) {
         cutAt = i;
         break;
       }
     }
 
-    // 其次於空白切分
+    // 其次於空白切分（且不切入標註區間內）
     if (cutAt === -1) {
       for (let i = limit; i >= minCut; i--) {
-        if (/\s/.test(remaining[i - 1])) {
+        if (/\s/.test(remaining[i - 1]) && !cutsInsideSpan(i, spans)) {
           cutAt = i;
           break;
         }
@@ -194,7 +203,8 @@ function splitLongSegment(segment: string): string[] {
     }
 
     if (cutAt === -1) {
-      cutAt = limit;
+      const enclosing = spans.find((s) => s.start < limit && limit < s.end);
+      cutAt = enclosing && enclosing.start >= minCut ? enclosing.start : limit;
     }
 
     // 避免切斷代理對（surrogate pair）
@@ -224,6 +234,7 @@ export function splitTextIntoSentences(text: string): string[] {
   const normalized = text.replace(/\r\n?/g, '\n').trim();
   if (!normalized) return [];
 
+  const spans = annotateText(normalized);
   const rawSentences: string[] = [];
   let start = 0;
   let i = 0;
@@ -262,6 +273,12 @@ export function splitTextIntoSentences(text: string): string[] {
       while (end < normalized.length && CLOSING_QUOTES.has(normalized[end])) {
         end++;
       }
+    }
+
+    // 不得於標註區間（如長網址、括號／破折號出處、聖經章節）內部斷句
+    if (ch !== '\n' && cutsInsideSpan(end, spans)) {
+      i = end;
+      continue;
     }
 
     const chunk = normalized.slice(start, end).trim();

@@ -1,0 +1,160 @@
+import type { VoiceTier } from '@reader/shared';
+
+export type SsmlNode =
+  | { type: 'text'; text: string }
+  | { type: 'break'; time: string }
+  | { type: 'prosody'; rate?: string; pitch?: string; volume?: string; children: SsmlNode[] }
+  | { type: 'phoneme'; alphabet: string; ph: string; text: string }
+  | { type: 'say-as'; interpretAs: string; format?: string; text: string }
+  | { type: 'sub'; alias: string; text: string };
+
+export interface ProsodySpec {
+  beforeBreak?: string;
+  afterBreak?: string;
+  rate?: string;
+  pitch?: string;
+  /** 僅於段落末句加上的結尾停頓（例如 body 段落末句 320ms） */
+  blockEndBreak?: string;
+}
+
+export interface TierSsmlCapabilities {
+  supportsPitch: boolean;
+  supportsVolume: boolean;
+  supportsPhoneme: boolean;
+  supportsSayAs: boolean;
+  supportsSub: boolean;
+}
+
+/** 各 GCP Cloud TTS 語音等級的 SSML 支援能力矩陣 */
+export const TIER_SSML_CAPABILITIES: Record<VoiceTier, TierSsmlCapabilities> = {
+  wavenet: {
+    supportsPitch: true,
+    supportsVolume: true,
+    supportsPhoneme: true,
+    supportsSayAs: true,
+    supportsSub: true,
+  },
+  neural2: {
+    supportsPitch: true,
+    supportsVolume: true,
+    supportsPhoneme: true,
+    supportsSayAs: true,
+    supportsSub: true,
+  },
+  chirp3_hd: {
+    supportsPitch: false,
+    supportsVolume: false,
+    supportsPhoneme: true,
+    supportsSayAs: true,
+    supportsSub: true,
+  },
+};
+
+/**
+ * 依聲線名稱推斷語音層級（與 server/src/gcp-tts.ts detectVoiceTier 對齊）。
+ */
+export function inferVoiceTier(voiceName: string, fallback: VoiceTier): VoiceTier {
+  const lower = voiceName.toLowerCase();
+  if (lower.includes('chirp3-hd') || lower.includes('chirp3_hd') || lower.includes('chirp')) {
+    return 'chirp3_hd';
+  }
+  if (lower.includes('neural2')) return 'neural2';
+  if (lower.includes('wavenet')) return 'wavenet';
+  return fallback;
+}
+
+/**
+ * 跳脫 XML 保留字元（& < > " '）。
+ */
+export function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function serializeNode(node: SsmlNode, cap: TierSsmlCapabilities): string {
+  switch (node.type) {
+    case 'text':
+      return escapeXml(node.text);
+    case 'break':
+      return `<break time="${escapeXml(node.time)}"/>`;
+    case 'prosody': {
+      const attrs: string[] = [];
+      if (node.rate) attrs.push(`rate="${escapeXml(node.rate)}"`);
+      if (node.pitch && cap.supportsPitch) attrs.push(`pitch="${escapeXml(node.pitch)}"`);
+      if (node.volume && cap.supportsVolume) attrs.push(`volume="${escapeXml(node.volume)}"`);
+      const inner = node.children.map((c) => serializeNode(c, cap)).join('');
+      return attrs.length > 0 ? `<prosody ${attrs.join(' ')}>${inner}</prosody>` : inner;
+    }
+    case 'phoneme':
+      if (!cap.supportsPhoneme) return escapeXml(node.text);
+      return `<phoneme alphabet="${escapeXml(node.alphabet)}" ph="${escapeXml(node.ph)}">${escapeXml(node.text)}</phoneme>`;
+    case 'say-as': {
+      if (!cap.supportsSayAs) return escapeXml(node.text);
+      const fmt = node.format ? ` format="${escapeXml(node.format)}"` : '';
+      return `<say-as interpret-as="${escapeXml(node.interpretAs)}"${fmt}>${escapeXml(node.text)}</say-as>`;
+    }
+    case 'sub':
+      if (!cap.supportsSub) return escapeXml(node.text);
+      return `<sub alias="${escapeXml(node.alias)}">${escapeXml(node.text)}</sub>`;
+  }
+}
+
+/**
+ * 依區塊韻律規格與段落結尾旗標組裝 SSML 節點樹（支援純文字或含 phoneme/sub 的子節點陣列）。
+ */
+export function buildRoleSsmlNodes(
+  content: string | readonly SsmlNode[],
+  prosody: ProsodySpec,
+  isBlockEnd: boolean
+): SsmlNode[] {
+  const innerNodes: SsmlNode[] =
+    typeof content === 'string' ? [{ type: 'text', text: content }] : [...content];
+  const nodes: SsmlNode[] = [];
+  if (prosody.beforeBreak) {
+    nodes.push({ type: 'break', time: prosody.beforeBreak });
+  }
+  if (prosody.rate || prosody.pitch) {
+    nodes.push({
+      type: 'prosody',
+      rate: prosody.rate,
+      pitch: prosody.pitch,
+      children: innerNodes,
+    });
+  } else {
+    nodes.push(...innerNodes);
+  }
+  if (prosody.afterBreak) {
+    nodes.push({ type: 'break', time: prosody.afterBreak });
+  } else if (isBlockEnd && prosody.blockEndBreak) {
+    nodes.push({ type: 'break', time: prosody.blockEndBreak });
+  }
+  return nodes;
+}
+
+/**
+ * 將 SSML 節點樹依語音等級能力矩陣序列化為合法 `<speak>...</speak>` 字串。
+ */
+export function serializeSsml(nodes: readonly SsmlNode[], tier: VoiceTier): string {
+  const cap = TIER_SSML_CAPABILITIES[tier];
+  const inner = nodes.map((n) => serializeNode(n, cap)).join('');
+  return `<speak>${inner}</speak>`;
+}
+
+/**
+ * 以標準 DOMParser 驗證序列化後的 SSML 是否為結構合法的 XML（且根元素為 `<speak>`）。
+ */
+export function validateSsmlWellFormed(xml: string): { valid: boolean; error?: string } {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const parserError = doc.getElementsByTagName('parsererror')[0];
+  if (parserError) {
+    return { valid: false, error: parserError.textContent?.trim() || 'XML 語法錯誤' };
+  }
+  if (doc.documentElement?.tagName !== 'speak') {
+    return { valid: false, error: `根元素應為 <speak>，實際為 <${doc.documentElement?.tagName ?? ''}>` };
+  }
+  return { valid: true };
+}

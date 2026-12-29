@@ -8,11 +8,26 @@ export type SourceFormat =
   | 'url'
   | 'paste';
 
+/** 目前解析管線版本號（供文件庫偵測舊版文件並提示重新分析） */
+export const CURRENT_PIPELINE_VERSION = 2;
+
 export type LayoutDirection = 'horizontal' | 'vertical' | 'mixed';
 
-export type BlockRole = 'h1' | 'h2' | 'h3' | 'body' | 'quote' | 'noise';
+export type BlockRole = 'h1' | 'h2' | 'h3' | 'body' | 'quote' | 'noise' | 'code' | 'table' | 'footnote';
 
 export type DocCategory = 'prose' | 'academic' | 'sheet_music' | 'slides' | 'bible_outline';
+
+/** 文件特徵（可並存，由確定性偵測產生，驅動標註器、特徵規則與朗讀選項） */
+export type FeatureId =
+  | 'bible_refs'
+  | 'footnotes'
+  | 'code'
+  | 'tables'
+  | 'numeric_dense'
+  | 'latin_dense'
+  | 'dialogue'
+  | 'lyrics_like'
+  | 'math';
 
 export interface DocCategoryMeta {
   id: DocCategory;
@@ -76,8 +91,81 @@ export interface TextBlock {
   text: string;
   /** 來源頁碼（PDF / EPUB 有值） */
   pageNumber?: number;
-  /** true 表示朗讀時跳過（noise 預設為 true，使用者可手動切換） */
+  /** true 表示朗讀時跳過（noise / code / footnote 預設為 true，使用者可手動切換） */
   skipped: boolean;
+  /** 角色最終來源（規則引擎、AI 決策或使用者手動指定） */
+  roleSource?: 'rule' | 'ai' | 'user';
+  /** AI 角色判定信心度（0~1） */
+  roleConfidence?: number;
+  /** 審計旗標（例如 none_answer、ai_rule_disagree） */
+  flags?: string[];
+  /** 區塊穩定錨點（頁碼|正規化前24字|同錨重複序號），供重跑管線轉移使用者覆寫 */
+  anchor?: string;
+}
+
+export interface BlockOverride {
+  anchor: string;
+  role?: BlockRole;
+  skipped?: boolean;
+  text?: string;
+}
+
+export interface UnmatchedOverride {
+  anchor: string;
+  preview: string;
+  text: string;
+}
+
+export interface DocumentAnalysis {
+  pipelineVersion: number;
+  categorySource: 'ai' | 'fingerprint' | 'user' | 'default';
+  categoryConfidence?: number;
+  templateId?: string;
+}
+
+export interface SourceBlobRecord {
+  id: string;
+  documentId: string;
+  format: SourceFormat;
+  fileName?: string;
+  sourceRef?: string;
+  mimeType: string;
+  data: Blob | string;
+  byteLength: number;
+  sha256: string;
+  createdAt: number;
+}
+
+export interface FingerprintSignature {
+  sourceKind: 'pdf' | 'url';
+  name: string;
+  signature: Record<string, unknown>;
+}
+
+export interface TemplateFingerprintRecord {
+  id: string;
+  name: string;
+  sourceKind: 'pdf' | 'url';
+  category: DocCategory;
+  signature: Record<string, unknown>;
+  hitCount: number;
+  autoCreated: boolean;
+  /** false＝第 1 次觀察候選，true＝連續兩次無人修正自動生效 */
+  confirmed: boolean;
+  /** 使用者手動改判過分類時標記為 true，避免重複誤套用 */
+  lastModifiedByUser?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LexiconEntry {
+  id: string;
+  match: string;
+  action: 'replace' | 'phoneme' | 'sub';
+  value: string;
+  scope?: string;
+  note?: string;
+  source: 'builtin' | 'user';
 }
 
 export interface SentenceItem {
@@ -101,10 +189,35 @@ export interface DocumentRecord {
   detectedLayout: LayoutDirection;
   /** 互斥文件類別（舊資料缺省時視為 'prose'） */
   category?: DocCategory;
+  /** 文件類別來源 */
+  categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+  /** AI 文件類別信心度（0~1） */
+  categoryConfidence?: number;
   /** 開啟「每一頁獨立判定類別」時，各頁碼對應的互斥類別 */
   pageCategories?: Record<number, DocCategory>;
+  /** 各頁 AI 類別判定信心度 */
+  pageCategoryConfidences?: Record<number, number>;
   /** PDF 中無內嵌文字層而略過的純圖片頁碼清單 */
   skippedImagePages?: number[];
+  /** 確定性特徵偵測結果（可並存） */
+  features?: FeatureId[];
+  /** 關聯之本機原始檔儲存 ID（IndexedDB sources store） */
+  sourceId?: string;
+  /** 解析管線中繼資料（版本、類別來源、信心度、範本 ID） */
+  analysis?: DocumentAnalysis;
+  /** 文件版面／來源指紋（供自動學習與比對本機範本） */
+  fingerprintSignature?: FingerprintSignature;
+  /** 使用者手動覆寫清單（以 anchor 追蹤，重跑解析時自動轉移） */
+  overrides?: BlockOverride[];
+  /** 重新分析後因區塊邊界變動而未能自動套用的文字編輯清單 */
+  unmatchedOverrides?: UnmatchedOverride[];
+  /** 上一版分析快照（單層，供一鍵還原） */
+  previousSnapshot?: {
+    blocks: TextBlock[];
+    category?: DocCategory;
+    pageCategories?: Record<number, DocCategory>;
+    savedAt: string;
+  };
   primaryLang: SentenceLang;
   blocks: TextBlock[];
   sentences: SentenceItem[];
@@ -143,8 +256,12 @@ export interface UserSettings {
   aiAssistEnabled: boolean;
   /** 匯入 PDF 時針對每一頁獨立判定互斥類別（適用於多類別合併的複雜文件） */
   perPageClassify: boolean;
-  /** 經文綱目專用：閱讀／朗讀時略過引用經文出處串（畫面保留原文；縮排附經文與行首經節照唸） */
+  /** @deprecated 改由 readingOptions['bible.skipCitations'] 控制，保留相容舊設定與測試 */
   skipBibleCitations: boolean;
+  /** 通用朗讀選項設定表（鍵值對應 core/speech 註冊之 ReadingOption.id） */
+  readingOptions: Record<string, boolean | string>;
+  /** 匯入時預設於本機 IndexedDB 保存原始檔（供後續切換類別或新版管線完整重跑） */
+  saveSourceLocally: boolean;
   /** 前端即時播放倍速（0.75 ~ 2.0，不重耗 TTS 額度） */
   playbackRate: number;
   prefetchCount: number;
@@ -195,8 +312,13 @@ export interface ParseResult {
   sourceRef?: string;
   detectedLayout: LayoutDirection;
   category?: DocCategory;
+  categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+  categoryConfidence?: number;
   pageCategories?: Record<number, DocCategory>;
+  pageCategoryConfidences?: Record<number, number>;
   skippedImagePages?: number[];
+  fingerprintSignature?: FingerprintSignature;
+  templateId?: string;
   blocks: TextBlock[];
 }
 
@@ -224,6 +346,13 @@ export const DEFAULT_SETTINGS: UserSettings = {
   aiAssistEnabled: true,
   perPageClassify: false,
   skipBibleCitations: false,
+  readingOptions: {
+    'bible.skipCitations': false,
+    'bible.expandRefs': true,
+    'speech.normalize': true,
+    'speech.lexicon': true,
+  },
+  saveSourceLocally: true,
   playbackRate: 1.0,
   prefetchCount: 2,
   cacheLimitBytes: 209_715_200,

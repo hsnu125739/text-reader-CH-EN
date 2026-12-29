@@ -1,0 +1,138 @@
+%PDF-1.4
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 8 0 R ] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 1172 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<21> <FE>
+endcodespacerange
+71 beginbfchar
+<21> <516C>
+<22> <6709>
+<23> <9818>
+<24> <57DF>
+<25> <7D93>
+<26> <6587>
+<27> <7DB1>
+<28> <76EE>
+<29> <7BC4>
+<2A> <4F8B>
+<2B> <8B80>
+<2C> <FF1A>
+<2D> <7F85>
+<2E> <4E00>
+<2F> <0031>
+<30> <8A69>
+<31> <0020>
+<32> <0032>
+<33> <0033>
+<34> <003A>
+<35> <8036>
+<36> <548C>
+<37> <83EF>
+<38> <662F>
+<39> <6211>
+<3A> <7684>
+<3B> <7267>
+<3C> <8005>
+<3D> <FF0C>
+<3E> <5FC5>
+<3F> <4E0D>
+<40> <81F3>
+<41> <7F3A>
+<42> <4E4F>
+<43> <3002>
+<44> <58F9>
+<45> <4FE1>
+<46> <5F92>
+<47> <FF08>
+<48> <4E8C>
+<49> <FF09>
+<4A> <56E0>
+<4B> <7A31>
+<4C> <7FA9>
+<4D> <2014>
+<4E> <56DB>
+<4F> <0035>
+<50> <5728>
+<51> <53EF>
+<52> <5B89>
+<53> <6B47>
+<54> <6C34>
+<55> <908A>
+<56> <00A9>
+<57> <0030>
+<58> <0036>
+<59> <0050>
+<5A> <0075>
+<5B> <0062>
+<5C> <006C>
+<5D> <0069>
+<5E> <0063>
+<5F> <0044>
+<60> <006F>
+<61> <006D>
+<62> <0061>
+<63> <006E>
+<64> <0043>
+<65> <0072>
+<66> <0070>
+<67> <0073>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 33 /LastChar 103 /Widths [ 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 ] /ToUnicode 5 0 R >>
+endobj
+7 0 obj
+<< /Length 449 >>
+stream
+BT /F3 16 Tf 1 0 0 1 190 740 Tm <2122232425262728292A> Tj ET
+BT /F3 11 Tf 1 0 0 1 65 700 Tm <2B252C2D2E2F> Tj ET
+BT /F3 11 Tf 1 0 0 1 90 678 Tm <30313233342F3135363738393A3B3C3D393E3F40414243> Tj ET
+BT /F3 13 Tf 1 0 0 1 65 646 Tm <443145464748494A454B4C4D4D4E324F43> Tj ET
+BT /F3 13 Tf 1 0 0 1 90 616 Tm <2E3135363738393A3B3C3D2339505152533A545543> Tj ET
+BT /F3 10 Tf 1 0 0 1 180 120 Tm <56313257325831595A5B5C5D5E315F6061625D6331646065665A67> Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 6 0 R >> >> /Contents 7 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000019 00000 n 
+0000000068 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000326 00000 n 
+0000001550 00000 n 
+0000002059 00000 n 
+0000002559 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+2707
+%%EOF

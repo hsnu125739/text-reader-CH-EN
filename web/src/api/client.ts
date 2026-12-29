@@ -68,7 +68,8 @@ export interface AiCleanBlockInput {
 
 export interface AiCleanDecision {
   id: string;
-  role: BlockRole;
+  role: BlockRole | 'none';
+  confidence?: number;
 }
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -222,9 +223,10 @@ export async function classifyDocument(sample: {
 
 export async function classifyDocumentPages(
   pages: { pageNumber: number; sampleText: string }[]
-): Promise<Record<number, DocCategory>> {
+): Promise<{ categories: Record<number, DocCategory>; confidences: Record<number, number> }> {
   const BATCH_SIZE = 40;
-  const result: Record<number, DocCategory> = {};
+  const categories: Record<number, DocCategory> = {};
+  const confidences: Record<number, number> = {};
   for (let i = 0; i < pages.length; i += BATCH_SIZE) {
     const chunk = pages.slice(i, i + BATCH_SIZE);
     const res = await apiFetch('/api/ai-classify-pages', {
@@ -235,8 +237,9 @@ export async function classifyDocumentPages(
       pages: { pageNumber: number; category: DocCategory; confidence: number }[];
     };
     for (const item of data.pages) {
-      result[item.pageNumber] = item.category;
+      categories[item.pageNumber] = item.category;
+      confidences[item.pageNumber] = item.confidence;
     }
   }
-  return result;
+  return { categories, confidences };
 }
