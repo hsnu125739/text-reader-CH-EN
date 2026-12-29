@@ -32,7 +32,7 @@ export function UnlockView({ initialError = null, onUnlock }: UnlockViewProps) {
     <main className="unlock-page">
       <section className="unlock-card" aria-labelledby="unlock-title">
         <div className="unlock-brand">
-          <img src="/icon-192.svg" alt="" width={44} height={44} />
+          <img src={`${import.meta.env.BASE_URL}icon-192.svg`} alt="" width={44} height={44} />
           <h1 id="unlock-title">文字朗讀器</h1>
         </div>
         <p className="unlock-sub">
