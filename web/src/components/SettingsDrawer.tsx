@@ -15,11 +15,7 @@ const TIER_LABELS: Record<VoiceTier, string> = {
   chirp3_hd: 'Chirp 3: HD',
 };
 
-const FALLBACK_ZH: Record<VoiceTier, string[]> = {
-  wavenet: ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-TW-Wavenet-C'],
-  neural2: ['cmn-TW-Neural2-A', 'cmn-TW-Neural2-B'],
-  chirp3_hd: ['cmn-TW-Chirp3-HD-Aoede', 'cmn-TW-Chirp3-HD-Charon'],
-};
+const FALLBACK_ZH_WAVENET = ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-TW-Wavenet-C'];
 
 const FALLBACK_EN: Record<VoiceTier, string[]> = {
   wavenet: ['en-US-Wavenet-D', 'en-US-Wavenet-A', 'en-US-Wavenet-F'],
@@ -46,16 +42,48 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function voiceOptionsFor(
+export function resolveVoiceOptions(
   voices: VoiceOption[],
   tier: VoiceTier,
   lang: 'cmn-TW' | 'en-US',
-  fallbackMap: Record<VoiceTier, string[]>,
-): string[] {
-  const matched = voices
-    .filter((v) => v.tier === tier && v.languageCode === lang)
-    .map((v) => v.name);
-  return matched.length > 0 ? matched : fallbackMap[tier];
+): { options: string[]; fallbackUsed: boolean } {
+  const byLang = voices.filter((v) => v.languageCode === lang);
+  if (byLang.length > 0) {
+    const exact = byLang.filter((v) => v.tier === tier).map((v) => v.name);
+    if (exact.length > 0) {
+      return { options: exact, fallbackUsed: false };
+    }
+    return { options: byLang.map((v) => v.name), fallbackUsed: true };
+  }
+  if (lang === 'cmn-TW') {
+    return { options: FALLBACK_ZH_WAVENET, fallbackUsed: tier !== 'wavenet' };
+  }
+  return { options: FALLBACK_EN[tier], fallbackUsed: false };
+}
+
+export function reconcileVoiceSettings(
+  settings: UserSettings,
+  voices: VoiceOption[],
+): UserSettings {
+  if (voices.length === 0) return settings;
+  const zhNames = new Set(
+    voices.filter((v) => v.languageCode === 'cmn-TW').map((v) => v.name),
+  );
+  const enNames = new Set(
+    voices.filter((v) => v.languageCode === 'en-US').map((v) => v.name),
+  );
+  const nextZh =
+    zhNames.size > 0 && !zhNames.has(settings.zhVoiceName)
+      ? resolveVoiceOptions(voices, settings.defaultTier, 'cmn-TW').options[0]
+      : settings.zhVoiceName;
+  const nextEn =
+    enNames.size > 0 && !enNames.has(settings.enVoiceName)
+      ? resolveVoiceOptions(voices, settings.defaultTier, 'en-US').options[0]
+      : settings.enVoiceName;
+  if (nextZh === settings.zhVoiceName && nextEn === settings.enVoiceName) {
+    return settings;
+  }
+  return { ...settings, zhVoiceName: nextZh, enVoiceName: nextEn };
 }
 
 export function SettingsDrawer({
@@ -70,12 +98,14 @@ export function SettingsDrawer({
   cacheUsage,
   onClearCache,
 }: SettingsDrawerProps) {
-  const zhOptions = voiceOptionsFor(voices, settings.defaultTier, 'cmn-TW', FALLBACK_ZH);
-  const enOptions = voiceOptionsFor(voices, settings.defaultTier, 'en-US', FALLBACK_EN);
+  const zh = resolveVoiceOptions(voices, settings.defaultTier, 'cmn-TW');
+  const en = resolveVoiceOptions(voices, settings.defaultTier, 'en-US');
+  const zhOptions = zh.options;
+  const enOptions = en.options;
 
   const handleTierChange = (tier: VoiceTier) => {
-    const nextZhList = voiceOptionsFor(voices, tier, 'cmn-TW', FALLBACK_ZH);
-    const nextEnList = voiceOptionsFor(voices, tier, 'en-US', FALLBACK_EN);
+    const nextZhList = resolveVoiceOptions(voices, tier, 'cmn-TW').options;
+    const nextEnList = resolveVoiceOptions(voices, tier, 'en-US').options;
     onChange({
       ...settings,
       defaultTier: tier,
@@ -175,6 +205,11 @@ export function SettingsDrawer({
               <option key={name} value={name}>{name}</option>
             ))}
           </select>
+          {zh.fallbackUsed && (
+            <p className="field-hint">
+              GCP 繁體中文（cmn-TW）目前未提供 {TIER_LABELS[settings.defaultTier]}，已自動沿用可用的 WaveNet 聲線（不影響英文聲線）。
+            </p>
+          )}
         </div>
 
         <div className="field">

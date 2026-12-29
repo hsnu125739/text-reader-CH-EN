@@ -19,7 +19,7 @@ import {
 } from './api/client';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
-import { SettingsDrawer } from './components/SettingsDrawer';
+import { reconcileVoiceSettings, SettingsDrawer } from './components/SettingsDrawer';
 import { UnlockView } from './components/UnlockView';
 import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/player';
 import {
@@ -103,6 +103,11 @@ export function App() {
     try {
       const list = await getVoices();
       setVoices(list);
+      setSettings((prev) => {
+        const next = reconcileVoiceSettings(prev, list);
+        if (next !== prev) void saveSettings(next);
+        return next;
+      });
     } catch {
       // Fallback lists in SettingsDrawer handle missing voice list
     }
@@ -135,11 +140,10 @@ export function App() {
       const stored = getStoredPasscode();
       if (stored) {
         try {
-          const q = await getQuota();
+          const [q] = await Promise.all([getQuota(), refreshVoices()]);
           if (!alive) return;
           setQuota(q);
           setUnlocked(true);
-          void refreshVoices();
         } catch (err) {
           if (!alive) return;
           if (err instanceof ApiClientError && err.code === 'UNAUTHORIZED') {

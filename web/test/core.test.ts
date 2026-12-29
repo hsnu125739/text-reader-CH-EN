@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from '@reader/shared';
+import type { VoiceOption } from '../src/api/client';
+import {
+  reconcileVoiceSettings,
+  resolveVoiceOptions,
+} from '../src/components/SettingsDrawer';
 import {
   cleanTextForSpeech,
   collapseCjkSpaces,
@@ -327,5 +333,49 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(proseRes?.content).toContain('約六 57');
     expect(outlineRes?.content).toBe('主耶穌是榜樣。');
     expect(emptyCiteRes).toBeNull();
+  });
+
+  it('resolveVoiceOptions 與 reconcileVoiceSettings 避免選用不存在的 cmn-TW Neural2／Chirp 3: HD 聲線', () => {
+    const gcpVoices: VoiceOption[] = [
+      { name: 'cmn-TW-Wavenet-A', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'FEMALE' },
+      { name: 'cmn-TW-Wavenet-B', languageCode: 'cmn-TW', tier: 'wavenet', ssmlGender: 'MALE' },
+      { name: 'en-US-Wavenet-D', languageCode: 'en-US', tier: 'wavenet', ssmlGender: 'MALE' },
+      { name: 'en-US-Neural2-D', languageCode: 'en-US', tier: 'neural2', ssmlGender: 'MALE' },
+      { name: 'en-US-Chirp3-HD-Aoede', languageCode: 'en-US', tier: 'chirp3_hd', ssmlGender: 'FEMALE' },
+    ];
+
+    expect(resolveVoiceOptions(gcpVoices, 'neural2', 'cmn-TW')).toEqual({
+      options: ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B'],
+      fallbackUsed: true,
+    });
+    expect(resolveVoiceOptions(gcpVoices, 'chirp3_hd', 'cmn-TW')).toEqual({
+      options: ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B'],
+      fallbackUsed: true,
+    });
+    expect(resolveVoiceOptions(gcpVoices, 'neural2', 'en-US')).toEqual({
+      options: ['en-US-Neural2-D'],
+      fallbackUsed: false,
+    });
+
+    // 離線空清單時也不得回傳不存在的假 cmn-TW 聲線
+    expect(resolveVoiceOptions([], 'neural2', 'cmn-TW')).toEqual({
+      options: ['cmn-TW-Wavenet-A', 'cmn-TW-Wavenet-B', 'cmn-TW-Wavenet-C'],
+      fallbackUsed: true,
+    });
+    expect(resolveVoiceOptions([], 'chirp3_hd', 'cmn-TW').options).not.toContain(
+      'cmn-TW-Chirp3-HD-Aoede'
+    );
+
+    // 自動修正已存進 IndexedDB 的無效 cmn-TW-Neural2-A，同時保留有效 en-US-Neural2-D
+    const broken = {
+      ...DEFAULT_SETTINGS,
+      defaultTier: 'neural2' as const,
+      zhVoiceName: 'cmn-TW-Neural2-A',
+      enVoiceName: 'en-US-Neural2-D',
+    };
+    const fixed = reconcileVoiceSettings(broken, gcpVoices);
+    expect(fixed.zhVoiceName).toBe('cmn-TW-Wavenet-A');
+    expect(fixed.enVoiceName).toBe('en-US-Neural2-D');
+    expect(reconcileVoiceSettings(fixed, gcpVoices)).toBe(fixed);
   });
 });
