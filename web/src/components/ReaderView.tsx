@@ -298,12 +298,16 @@ export function ReaderView({
   const safeReviewIndex = Math.min(reviewIndex, Math.max(0, activeReviewQueue.length - 1));
   const reviewBlock = editMode && reviewOpen ? (activeReviewQueue[safeReviewIndex] ?? null) : null;
 
-  // 載入文章且設定開啟 AI 時，每份文件自動執行一次 AI 整理（含失敗防重試）
+  // 載入文章且設定開啟 AI 時，延後至首幀繪製後自動執行一次 AI 整理（含失敗防重試）
   useEffect(() => {
     if (!aiAssistEnabled || doc.aiCleaned || doc.aiAutoRan || aiBusy) return;
     if (autoAttemptedDocsRef.current.has(doc.id)) return;
-    autoAttemptedDocsRef.current.add(doc.id);
-    onAiClean({ auto: true });
+    const timer = window.setTimeout(() => {
+      if (autoAttemptedDocsRef.current.has(doc.id)) return;
+      autoAttemptedDocsRef.current.add(doc.id);
+      onAiClean({ auto: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [aiAssistEnabled, doc.id, doc.aiCleaned, doc.aiAutoRan, aiBusy, onAiClean]);
 
   // 以 ResizeObserver 同步 sticky 待確認提示框高度至 --review-bar-h，避免跳轉時區塊被遮住

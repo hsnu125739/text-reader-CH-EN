@@ -601,6 +601,7 @@ progress.app-progress::-moz-progress-bar {
 /* Reader */
 .reader-shell {
   min-height: 100dvh;
+  background: var(--bg-page);
   padding-bottom: calc(var(--player-h) + env(safe-area-inset-bottom) + 40px);
 }
 
@@ -736,6 +737,12 @@ progress.app-progress::-moz-progress-bar {
 .reader-block {
   margin: 0 0 1.05em;
   scroll-margin-top: calc(var(--topbar-h) + var(--review-bar-h, 0px) + 18px);
+}
+
+/* 僅對首屏以下之長文件區塊啟用延遲渲染，避免大 PDF 掛載時卡住首幀繪製 */
+.reader-article > .reader-block:nth-child(n + 25) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 64px;
 }
 
 .reader-block--heading[data-level="1"],
@@ -1602,6 +1609,14 @@ progress.app-progress::-moz-progress-bar {
 
 .storage-item:last-child {
   margin-bottom: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 160ms;
+    animation-timing-function: ease-out;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

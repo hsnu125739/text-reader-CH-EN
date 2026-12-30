@@ -60,7 +60,7 @@ interface LibraryViewProps {
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenDoc: (doc: DocumentRecord) => void;
-  onImportComplete: (doc: DocumentRecord, rawSource?: RawSourceInput) => Promise<void>;
+  onImportComplete: (doc: DocumentRecord, rawSource?: RawSourceInput) => Promise<DocumentRecord>;
   onReanalyzeDoc: (doc: DocumentRecord) => Promise<void>;
   onDeleteDoc: (id: string) => Promise<void>;
 }
@@ -119,13 +119,13 @@ export function LibraryView({
   }
 
   async function finalizeImport(doc: DocumentRecord, rawSource?: RawSourceInput) {
-    await onImportComplete(doc, rawSource);
+    const savedDoc = await onImportComplete(doc, rawSource);
     setPasteTitle('');
     setPasteText('');
     setUrlInput('');
     setImportOpen(false);
     resetImportState();
-    onOpenDoc(doc);
+    onOpenDoc(savedDoc);
   }
 
   const classifier: DocumentClassifier | undefined = aiAssistEnabled

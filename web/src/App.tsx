@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   DEFAULT_SETTINGS,
   type BlockOverride,
@@ -278,7 +279,10 @@ export function App() {
     }
   };
 
-  const handleImportComplete = async (doc: DocumentRecord, rawSource?: RawSourceInput) => {
+  const handleImportComplete = async (
+    doc: DocumentRecord,
+    rawSource?: RawSourceInput,
+  ): Promise<DocumentRecord> => {
     let docToSave = doc;
     if (settings.saveSourceLocally && rawSource) {
       void requestPersistentStorage();
@@ -305,6 +309,7 @@ export function App() {
       setTemplates((prev) => [updatedTpl, ...prev.filter((t) => t.id !== updatedTpl.id)]);
     }
     await refreshCacheStats();
+    return docToSave;
   };
 
   const handleDeleteDoc = async (id: string) => {
@@ -653,11 +658,28 @@ export function App() {
             const changed =
               updated.sentences.length !== doc.sentences.length ||
               updated.sentences.some((s, i) => s.id !== doc.sentences[i]?.id);
+            const targetDoc = changed ? updated : doc;
             if (changed) {
-              setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-              void saveDocument(updated);
+              setDocs((prev) => prev.map((d) => (d.id === targetDoc.id ? targetDoc : d)));
+              void saveDocument(targetDoc);
             }
-            setActiveDocId(doc.id);
+
+            const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (!reduceMotion && typeof document.startViewTransition === 'function') {
+              document.startViewTransition(() => {
+                flushSync(() => {
+                  setActiveDocId(targetDoc.id);
+                });
+                if (targetDoc.lastSentenceIndex === 0) {
+                  window.scrollTo({ top: 0, behavior: 'instant' });
+                }
+              });
+            } else {
+              setActiveDocId(targetDoc.id);
+              if (targetDoc.lastSentenceIndex === 0) {
+                requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+              }
+            }
           }}
           onImportComplete={handleImportComplete}
           onReanalyzeDoc={(doc) => handleReanalyzeDoc(doc)}
