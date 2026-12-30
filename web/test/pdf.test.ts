@@ -559,7 +559,51 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(active).not.toContain('Alternating header title');
     expect(active).not.toContain('Section heading 3');
     expect(active).toContain('Body content on page 2');
-    expect(doc.blocks.filter((b) => b.role === 'toc' && b.skipped).length).toBe(3);
+    // 含 Contents 標題行 + 3 筆點狀導引線條目
+    expect(doc.blocks.filter((b) => b.role === 'toc' && b.skipped).length).toBe(4);
+    expect(active).not.toContain('Contents');
+  });
+
+  it('跨頁無點線／無頁碼目錄頁正確標記為 toc，並過濾網頁導覽列而保留正文第一章', async () => {
+    const pages = [
+      {
+        ops: [
+          { text: '目录', x: 260, y: 740, fontSize: 18, font: 'cjk-bold' as const },
+          { text: '南加州长老同工聚会', x: 180, y: 700, fontSize: 18, font: 'cjk-bold' as const },
+          { text: '第一章 留在生命里并看见神经纶的异象', x: 72, y: 650, fontSize: 12, font: 'cjk-bold' as const },
+          { text: '第二章 活力排的兴起以及众召会的相调', x: 72, y: 620, fontSize: 12, font: 'cjk-bold' as const },
+        ],
+      },
+      {
+        ops: [
+          { text: '第三章 从大学校园得扩增并且有活力', x: 72, y: 720, fontSize: 12, font: 'cjk-bold' as const },
+          { text: '第四章 鉴于世界局势顾到主的工作', x: 72, y: 690, fontSize: 12, font: 'cjk-bold' as const },
+        ],
+      },
+      {
+        ops: [
+          { text: '第一章 留在生命里并看见神经纶的异象', x: 120, y: 720, fontSize: 16, font: 'cjk-bold' as const },
+          { text: '回目錄 下一篇', x: 220, y: 685, fontSize: 11, font: 'cjk' as const },
+          { text: '最近几个月，我在我的职事里有一个大的转弯，就是强调生命与一。', x: 72, y: 640, fontSize: 12, font: 'cjk' as const },
+          { text: '基督的身体是不可分的。我们若制造分裂就不是在生命里的人。', x: 72, y: 615, fontSize: 12, font: 'cjk' as const },
+        ],
+      },
+    ];
+
+    const pdfBytes = buildPdfBytes(pages);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'no-leader-toc.pdf'), undefined, {
+      category: 'prose',
+    });
+
+    const p12 = doc.blocks.filter((b) => b.pageNumber === 1 || b.pageNumber === 2);
+    expect(p12.length).toBeGreaterThanOrEqual(6);
+    expect(p12.every((b) => b.role === 'toc' && b.skipped)).toBe(true);
+
+    const p3Active = doc.blocks.filter((b) => b.pageNumber === 3 && !b.skipped);
+    expect(p3Active.some((b) => b.text.includes('第一章') && (b.role === 'heading' || b.role === 'numbered'))).toBe(true);
+    expect(p3Active.some((b) => b.text.includes('强调生命与一'))).toBe(true);
+    expect(p3Active.some((b) => b.text.includes('回目錄'))).toBe(false);
+    expect(doc.blocks.some((b) => b.pageNumber === 3 && b.role === 'noise' && b.skipped && b.text.includes('回目錄'))).toBe(true);
   });
 
   it('條列項首強制分段、h3 書名 fallback、中文段首縮排與標點跨行不插空白', async () => {

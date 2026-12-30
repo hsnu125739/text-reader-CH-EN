@@ -3,6 +3,7 @@ import {
   BIBLE_FULL_NAME_TO_ABBR,
   isValidBibleChapter,
   parseChineseNumber,
+  SIMPLIFIED_BOOK_ABBR_TO_TRAD,
 } from './features';
 
 /** 純裝飾分隔線（= - * _ ~ ─ ━ • · 等符號組成） */
@@ -36,7 +37,7 @@ export const FOOTNOTE_RE = /\[\s*(?:[註注]\s*)?\d+\s*\]/g;
 
 /** 常見中文與英文章節標題樣式 */
 export const CHAPTER_HEADING_RE =
-  /^(?:第.{1,5}[部篇卷章節回]|Chapter\s+\d+|Part\s+\d+|[一二三四五六七八九十百]+[、.]|\d+(?:\.\d+)*\s+\S)/i;
+  /^(?:第.{1,5}[部篇卷章節节回]|Chapter\s+\d+|Part\s+\d+|[一二三四五六七八九十百]+[、.]|\d+(?:\.\d+)*\s+\S)/i;
 
 /**
  * 判斷是否為純裝飾分隔線（例如 `---`、`===`、`────`）。
@@ -47,6 +48,37 @@ export function isDecorativeSeparator(text: string): boolean {
   return DECORATIVE_LINE_RE.test(trimmed);
 }
 
+/** 獨立目錄標題行（支援繁簡中文與英文） */
+const TOC_HEADING_RE = /^(?:目\s*[錄录]|table\s+of\s+contents|contents)$/i;
+
+/** 網頁列印殘留導覽列詞彙 */
+const NAV_TOKEN_SET = new Set([
+  '上一篇',
+  '下一篇',
+  '上一章',
+  '下一章',
+  '上一節',
+  '上一节',
+  '下一節',
+  '下一节',
+  '上一頁',
+  '上一页',
+  '下一頁',
+  '下一页',
+  '回目錄',
+  '回目录',
+  '返回目錄',
+  '返回目录',
+  '回首頁',
+  '回首页',
+  'prev',
+  'previous',
+  'next',
+  'home',
+  'contents',
+]);
+const NAV_SPLIT_RE = /[\s|｜/／·•・>＞<＜\-–—]+/;
+
 /**
  * 判斷是否為目錄點狀／刪節號導引線接頁碼行。
  */
@@ -54,6 +86,28 @@ export function isTocLeaderLine(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 200) return false;
   return TOC_LEADER_RE.test(trimmed);
+}
+
+/**
+ * 判斷是否為獨立的目錄標題行（如「目錄」「目录」「Table of Contents」）。
+ */
+export function isTocHeadingLine(text: string): boolean {
+  return TOC_HEADING_RE.test(text.trim());
+}
+
+/**
+ * 判斷是否為網頁列印轉 PDF 殘留的純導覽列（如「上一篇 回目錄 下一篇」「回目錄 下一篇」）。
+ */
+export function isNavLinkLine(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 40) return false;
+  const tokens = trimmed
+    .split(NAV_SPLIT_RE)
+    .map((t) => t.toLowerCase())
+    .filter(Boolean);
+  if (tokens.length === 0) return false;
+  if (!tokens.every((t) => NAV_TOKEN_SET.has(t))) return false;
+  return tokens.some((t) => t !== 'contents');
 }
 
 /**
@@ -246,7 +300,17 @@ const COLON_ONLY_BOOK_NAMES: Record<string, string> = {
   約一: '約翰一書',
   約二: '約翰二書',
   約三: '約翰三書',
+  约一: '約翰一書',
+  约二: '約翰二書',
+  约三: '約翰三書',
 };
+
+// 由 SIMPLIFIED_BOOK_ABBR_TO_TRAD 掛載簡體書卷簡稱至對應中文全名（避免重複維護兩張表）
+for (const [simp, trad] of Object.entries(SIMPLIFIED_BOOK_ABBR_TO_TRAD)) {
+  if (BIBLE_BOOK_FULL_NAMES[trad] !== undefined) {
+    BIBLE_BOOK_FULL_NAMES[simp] = BIBLE_BOOK_FULL_NAMES[trad];
+  }
+}
 
 export const COLON_BOOK_FULL_NAMES: Record<string, string> = {
   ...COLON_ONLY_BOOK_NAMES,
@@ -273,14 +337,14 @@ export const BIBLE_VERSE_LINE_RE = new RegExp(
 
 /** 判斷單段是否為純聖經引用出處片段（如「參約七 17～18」「四 34」「12」「18～20」「3～6 節」） */
 const CITATION_SEGMENT_RE = new RegExp(
-  `^(?:[參見]?\\s*(?:${BIBLE_BOOK_ABBR_PATTERN})?\\s*[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?(?:\\s+[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?)?(?:\\s*[～~\\-－]\\s*(?:[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?(?:\\s+[一二三四五六七八九十百零\\d]+)?))?(?:\\s*[章節上下中])?)$`
+  `^(?:[參参見见]?\\s*(?:${BIBLE_BOOK_ABBR_PATTERN})?\\s*[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?(?:\\s+[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?)?(?:\\s*[～~\\-－]\\s*(?:[一二三四五六七八九十百零\\d]+(?:\\s*[:：]\\s*\\d+)?(?:\\s+[一二三四五六七八九十百零\\d]+)?))?(?:\\s*[章節节上下中])?)$`
 );
 
 const HAS_BOOK_AND_NUM_RE = new RegExp(
   `(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零\\d]`
 );
 export const HAS_CITATION_CUE_RE = new RegExp(
-  `(?:${BIBLE_BOOK_ABBR_PATTERN})|[一二三四五六七八九十百零]+\\s*\\d+|\\d+\\s*[:：]\\s*\\d+|[～~\\-－節]`
+  `(?:${BIBLE_BOOK_ABBR_PATTERN})|[一二三四五六七八九十百零]+\\s*\\d+|\\d+\\s*[:：]\\s*\\d+|[～~\\-－節节]`
 );
 
 export const TRAILING_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!]?)$/;
@@ -288,7 +352,7 @@ export const INLINE_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。
 export const PAREN_CITATION_RE = /[（(]([^（）()]+?)[）)]([，,。；;：:？?！!]?)/g;
 const SPEAKABLE_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFFA-Za-z0-9]/;
 
-const REF_LEFT_BOUNDARY = '[\\s（(「『—─━－，,、；;：:參見]';
+const REF_LEFT_BOUNDARY = '[\\s（(「『—─━－，,、；;：:參参見见]';
 /** 全名＋冒號章節（如「參看羅馬書8:28」「詩篇23:1」，全名為無歧義專名故不要求左邊界） */
 export const FULL_COLON_BIBLE_REF_RE = new RegExp(
   `(${FULL_BOOK_NAME_PATTERN})\\s*(\\d+)\\s*[:：]\\s*(\\d+)(?:\\s*[～~\\-－]\\s*(?:(\\d+)\\s*[:：]\\s*)?(\\d+))?(\\s*[上下中](?![\\u4E00-\\u9FFF]))?`,
@@ -299,18 +363,18 @@ export const COLON_BIBLE_REF_RE = new RegExp(
   'g'
 );
 const VERSE_RANGE_SUFFIX =
-  '(?:\\s*[～~\\-－]\\s*\\d+)?(?:\\s*(?:節(?:\\s*[上下中](?![\\u4E00-\\u9FFF]))?|[上下中](?![\\u4E00-\\u9FFF])))?';
+  '(?:\\s*[～~\\-－]\\s*\\d+)?(?:\\s*(?:[節节](?:\\s*[上下中](?![\\u4E00-\\u9FFF]))?|[上下中](?![\\u4E00-\\u9FFF])))?';
 const CH_VERSE_SEG_SOURCE = `(?:(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*)?[一二三四五六七八九十百零]+\\s*\\d+${VERSE_RANGE_SUFFIX}|\\d+${VERSE_RANGE_SUFFIX}`;
 export const CH_VERSE_RUN_RE = new RegExp(
-  `(^|${REF_LEFT_BOUNDARY})((?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零]+\\s*\\d+${VERSE_RANGE_SUFFIX}(?:\\s*[，,、]\\s*(?:[參見]\\s*)?(?:${CH_VERSE_SEG_SOURCE}))*)`,
+  `(^|${REF_LEFT_BOUNDARY})((?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零]+\\s*\\d+${VERSE_RANGE_SUFFIX}(?:\\s*[，,、]\\s*(?:[參参見见]\\s*)?(?:${CH_VERSE_SEG_SOURCE}))*)`,
   'g'
 );
 const CH_VERSE_PART_RE = new RegExp(
-  `^((?:[參見]\\s*)?)(?:(${BIBLE_BOOK_ABBR_PATTERN})\\s*)?(?:([一二三四五六七八九十百零]+)\\s*)?(\\d+)(?:\\s*[～~\\-－]\\s*(\\d+))?(\\s*節)?(\\s*[上下中])?$`
+  `^((?:[參参見见]\\s*)?)(?:(${BIBLE_BOOK_ABBR_PATTERN})\\s*)?(?:([一二三四五六七八九十百零]+)\\s*)?(\\d+)(?:\\s*[～~\\-－]\\s*(\\d+))?(\\s*[節节])?(\\s*[上下中])?$`
 );
 
 export function getBibleUnit(book: string): '篇' | '章' {
-  return book === '詩' || book === '詩篇' ? '篇' : '章';
+  return book === '詩' || book === '诗' || book === '詩篇' ? '篇' : '章';
 }
 
 export function isPureCitationList(raw: string): boolean {

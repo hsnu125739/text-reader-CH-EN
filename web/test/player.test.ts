@@ -368,4 +368,49 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     expect(h.lastState().sleepTimer).toBe('off');
     h.player.destroy();
   });
+
+  it('在 await TTS 前同步解鎖 <audio>，且靜音解鎖的 ended 事件不會誤跳下一句', async () => {
+    let resolveTts!: (res: TtsResponse) => void;
+    const h = createHarness({
+      settings: { prefetchCount: 0 },
+      synthesizeTts: async () =>
+        new Promise<TtsResponse>((resolve) => {
+          resolveTts = resolve;
+        }),
+    });
+    const doc = makeDoc({
+      id: 'd-unlock',
+      blocks: [{ id: 'b-1', order: 0, role: 'body', ruleRole: 'body', text: 'x', skipped: false }],
+      sentences: [
+        { id: 's-0', blockId: 'b-1', index: 0, text: '第一句。', lang: 'zh', role: 'body', isBlockEnd: false, estimatedSeconds: 1 },
+        { id: 's-1', blockId: 'b-1', index: 1, text: '第二句。', lang: 'zh', role: 'body', isBlockEnd: true, estimatedSeconds: 1 },
+      ],
+    });
+
+    h.player.setDocument(doc);
+    const p = h.player.playFrom(0);
+
+    // 尚未 await TTS 回應前，已同步設定靜音 WAV 並呼叫 play()
+    expect(h.audio.src.startsWith('data:audio/wav;base64,')).toBe(true);
+    expect(h.audio.paused).toBe(false);
+
+    // 解鎖期間觸發 ended 不可跳至第 1 句
+    h.audio.triggerEnded();
+    expect(h.lastState().currentIndex).toBe(0);
+
+    await h.flush();
+    // 真實音訊回來後順利切換並播放
+    resolveTts({
+      blob: new Blob(['ok'], { type: 'audio/mpeg' }),
+      mimeType: 'audio/mpeg',
+      charsCharged: 4,
+      tierRemaining: 99,
+    });
+    await p;
+    expect(h.audio.src.startsWith('blob:')).toBe(true);
+    expect(h.lastState().currentIndex).toBe(0);
+    expect(h.lastState().isPlaying).toBe(true);
+    expect(h.lastState().errorMessage).toBeNull();
+    h.player.destroy();
+  });
 });

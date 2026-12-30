@@ -14,6 +14,8 @@ import {
   BIBLE_VERSE_LINE_RE,
   CHAPTER_HEADING_RE,
   collapseCjkSpaces,
+  isNavLinkLine,
+  isTocHeadingLine,
   isTocLeaderLine,
 } from '../core/cleaner';
 import { LOW_CONFIDENCE_THRESHOLD } from '../core/confidence';
@@ -1177,6 +1179,7 @@ function markHeaderFooterAndPageNumbers(
     if (
       isStandalonePageNumber(line.text, line.band, line.layout) ||
       isTocLeaderLine(line.text) ||
+      isNavLinkLine(line.text) ||
       extraNoise?.(line.text)
     ) {
       line.isNoise = true;
@@ -1930,7 +1933,11 @@ function assembleBlocks(
           (line.layout === 'horizontal' && prevLine.colId === 1 && line.colId === 2)
         : true);
 
-    // 標題、段首標記（（一）、（副）、(二)...）與正文不合併
+    // 標題、目錄標題、章節條目、段首標記與正文不合併
+    const isTocOrChapterBoundary =
+      isTocHeadingLine(current.text) ||
+      isTocHeadingLine(line.text) ||
+      CHAPTER_HEADING_RE.test(line.text.trim());
     if (current.role !== 'body' || lineRole !== 'body' || isSectionStart) {
       const headingMaxLen =
         current.isBoldPromotedHeading || isBoldPromotedHeading ? SLIDE_BOLD_HEADING_MAX_LEN : 60;
@@ -1942,6 +1949,7 @@ function assembleBlocks(
           hasSlideAlignmentShift(prevLine, line));
       if (
         !isSectionStart &&
+        !isTocOrChapterBoundary &&
         !hadPendingNoise &&
         !blockedSlideHeadingMerge &&
         current.role === lineRole &&
@@ -1976,7 +1984,8 @@ function assembleBlocks(
     const prevLineFilled = isLineFilled(prevLine);
     const prevEndedSentence = STRICT_SENTENCE_END_RE.test(prevLine.text.trimEnd());
 
-    const isListStart = LIST_ITEM_START_RE.test(line.text.trim());
+    const isListStart =
+      LIST_ITEM_START_RE.test(line.text.trim()) || isTocOrChapterBoundary;
     const canBridgeNoise =
       policy.mergeAcrossNoise && hadPendingNoise && (prevLineFilled || !prevEndedSentence);
 

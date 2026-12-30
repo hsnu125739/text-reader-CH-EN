@@ -7,6 +7,7 @@ import type {
 } from '@reader/shared';
 import {
   BIBLE_VERSE_LINE_RE,
+  CHAPTER_HEADING_RE,
   cleanTextForSpeech,
   collapseCjkSpaces,
   HAS_CITATION_CUE_RE,
@@ -17,8 +18,10 @@ import {
   isCopyrightLineNoise,
   isDecorativeSeparator,
   isMusicalNotationNoise,
+  isNavLinkLine,
   isPureCitationList,
   isSheetMusicMetaLine,
+  isTocHeadingLine,
   isTocLeaderLine,
   stripBulletPrefix,
 } from './cleaner';
@@ -291,21 +294,96 @@ export function ensureBibleHeadingSpaces(
 /**
  * 宣告式區塊規則註冊表：先套用全部 'common' 規則，再依類別套用專屬規則。
  */
+function toTocBlock(block: TextBlock): TextBlock {
+  const next: TextBlock = {
+    ...block,
+    role: 'toc' as BlockRole,
+    ruleRole: 'toc' as BlockRole,
+    skipped: true,
+  };
+  delete next.level;
+  delete next.ruleLevel;
+  delete next.numbering;
+  return next;
+}
+
+/**
+ * 偵測以「目錄 / 目录 / Table of Contents」開頭的無點線／無頁碼目錄區段（可跨頁）。
+ * 遇重複出現的章節序號即視為正文開始並立即停止，避免誤標正文第一章。
+ */
+export function markTocSections(blocks: TextBlock[]): TextBlock[] {
+  let out: TextBlock[] | null = null;
+  for (let i = 0; i < blocks.length; i++) {
+    const start = blocks[i];
+    if (start.role === 'noise' || !isTocHeadingLine(start.text)) continue;
+
+    const tocIndices: number[] = [i];
+    const seenKeys = new Set<string>();
+    let itemCount = 0;
+    let lastWasItem = false;
+
+    for (let j = i + 1; j < blocks.length; j++) {
+      const b = blocks[j];
+      if (b.role === 'noise') continue;
+      if (b.role === 'toc') {
+        tocIndices.push(j);
+        itemCount++;
+        lastWasItem = true;
+        continue;
+      }
+      const trimmed = b.text.trim();
+      if (!trimmed || trimmed.length > 100 || /[。！？!?]$/.test(trimmed)) break;
+
+      const chMatch = CHAPTER_HEADING_RE.exec(trimmed);
+      if (chMatch) {
+        const key = chMatch[0].replace(/\s+/g, '').toLowerCase();
+        if (seenKeys.has(key)) break;
+        seenKeys.add(key);
+        tocIndices.push(j);
+        itemCount++;
+        lastWasItem = true;
+        continue;
+      }
+
+      // 目錄標題後可容忍 1 行無句末標點的書名／副標題
+      if (itemCount === 0 && tocIndices.length === 1 && trimmed.length <= 40) {
+        tocIndices.push(j);
+        lastWasItem = false;
+        continue;
+      }
+      // 容忍單行超長目錄條目的短折行續接（最多 1 行）
+      if (lastWasItem && trimmed.length <= 12) {
+        tocIndices.push(j);
+        lastWasItem = false;
+        continue;
+      }
+      break;
+    }
+
+    if (itemCount >= 2) {
+      if (!out) out = [...blocks];
+      for (const idx of tocIndices) {
+        out[idx] = toTocBlock(out[idx]);
+      }
+      i = tocIndices[tocIndices.length - 1];
+    }
+  }
+  return out ?? blocks;
+}
+
 export const BLOCK_RULES: readonly BlockRule[] = [
   {
     id: 'common.toc-leader',
     description: '將目錄點狀／刪節號導引線接頁碼區塊標記為 toc 角色並預設略過',
     appliesTo: 'common',
     apply: (blocks) =>
-      blocks.map((block) => {
-        if (block.role === 'toc' || !isTocLeaderLine(block.text)) return block;
-        return {
-          ...block,
-          role: 'toc' as BlockRole,
-          ruleRole: 'toc' as BlockRole,
-          skipped: true,
-        };
-      }),
+      blocks.map((block) => (block.role === 'toc' || !isTocLeaderLine(block.text) ? block : toTocBlock(block))),
+  },
+  {
+    id: 'common.web-nav-noise',
+    description: '過濾網頁列印殘留的「上一篇／回目錄／下一篇」純導覽列',
+    appliesTo: 'common',
+    apply: (blocks) => markNoiseWhere(blocks, isNavLinkLine),
   },
   {
     id: 'common.decorative-and-empty',
@@ -468,6 +546,7 @@ export function applyRulesForCategory(
   for (const rule of getRulesForCategory(category, features)) {
     current = rule.apply(current);
   }
+  current = markTocSections(current);
   return current.map((block, index) => ({
     ...block,
     id: block.id || `b-${String(index + 1).padStart(3, '0')}`,
@@ -501,7 +580,7 @@ export function applyRulesForBlocksByPage(
     }
     out.push(...current);
   }
-  return out.map((block, index) => ({
+  return markTocSections(out).map((block, index) => ({
     ...block,
     id: block.id || `b-${String(index + 1).padStart(3, '0')}`,
     order: index,

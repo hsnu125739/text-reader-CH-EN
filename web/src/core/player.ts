@@ -54,8 +54,16 @@ export interface PlayerAdapters {
   mediaSession: MediaSession | null;
 }
 
+// 8-sample 靜音 WAV（8kHz 16-bit mono），於 user gesture 內同步解鎖單一 <audio> 元素
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
+}
+
+function isNotAllowedError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'NotAllowedError';
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -111,6 +119,9 @@ function sameSpeechOptions(
 }
 
 function formatError(err: unknown): string {
+  if (isNotAllowedError(err)) {
+    return '瀏覽器阻擋自動播放，請再點一次播放鍵。';
+  }
   if (err instanceof ApiClientError) {
     if (err.code === 'QUOTA_EXCEEDED') return err.message;
     if (err.code === 'UNAUTHORIZED') return '通行碼已失效，請重新解鎖。';
@@ -133,6 +144,8 @@ export class ReaderPlayer {
   private onCacheChange: ((documentId: string) => void) | null = null;
 
   private activeBlobUrl: string | null = null;
+  private audioUnlocked = false;
+  private unlocking = false;
   private generation = 0;
   private inFlight = new Map<string, { promise: Promise<Blob>; controller: AbortController }>();
   private sleepInterval: number | null = null;
@@ -175,6 +188,7 @@ export class ReaderPlayer {
   }
 
   private handlePause = (): void => {
+    if (this.unlocking) return;
     if (this.state.isPlaying && !this.state.isLoading && !this.audio.ended) {
       this.patchState({ isPlaying: false });
       this.updateMediaSessionState('paused');
@@ -182,11 +196,29 @@ export class ReaderPlayer {
   };
 
   private handlePlay = (): void => {
+    if (this.unlocking) return;
     if (!this.state.isLoading) {
       this.patchState({ isPlaying: true });
       this.updateMediaSessionState('playing');
     }
   };
+
+  private unlockAudio(): void {
+    if (this.audioUnlocked || this.unlocking) return;
+    this.unlocking = true;
+    this.audio.src = SILENT_WAV_DATA_URI;
+    const p = this.audio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(
+        () => {
+          this.audioUnlocked = true;
+        },
+        () => {
+          // 忽略被後續真實音訊中斷或尚未獲得手勢的錯誤
+        }
+      );
+    }
+  }
 
   private patchState(partial: Partial<PlayerState>): void {
     this.state = { ...this.state, ...partial };
@@ -225,6 +257,7 @@ export class ReaderPlayer {
 
     this.generation++;
     this.abortAllInFlight();
+    this.unlocking = false;
     this.audio.pause();
     this.revokeBlobUrl();
     this.clearSleepTimer();
@@ -284,6 +317,7 @@ export class ReaderPlayer {
 
     const gen = ++this.generation;
     this.abortAllInFlight();
+    this.unlocking = false;
     this.audio.pause();
     this.revokeBlobUrl();
 
@@ -299,6 +333,8 @@ export class ReaderPlayer {
     });
     this.onProgress(this.doc.id, clamped);
     this.updateMediaSessionMetadata();
+    // 須在第一個 await 前同步呼叫，避免等待 TTS 後遺失 user gesture 導致 NotAllowedError
+    this.unlockAudio();
 
     try {
       const blob = await this.fetchSentenceAudio(
@@ -309,10 +345,12 @@ export class ReaderPlayer {
       if (gen !== this.generation) return;
 
       const url = this.adapters.createObjectURL(blob);
+      this.unlocking = false;
       this.activeBlobUrl = url;
       this.audio.src = url;
       this.audio.playbackRate = this.settings.playbackRate;
       await this.audio.play();
+      this.audioUnlocked = true;
 
       if (gen !== this.generation) return;
       this.patchState({ isLoading: false, isPlaying: true });
@@ -320,6 +358,8 @@ export class ReaderPlayer {
       this.prefetchNext(this.doc, clamped, gen);
     } catch (err) {
       if (gen !== this.generation || isAbortError(err)) return;
+      if (isNotAllowedError(err)) this.audioUnlocked = false;
+      this.unlocking = false;
       this.revokeBlobUrl();
       this.patchState({
         isLoading: false,
@@ -349,6 +389,7 @@ export class ReaderPlayer {
   pause(): void {
     this.generation++;
     this.abortAllInFlight();
+    this.unlocking = false;
     this.audio.pause();
     this.patchState({ isPlaying: false, isLoading: false });
     this.updateMediaSessionState('paused');
@@ -423,7 +464,7 @@ export class ReaderPlayer {
   }
 
   private handleEnded = (): void => {
-    if (!this.doc) return;
+    if (this.unlocking || !this.doc) return;
     const nextIdx = this.state.currentIndex + 1;
     if (nextIdx >= this.doc.sentences.length) {
       this.patchState({ isPlaying: false, isLoading: false });
@@ -453,7 +494,7 @@ export class ReaderPlayer {
   };
 
   private handleAudioError = (): void => {
-    if (!this.state.isPlaying) return;
+    if (this.unlocking || !this.state.isPlaying) return;
     this.patchState({
       isPlaying: false,
       isLoading: false,

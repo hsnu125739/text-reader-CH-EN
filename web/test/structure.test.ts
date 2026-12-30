@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { TextBlock } from '@reader/shared';
+import { applyRulesForBlocksByPage } from '../src/core/rule-registry';
 import {
   analyzeNumberingHierarchy,
   assignHeadingLevels,
@@ -425,5 +427,57 @@ describe('M1 層次確認引擎（hierarchy.ts）', () => {
       'ALPHA_LOWER',
     ]);
     expect(edgeParsed[5]?.value).toBe(9);
+  });
+
+  it('跨頁無點線目錄區段與網頁導覽列：目錄頁標記 toc 並於正文第一章重複時停止，導覽列標記 noise', () => {
+    const mk = (id: string, text: string, pageNumber: number, role: TextBlock['role'] = 'heading'): TextBlock => ({
+      id,
+      order: 0,
+      role,
+      ruleRole: role,
+      level: role === 'heading' ? 2 : undefined,
+      ruleLevel: role === 'heading' ? 2 : undefined,
+      text,
+      pageNumber,
+      skipped: false,
+    });
+    const raw: TextBlock[] = [
+      mk('t0', '目录', 1),
+      mk('t1', '南加州长老同工聚会', 1),
+      mk('t2', '第一章 留在生命里并看见神经纶的异象，以蒙保守在主的恢复中', 1),
+      mk('t3', '第十六章 借着在话里劳苦而预备自己为主说话，并借着迫切和不住地祷告', 1),
+      mk('t4', '得着活力', 1, 'body'),
+      mk('t5', '第十八章 供应主恢复主要项目的重点，认识自己，有活力，并且顾到基督', 2),
+      mk('t6', '的身体', 2, 'body'),
+      mk('t7', '第二十七章 有负担为着主的权益、建立活力排、并训练圣徒顾到召会的需', 2),
+      mk('t8', '要', 2, 'body'),
+      // 正文第 3 頁：第一章重複出現，必須立即停止目錄標記！
+      mk('c1', '第一章 留在生命里并看见神经纶的异象，以蒙保守在主的恢复中', 3),
+      mk('nav1', '回目錄 下一篇', 3, 'body'),
+      mk('p1', '上一篇我們討論了生命的救恩。', 3, 'body'),
+      mk('c2', '第二章 活力排的兴起', 9),
+      mk('nav2', '上一篇 回目錄 下一篇', 9, 'body'),
+    ];
+
+    const out = applyRulesForBlocksByPage(raw, 'prose', { 1: 'prose', 2: 'prose', 3: 'prose', 9: 'prose' });
+    const byId = new Map(out.map((b) => [b.id, b]));
+
+    for (const id of ['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8']) {
+      expect(byId.get(id)?.role).toBe('toc');
+      expect(byId.get(id)?.skipped).toBe(true);
+      expect(byId.get(id)?.level).toBeUndefined();
+    }
+    // 正文第一章、第二章與一般段落必須完整保留
+    expect(byId.get('c1')?.role).toBe('heading');
+    expect(byId.get('c1')?.skipped).toBe(false);
+    expect(byId.get('p1')?.role).toBe('body');
+    expect(byId.get('p1')?.skipped).toBe(false);
+    expect(byId.get('c2')?.role).toBe('heading');
+    expect(byId.get('c2')?.skipped).toBe(false);
+    // 網頁導覽列必須標記 noise 並跳過
+    expect(byId.get('nav1')?.role).toBe('noise');
+    expect(byId.get('nav1')?.skipped).toBe(true);
+    expect(byId.get('nav2')?.role).toBe('noise');
+    expect(byId.get('nav2')?.skipped).toBe(true);
   });
 });

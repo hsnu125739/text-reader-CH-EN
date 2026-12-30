@@ -2975,4 +2975,24 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     );
     expect(ctxPartial[0].samples[0]).toContain('【#1】我們著實看見光。【#2】');
   });
+
+  it('簡體聖經書卷簡稱支援偵測、展開、篇/章單位與越界章數攔截', () => {
+    expect(expandBibleReferencesForSpeech('（罗五 10。）')).toBe('（羅馬書五章10節。）');
+    expect(expandBibleReferencesForSpeech('（林后三 17~18）')).toBe('（哥林多後書三章17到18節）');
+    expect(expandBibleReferencesForSpeech('（约一 4）')).toBe('（約翰福音一章4節）');
+    expect(expandBibleReferencesForSpeech('（约一 1:9）')).toBe('（約翰一書1章9節）');
+    expect(expandBibleReferencesForSpeech('（约壹一 9。）')).toBe('（約翰壹書一章9節。）');
+    expect(expandBibleReferencesForSpeech('（启二 7）')).toBe('（啟示錄二章7節）');
+    expect(expandBibleReferencesForSpeech('（诗 23:1）')).toBe('（詩篇23篇1節）');
+    expect(expandBibleReferencesForSpeech('（参约十四 6。）')).toBe('（参約翰福音十四章6節。）');
+    expect(isValidBibleChapter('罗', 16)).toBe(true);
+    expect(isValidBibleChapter('罗', 99)).toBe(false);
+    expect(expandBibleReferencesForSpeech('（罗99:1）')).toBe('（罗99:1）');
+    expect(
+      detectDocumentFeatures(
+        [{ id: 'b1', order: 0, role: 'body', ruleRole: 'body', text: '（罗五 10。）（约一 4）', skipped: false }],
+        'prose'
+      )
+    ).toContain('bible_refs');
+  });
 });

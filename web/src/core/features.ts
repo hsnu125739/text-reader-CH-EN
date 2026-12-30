@@ -77,7 +77,43 @@ export const BIBLE_BOOK_MAX_CHAPTERS: Record<string, number> = {
   約三: 1,
 };
 
-const COLON_ONLY_ABBRS = new Set(['約一', '約二', '約三']);
+/** 簡體中文聖經書卷簡稱對應繁體標準簡稱（單一真相來源，供章數驗證與朗讀展開共用） */
+export const SIMPLIFIED_BOOK_ABBR_TO_TRAD: Record<string, string> = {
+  创: '創',
+  书: '書',
+  诗: '詩',
+  传: '傳',
+  赛: '賽',
+  结: '結',
+  弥: '彌',
+  鸿: '鴻',
+  该: '該',
+  亚: '亞',
+  玛: '瑪',
+  约: '約',
+  罗: '羅',
+  林后: '林後',
+  帖后: '帖後',
+  提后: '提後',
+  门: '門',
+  来: '來',
+  彼后: '彼後',
+  约壹: '約壹',
+  约贰: '約貳',
+  约叁: '約參',
+  约参: '約參',
+  犹: '猶',
+  启: '啟',
+  约一: '約一',
+  约二: '約二',
+  约三: '約三',
+};
+
+const COLON_ONLY_ABBRS = new Set(['約一', '約二', '約三', '约一', '约二', '约三']);
+
+for (const [simp, trad] of Object.entries(SIMPLIFIED_BOOK_ABBR_TO_TRAD)) {
+  BIBLE_BOOK_MAX_CHAPTERS[simp] = BIBLE_BOOK_MAX_CHAPTERS[trad];
+}
 
 /** 聖經 66 卷繁體中文全名對應簡稱（供全名冒號格式如「羅馬書8:28」「詩篇23:1」驗證章數上限） */
 export const BIBLE_FULL_NAME_TO_ABBR: Record<string, string> = {
@@ -241,7 +277,7 @@ const ZH_CHAPTER_ABBR_PATTERN = Object.keys(BIBLE_BOOK_MAX_CHAPTERS)
   .sort((a, b) => b.length - a.length)
   .join('|');
 
-const REF_LEFT_BOUNDARY = '[\\s（(「『—─━－，,、；;：:參見]';
+const REF_LEFT_BOUNDARY = '[\\s（(「『—─━－，,、；;：:參参見见]';
 const DETECT_FULL_COLON_REF_RE = new RegExp(
   `(${FULL_BOOK_NAME_PATTERN})\\s*(\\d+)\\s*[:：]\\s*(\\d+)(?:\\s*[～~\\-－]\\s*(?:(\\d+)\\s*[:：]\\s*)?\\d+)?`,
   'g'
