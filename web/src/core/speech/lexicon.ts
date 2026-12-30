@@ -41,6 +41,14 @@ export const BUILTIN_LEXICON: readonly LexiconEntry[] = [
     note: '「重」讀 zhòng',
     source: 'builtin',
   },
+  {
+    id: 'builtin:xiangtiao',
+    match: '相調',
+    action: 'replace',
+    value: '相條',
+    note: '「調」讀 tiáo',
+    source: 'builtin',
+  },
 ];
 
 function entryMatchesScope(
