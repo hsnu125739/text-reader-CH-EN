@@ -606,6 +606,61 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(doc.blocks.some((b) => b.pageNumber === 3 && b.role === 'noise' && b.skipped && b.text.includes('回目錄'))).toBe(true);
   });
 
+  it('同字級無粗體章標題、內文導覽列與短行副標各自獨立切塊且不跨頁誤黏不滿行短行', async () => {
+    const pages = [
+      {
+        ops: [
+          { text: '第一章 留在生命里并看见神经纶的异象，以蒙保守在主的恢复中', x: 102, y: 706, fontSize: 14, font: 'cjk' as const },
+          { text: '回目錄 下一篇', x: 243, y: 664, fontSize: 11, font: 'cjk' as const },
+          { text: '强调生命与一', x: 72, y: 634, fontSize: 14, font: 'cjk' as const },
+          { text: '最近几个月，我在我的职事里有一个大的转弯，就是强调生命与一。圣经启示', x: 72, y: 603, fontSize: 14, font: 'cjk' as const },
+          { text: '一位神、一位基督、一个成为肉体，以及一个基督的身体和神的召会。', x: 72, y: 582, fontSize: 14, font: 'cjk' as const },
+          { text: '里的人。', x: 72, y: 561, fontSize: 14, font: 'cjk' as const },
+          { text: '相反的，我们若是在生命里的人，就不可能制造任何一种分裂。', x: 72, y: 530, fontSize: 14, font: 'cjk' as const },
+        ],
+      },
+      // 跨頁不滿行短行 + 頁尾頁碼：應切開而非黏進下一頁
+      {
+        ops: [
+          { text: '第二章 活力排的实行与相调', x: 180, y: 706, fontSize: 14, font: 'cjk' as const },
+          { text: '最近几个月，我在我的职事里有一个大的转弯，就是强调生命与一。圣经启示', x: 72, y: 660, fontSize: 14, font: 'cjk' as const },
+          { text: '一位神、一位基督、一个成为肉体，以及一个基督的身体和神的召会。', x: 72, y: 639, fontSize: 14, font: 'cjk' as const },
+          { text: '神在生命里的救恩', x: 72, y: 120, fontSize: 14, font: 'cjk' as const },
+          { text: '2', x: 300, y: 36, fontSize: 10 },
+        ],
+      },
+      {
+        ops: [
+          { text: '新约圣经启示，神的救恩有两方面：救赎和在生命里的救恩。', x: 72, y: 706, fontSize: 14, font: 'cjk' as const },
+          { text: '3', x: 300, y: 36, fontSize: 10 },
+        ],
+      },
+    ];
+
+    const pdfBytes = buildPdfBytes(pages);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'same-size-chapter.pdf'), undefined, {
+      category: 'prose',
+    });
+
+    const p1 = doc.blocks.filter((b) => b.pageNumber === 1);
+    expect(p1.map((b) => ({ role: b.role, skipped: b.skipped, text: b.text.slice(0, 6) }))).toEqual([
+      { role: 'numbered', skipped: false, text: '第一章 留在' },
+      { role: 'noise', skipped: true, text: '回目錄 下一' },
+      { role: 'body', skipped: false, text: '强调生命与一' },
+      { role: 'body', skipped: false, text: '最近几个月，' },
+      { role: 'body', skipped: false, text: '相反的，我们' },
+    ]);
+
+    const p23Active = doc.blocks.filter((b) => (b.pageNumber === 2 || b.pageNumber === 3) && !b.skipped);
+    expect(p23Active.map((b) => b.text)).toEqual([
+      '第二章 活力排的实行与相调',
+      '最近几个月，我在我的职事里有一个大的转弯，就是强调生命与一。圣经启示一位神、一位基督、一个成为肉体，以及一个基督的身体和神的召会。',
+      '神在生命里的救恩',
+      '新约圣经启示，神的救恩有两方面：救赎和在生命里的救恩。',
+    ]);
+    expect(['heading', 'numbered']).toContain(p23Active[0].role);
+  });
+
   it('條列項首強制分段、h3 書名 fallback、中文段首縮排與標點跨行不插空白', async () => {
     const pdfBytes = buildPdfBytes([
       {

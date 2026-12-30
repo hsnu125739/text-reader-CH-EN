@@ -1613,13 +1613,16 @@ function assembleBlocks(
     ) {
       return true;
     }
-    // 非滿行置中區塊與明確偏左區塊切換
-    const prevNarrowCentered = prev.width < pw * 0.65 && isSlideCenteredLine(prev);
-    const currNarrowCentered = curr.width < pw * 0.65 && isSlideCenteredLine(curr);
-    const prevCenter = prev.x + prev.width / 2;
-    const currCenter = curr.x + curr.width / 2;
-    if (prevNarrowCentered && !isSlideCenteredLine(curr) && currCenter < pw * 0.42) return true;
-    if (currNarrowCentered && !isSlideCenteredLine(prev) && prevCenter < pw * 0.42) return true;
+    // 置中行與明確偏左區塊切換（寬度 >= 65% 時需左右留白對稱，避免誤傷 2 字首行縮排滿行接左對齊短行）
+    const indentGap = Math.max(prev.fontSize, curr.fontSize) * 1.5;
+    const isStrongCentered = (line: PageLine): boolean =>
+      isSlideCenteredLine(line) &&
+      (line.width < pw * 0.65 ||
+        Math.abs(line.x - (pw - (line.x + line.width))) <= line.fontSize * 0.5);
+    const prevCentered = isSlideCenteredLine(prev);
+    const currCentered = isSlideCenteredLine(curr);
+    if (isStrongCentered(prev) && !currCentered && prev.x - curr.x >= indentGap) return true;
+    if (isStrongCentered(curr) && !prevCentered && curr.x - prev.x >= indentGap) return true;
     return false;
   };
 
@@ -1674,6 +1677,13 @@ function assembleBlocks(
     });
   };
 
+  const emitPendingNoise = () => {
+    if (pendingNoise.length > 0) {
+      for (const n of pendingNoise) emitNoise(n);
+      pendingNoise = [];
+    }
+  };
+
   const flush = () => {
     if (current) {
       const text = current.text.trim();
@@ -1681,13 +1691,22 @@ function assembleBlocks(
         seq++;
         const currentPolicy = getPdfLayoutPolicy(current.lastLine.category);
         // 若為合併後的多行短標題，再確認一次字數上限（經文綱目模式保留大點／中點／小點層級）
-        const finalRole: BlockRole =
+        const baseRole: BlockRole =
           !currentPolicy.bibleOutlineMode &&
           current.role !== 'body' &&
           current.role !== 'noise' &&
           text.length > 60
             ? 'body'
             : current.role;
+        // 獨立成塊且符合章標題格式的同字級短行升格為 heading
+        const finalRole: BlockRole =
+          baseRole === 'body' &&
+          !currentPolicy.bibleOutlineMode &&
+          text.length <= 60 &&
+          !HEADING_DISALLOWED_END_RE.test(text) &&
+          CHAPTER_HEADING_RE.test(text)
+            ? 'heading'
+            : baseRole;
         const id = `b-${String(seq).padStart(3, '0')}`;
         blocks.push({
           id,
@@ -1718,10 +1737,7 @@ function assembleBlocks(
       }
       current = null;
     }
-    if (pendingNoise.length > 0) {
-      for (const n of pendingNoise) emitNoise(n);
-      pendingNoise = [];
-    }
+    emitPendingNoise();
   };
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -1729,12 +1745,19 @@ function assembleBlocks(
     const policy = getPdfLayoutPolicy(line.category);
 
     if (line.isNoise) {
+      const isHardBoundaryNoise = isNavLinkLine(line.text) || isTocLeaderLine(line.text);
+      // 歌譜的和弦行位於頁中（middle band），需跨和弦接回斷行歌詞；其他類別僅跨頁眉／頁腳／頁碼
+      const isBridgeableNoiseBand =
+        policy.splitOnSectionMarkers || line.band === 'top' || line.band === 'bottom';
       if (
+        !isHardBoundaryNoise &&
+        isBridgeableNoiseBand &&
         policy.mergeAcrossNoise &&
         current &&
         current.lastLine.category === line.category &&
         (current.role === 'body' || (policy.bibleOutlineMode && !current.isCover)) &&
-        (isLineFilled(current.lastLine) || !STRICT_SENTENCE_END_RE.test(current.text.trimEnd()))
+        (isLineFilled(current.lastLine) ||
+          (policy.splitOnSectionMarkers && !STRICT_SENTENCE_END_RE.test(current.text.trimEnd())))
       ) {
         pendingNoise.push(line);
       } else {
@@ -1849,6 +1872,7 @@ function assembleBlocks(
         withinLimit;
 
       if (canContinue) {
+        emitPendingNoise();
         current.text = joinLinesSmart(current.text, line.text);
         current.lastLine = line;
         current.lastLineWasFirstIndent = false;
@@ -1937,7 +1961,9 @@ function assembleBlocks(
     const isTocOrChapterBoundary =
       isTocHeadingLine(current.text) ||
       isTocHeadingLine(line.text) ||
+      CHAPTER_HEADING_RE.test(current.text.trim()) ||
       CHAPTER_HEADING_RE.test(line.text.trim());
+    const alignmentShift = hasSlideAlignmentShift(prevLine, line);
     if (current.role !== 'body' || lineRole !== 'body' || isSectionStart) {
       const headingMaxLen =
         current.isBoldPromotedHeading || isBoldPromotedHeading ? SLIDE_BOLD_HEADING_MAX_LEN : 60;
@@ -1945,12 +1971,12 @@ function assembleBlocks(
         Boolean(policy.styleAwareSlideMerge) &&
         (isSlideExplicitItemStart(line.text) ||
           isSlideShortStandaloneCentered(prevLine) ||
-          isSlideShortStandaloneCentered(line) ||
-          hasSlideAlignmentShift(prevLine, line));
+          isSlideShortStandaloneCentered(line));
       if (
         !isSectionStart &&
         !isTocOrChapterBoundary &&
         !hadPendingNoise &&
+        !alignmentShift &&
         !blockedSlideHeadingMerge &&
         current.role === lineRole &&
         sameFontStyle &&
@@ -1987,7 +2013,11 @@ function assembleBlocks(
     const isListStart =
       LIST_ITEM_START_RE.test(line.text.trim()) || isTocOrChapterBoundary;
     const canBridgeNoise =
-      policy.mergeAcrossNoise && hadPendingNoise && (prevLineFilled || !prevEndedSentence);
+      policy.mergeAcrossNoise &&
+      hadPendingNoise &&
+      (policy.splitOnSectionMarkers
+        ? !prevEndedSentence
+        : !line.isParagraphBreak && (isHyphenWrap || prevLineFilled));
 
     let shouldMerge = false;
     let joinWithSpace = false;
@@ -2004,7 +2034,7 @@ function assembleBlocks(
         isSlideExplicitItemStart(line.text) ||
         isSlideShortStandaloneCentered(prevLine) ||
         isSlideShortStandaloneCentered(line) ||
-        hasSlideAlignmentShift(prevLine, line);
+        alignmentShift;
 
       if (!blocked && sameFlow && sameFontStyle) {
         if (centeredPair) {
@@ -2025,6 +2055,7 @@ function assembleBlocks(
       shouldMerge =
         !isListStart &&
         !firstLineIndent &&
+        !alignmentShift &&
         sameFlow &&
         sameFontStyle &&
         (hadPendingNoise
@@ -2035,6 +2066,7 @@ function assembleBlocks(
     }
 
     if (shouldMerge) {
+      emitPendingNoise();
       current.text = joinWithSpace
         ? `${current.text.trimEnd()} ${line.text.trimStart()}`
         : joinLinesSmart(current.text, line.text);
