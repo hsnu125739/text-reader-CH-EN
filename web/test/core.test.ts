@@ -938,7 +938,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
   });
 
   it('設定遷移（migrateSettings）與選項註冊表（getApplicableReadingOptions / getSettingsReadingOptions）', () => {
-    // 1. 舊版（缺 settingsVersion）skipBibleCitations: true → 遷移且文字處理四項重設為 true，升至 v2
+    // 1. 舊版（缺 settingsVersion）skipBibleCitations: true → 遷移且文字處理四項重設為 true，升至 v3
     const migrated = migrateSettings({
       skipBibleCitations: true,
       readingOptions: {
@@ -949,7 +949,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
         'prose.dialogueProsody': false,
       },
     });
-    expect(migrated.settingsVersion).toBe(2);
+    expect(migrated.settingsVersion).toBe(3);
     expect(migrated.readingOptions['reading.preset']).toBe('full');
     expect(migrated.readingOptions['bible.skipCitations']).toBe(true);
     expect(migrated.readingOptions['bible.expandRefs']).toBe(true);
@@ -959,21 +959,42 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(migrated.skipBibleCitations).toBe(true);
     expect(getReadingOption(migrated, 'bible.skipCitations')).toBe(true);
 
-    // 2. 已升至 v2 的設定手動關閉文字處理項目 → 不再被遷移覆蓋
-    const v2Custom = migrateSettings({
+    // 1b. v2 舊預設 'bible.skipCitations': false 遷移至 v3 後移除，使經文綱目套用預設略過、一般文章維持照唸
+    const migratedFromV2 = migrateSettings({
       settingsVersion: 2,
-      skipBibleCitations: true,
+      skipBibleCitations: false,
+      readingOptions: { 'bible.skipCitations': false },
+    });
+    expect(migratedFromV2.settingsVersion).toBe(3);
+    expect(migratedFromV2.readingOptions['bible.skipCitations']).toBeUndefined();
+    expect(getReadingOption(migratedFromV2, 'bible.skipCitations', 'bible_outline')).toBe(true);
+    expect(getReadingOption(migratedFromV2, 'bible.skipCitations', 'prose')).toBe(false);
+    expect(getReadingOption(DEFAULT_SETTINGS, 'bible.skipCitations', 'bible_outline')).toBe(true);
+    expect(getReadingOption(DEFAULT_SETTINGS, 'bible.skipCitations', 'prose')).toBe(false);
+
+    // 2. 已升至 v3 的設定手動關閉文字處理與行內出處略過 → 不再被遷移覆蓋
+    const v3Custom = migrateSettings({
+      settingsVersion: 3,
+      skipBibleCitations: false,
       readingOptions: {
         'bible.skipCitations': false,
         'bible.expandRefs': false,
         'speech.normalize': false,
       },
     });
-    expect(v2Custom.readingOptions['bible.skipCitations']).toBe(false);
-    expect(v2Custom.readingOptions['bible.expandRefs']).toBe(false);
-    expect(v2Custom.readingOptions['speech.normalize']).toBe(false);
-    expect(v2Custom.skipBibleCitations).toBe(false);
-    expect(getReadingOption(v2Custom, 'bible.skipCitations')).toBe(false);
+    expect(v3Custom.readingOptions['bible.skipCitations']).toBe(false);
+    expect(v3Custom.readingOptions['bible.expandRefs']).toBe(false);
+    expect(v3Custom.readingOptions['speech.normalize']).toBe(false);
+    expect(v3Custom.skipBibleCitations).toBe(false);
+    expect(getReadingOption(v3Custom, 'bible.skipCitations', 'bible_outline')).toBe(false);
+
+    // 2b. 朗讀範圍「精讀」選項需清楚標示略過項目
+    const presetOpt = getApplicableReadingOptions({ category: 'prose' }).find(
+      (o) => o.id === 'reading.preset'
+    );
+    expect(presetOpt?.choices?.find((c) => c.value === 'focused')?.label).toBe(
+      '精讀（略過圖表、旁註、註腳、程式碼）'
+    );
 
     // 3. 動態閱讀頁選項查詢：只含通用與類別專屬，文字處理與角色朗讀改由設定頁管理
     expect(getApplicableReadingOptions({ category: 'prose' }).map((o) => o.id)).toEqual([

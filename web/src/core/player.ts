@@ -1,5 +1,6 @@
 import type {
   AudioCacheEntry,
+  DocCategory,
   DocumentRecord,
   LexiconEntry,
   SentenceItem,
@@ -12,7 +13,7 @@ import {
   type TtsResponse,
 } from '../api/client';
 import { getAudio, putAudio } from '../db/storage';
-import { getReadingOption, isNavigableHeading } from './speech';
+import { getDocOptionContext, getReadingOption, isNavigableHeading } from './speech';
 import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './ssml';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';
@@ -82,7 +83,11 @@ export function createDefaultPlayerAdapters(): PlayerAdapters {
   };
 }
 
-function sameSpeechOptions(prev: UserSettings, next: UserSettings): boolean {
+function sameSpeechOptions(
+  prev: UserSettings,
+  next: UserSettings,
+  category?: DocCategory
+): boolean {
   if (
     prev.zhVoiceName !== next.zhVoiceName ||
     prev.enVoiceName !== next.enVoiceName ||
@@ -98,7 +103,7 @@ function sameSpeechOptions(prev: UserSettings, next: UserSettings): boolean {
     'bible.skipCitations',
   ]);
   for (const key of keys) {
-    if (getReadingOption(prev, key) !== getReadingOption(next, key)) {
+    if (getReadingOption(prev, key, category) !== getReadingOption(next, key, category)) {
       return false;
     }
   }
@@ -237,7 +242,8 @@ export class ReaderPlayer {
   }
 
   updateSettings(settings: UserSettings): void {
-    const speechOptionsChanged = !sameSpeechOptions(this.settings, settings);
+    const category = this.doc ? getDocOptionContext(this.doc).category : undefined;
+    const speechOptionsChanged = !sameSpeechOptions(this.settings, settings, category);
     this.settings = settings;
     this.audio.playbackRate = settings.playbackRate;
     if (speechOptionsChanged) {

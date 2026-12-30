@@ -35,6 +35,7 @@ import { getDistinctDocCategories } from '../core/rule-registry';
 import {
   getApplicableReadingOptions,
   getDisplayHeadingLevel,
+  getDocOptionContext,
   getReadingOption,
   inferVoiceTier,
   isBlockIncludedByPolicy,
@@ -260,6 +261,7 @@ export function ReaderView({
   }, [doc.sentences]);
 
   const applicableOptions = useMemo(() => getApplicableReadingOptions(doc), [doc]);
+  const optionCategory = useMemo(() => getDocOptionContext(doc).category, [doc]);
   const commonOptions = useMemo(
     () => applicableOptions.filter((opt) => opt.placement === 'reader-common'),
     [applicableOptions],
@@ -551,8 +553,8 @@ export function ReaderView({
     const choices = opt.choices ?? [];
     const isBooleanBacked = typeof opt.default === 'boolean';
     const rawValue = isBooleanBacked
-      ? String(Boolean(getReadingOption(settings, opt.id)))
-      : String(getReadingOption(settings, opt.id) ?? opt.default);
+      ? String(Boolean(getReadingOption(settings, opt.id, optionCategory)))
+      : String(getReadingOption(settings, opt.id, optionCategory) ?? opt.default);
     const selectValue = choices.some((c) => c.value === rawValue)
       ? rawValue
       : String(opt.default);

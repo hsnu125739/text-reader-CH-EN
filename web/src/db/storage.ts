@@ -388,6 +388,7 @@ const TEXT_PROCESSING_OPTION_IDS = [
  * - 舊欄位 dialogueVoiceName → 依前綴遷至 zhDialogueVoiceName / enDialogueVoiceName
  * - 已移除之 reading.preset='verses_only' → 'full'
  * - settingsVersion < 2 時一次性將四項朗讀文字處理重設為預設開啟（true）
+ * - settingsVersion < 3 時移除舊版寫死的 'bible.skipCitations': false，讓經文綱目套用預設略過
  */
 export function migrateSettings(
   saved?: Partial<UserSettings> & { dialogueVoiceName?: string }
@@ -406,10 +407,13 @@ export function migrateSettings(
   if (readingOptions['reading.preset'] === 'verses_only') {
     readingOptions['reading.preset'] = 'full';
   }
-  if (savedVersion < CURRENT_SETTINGS_VERSION) {
+  if (savedVersion < 2) {
     for (const id of TEXT_PROCESSING_OPTION_IDS) {
       readingOptions[id] = true;
     }
+  }
+  if (savedVersion < 3 && readingOptions['bible.skipCitations'] === false) {
+    delete readingOptions['bible.skipCitations'];
   }
   const legacyDialogue = saved?.dialogueVoiceName?.trim() ?? '';
   const zhDialogueVoiceName =

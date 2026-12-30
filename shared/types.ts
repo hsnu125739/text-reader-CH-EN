@@ -386,7 +386,7 @@ export const TIER_HARD_LIMITS: Record<VoiceTier, number> = {
 };
 
 /** 目前設定結構版本號 */
-export const CURRENT_SETTINGS_VERSION = 2;
+export const CURRENT_SETTINGS_VERSION = 3;
 
 export const DEFAULT_SETTINGS: UserSettings = {
   settingsVersion: CURRENT_SETTINGS_VERSION,
@@ -405,7 +405,6 @@ export const DEFAULT_SETTINGS: UserSettings = {
   skipBibleCitations: false,
   readingOptions: {
     'reading.preset': 'full',
-    'bible.skipCitations': false,
     'bible.expandRefs': true,
     'prose.dialogueProsody': true,
     'speech.normalize': true,

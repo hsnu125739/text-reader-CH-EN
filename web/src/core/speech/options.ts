@@ -142,13 +142,13 @@ export const READING_OPTIONS: readonly ReadingOption[] = [
   {
     id: 'reading.preset',
     label: '朗讀範圍',
-    hint: '切換完整朗讀、精讀（略過圖表說明、註腳與旁註）或速覽（僅唸標題）',
+    hint: '切換完整朗讀、精讀（略過圖表說明、旁註、註腳、程式碼）或速覽（僅唸標題）',
     type: 'select',
     placement: 'reader-common',
     default: 'full',
     choices: [
       { value: 'full', label: '完整' },
-      { value: 'focused', label: '精讀' },
+      { value: 'focused', label: '精讀（略過圖表、旁註、註腳、程式碼）' },
       { value: 'skim', label: '速覽（僅標題）' },
     ],
     appliesWhen: () => true,
@@ -382,26 +382,34 @@ export const DEFAULT_PROSODY_BY_ROLE: Record<BlockRole, ProsodySpec> = {
 };
 
 /**
- * 讀取通用朗讀選項值，並於過渡期相容僅傳入舊欄位 `skipBibleCitations` 的呼叫端。
+ * 讀取通用朗讀選項值：
+ * - `bible.skipCitations` 依文件類別決定預設值（`bible_outline` 預設略過 `true`，其他類別預設照唸 `false`）
+ * - 過渡期相容僅傳入舊欄位 `skipBibleCitations` 的呼叫端
  */
 export function getReadingOption(
   settings: ReadingOptionSettings | undefined,
-  id: string
+  id: string,
+  category?: DocCategory
 ): boolean | string | undefined {
   const registered = READING_OPTIONS.find((opt) => opt.id === id);
-  const fallback = registered?.default ?? DEFAULT_SETTINGS.readingOptions[id];
+  const fallback =
+    id === 'bible.skipCitations' && category === 'bible_outline'
+      ? true
+      : (registered?.default ?? DEFAULT_SETTINGS.readingOptions[id]);
   if (!settings) return fallback;
 
   if (id === 'bible.skipCitations') {
     const fromMap = settings.readingOptions?.[id];
+    if (fromMap !== undefined) return fromMap;
     if (
-      fromMap === undefined ||
-      (settings.readingOptions === DEFAULT_SETTINGS.readingOptions &&
-        settings.skipBibleCitations !== undefined)
+      settings.skipBibleCitations !== undefined &&
+      (settings.readingOptions === undefined ||
+        (settings.readingOptions === DEFAULT_SETTINGS.readingOptions &&
+          settings.skipBibleCitations !== DEFAULT_SETTINGS.skipBibleCitations))
     ) {
-      return settings.skipBibleCitations ?? fallback;
+      return settings.skipBibleCitations;
     }
-    return fromMap;
+    return fallback;
   }
 
   return settings.readingOptions?.[id] ?? fallback;
@@ -528,7 +536,9 @@ export function resolveReadingProfile(
   const isSkim = preset === 'skim';
   const enableBible = category === 'bible_outline' || features.includes('bible_refs');
   const skipCitations =
-    enableBible && !isSkim && Boolean(getReadingOption(settings, 'bible.skipCitations'));
+    enableBible &&
+    !isSkim &&
+    Boolean(getReadingOption(settings, 'bible.skipCitations', category));
   const expandRefs =
     enableBible && Boolean(getReadingOption(settings, 'bible.expandRefs'));
   const normalizeEnabled = Boolean(getReadingOption(settings, 'speech.normalize'));
