@@ -66,12 +66,15 @@ export function createApp(deps: AppDeps): Hono {
       origin: origins.length === 1 ? origins[0] : origins,
       allowMethods: ['GET', 'POST', 'OPTIONS'],
       allowHeaders: ['Content-Type', 'X-App-Passcode'],
-      exposeHeaders: ['X-TTS-Chars-Charged', 'X-TTS-Tier-Remaining'],
+      exposeHeaders: ['X-TTS-Chars-Charged', 'X-TTS-Tier-Remaining', 'Retry-After'],
     })
   );
 
   app.onError((err, c) => {
     if (err instanceof HttpError) {
+      if (err.retryAfterSec !== undefined) {
+        c.header('Retry-After', String(err.retryAfterSec));
+      }
       return c.json({ error: { code: err.code, message: err.message } }, err.status);
     }
     console.error('[app.onError]', err instanceof Error ? err.message : String(err));

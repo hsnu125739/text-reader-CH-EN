@@ -30,7 +30,7 @@ import {
 } from '../core/confidence';
 import type { PlayerState, SleepTimerMode } from '../core/player';
 import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
-import { isDefaultSkippedRole } from '../core/pipeline';
+import { describeNextAiAction, isDefaultSkippedRole } from '../core/pipeline';
 import { getDistinctDocCategories } from '../core/rule-registry';
 import {
   getApplicableReadingOptions,
@@ -75,6 +75,9 @@ function formatPageRanges(pages: number[]): string {
 }
 
 const TOC_WIDE_QUERY = '(min-width: 1120px)';
+const RENDER_WINDOW_THRESHOLD = 120;
+const RENDER_WINDOW_HALF = 50;
+const RENDER_WINDOW_STEP = 60;
 
 const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
   { value: 'heading', label: '標題' },
@@ -145,13 +148,20 @@ interface ReaderViewProps {
   onSaveLexiconEntry: (entry: LexiconEntry) => void;
   quota: QuotaStatus | null;
   aiAssistEnabled: boolean;
+  saveSourceLocally: boolean;
+  chunkBusy: boolean;
+  missingSource: boolean;
+  chunkError: string | null;
+  onLoadNextChunk: () => boolean;
+  onReuploadSource: (file: File) => void;
+  onDismissChunkError: () => void;
   onChangeReadingOption: (id: string, value: boolean | string) => void;
   aiBusy: boolean;
   aiNotice: { type: 'info' | 'error'; message: string } | null;
   onDismissAiNotice: () => void;
   onBack: () => void;
   onOpenSettings: () => void;
-  onAiClean: (options?: { auto?: boolean }) => void;
+  onAiClean: (options?: { auto?: boolean; fromBlockIndex?: number }) => boolean;
   onRestoreRules: () => void;
   onRestorePreviousSnapshot: () => void;
   onDismissUnmatchedOverrides: () => void;
@@ -174,6 +184,13 @@ export function ReaderView({
   onSaveLexiconEntry,
   quota,
   aiAssistEnabled,
+  saveSourceLocally,
+  chunkBusy,
+  missingSource,
+  chunkError,
+  onLoadNextChunk,
+  onReuploadSource,
+  onDismissChunkError,
   onChangeReadingOption,
   aiBusy,
   aiNotice,
@@ -209,6 +226,19 @@ export function ReaderView({
   const [reviewIndex, setReviewIndex] = useState(0);
   const [expandedSkipped, setExpandedSkipped] = useState<Set<string>>(() => new Set());
   const [autoFollow, setAutoFollow] = useState(true);
+  const [renderWindow, setRenderWindow] = useState<{ docId: string; start: number; end: number }>(() => {
+    const startIdx = (() => {
+      const s = doc.sentences[playerState.currentIndex];
+      if (!s) return 0;
+      const idx = doc.blocks.findIndex((b) => b.id === s.blockId);
+      return idx >= 0 ? idx : 0;
+    })();
+    return {
+      docId: doc.id,
+      start: Math.max(0, startIdx - RENDER_WINDOW_HALF),
+      end: Math.min(doc.blocks.length, startIdx + RENDER_WINDOW_HALF + 20),
+    };
+  });
 
   const editMode = mode === 'edit';
   const scriptMode = mode === 'script';
@@ -221,12 +251,16 @@ export function ReaderView({
   const reviewStickyRef = useRef<HTMLDivElement>(null);
   const reviewBarHeightRef = useRef(0);
   const autoAttemptedDocsRef = useRef(new Set<string>());
+  const lastAutoBlockRef = useRef(new Map<string, number>());
+  const autoChunkRequestedRef = useRef(new Set<string>());
+  const reuploadInputRef = useRef<HTMLInputElement>(null);
   const prevWideRef = useRef(isWide);
 
   const sentenceRefs = useRef(new Map<number, HTMLSpanElement>());
   const blockRefs = useRef(new Map<string, HTMLElement>());
   const programmaticScrollUntil = useRef(0);
   const pendingAnchorRef = useRef<{ blockId: string; offsetTop: number } | null>(null);
+  const pendingScrollBlockRef = useRef<string | null>(null);
   const skipAutoFollowOnceRef = useRef(false);
 
   useEffect(() => {
@@ -298,17 +332,30 @@ export function ReaderView({
   const safeReviewIndex = Math.min(reviewIndex, Math.max(0, activeReviewQueue.length - 1));
   const reviewBlock = editMode && reviewOpen ? (activeReviewQueue[safeReviewIndex] ?? null) : null;
 
-  // 載入文章且設定開啟 AI 時，延後至首幀繪製後自動執行一次 AI 整理（含失敗防重試）
+  const currentSentence = doc.sentences[playerState.currentIndex] ?? null;
+  const currentBlockIndex = useMemo(() => {
+    if (!currentSentence) return 0;
+    const idx = doc.blocks.findIndex((b) => b.id === currentSentence.blockId);
+    return idx >= 0 ? idx : 0;
+  }, [currentSentence, doc.blocks]);
+  const nextAiAction = useMemo(
+    () => describeNextAiAction(doc, currentBlockIndex),
+    [doc, currentBlockIndex],
+  );
+
+  // 載入文章且設定開啟 AI 時，延後至首幀繪製後自動執行一次 AI 整理（含失敗與手動還原防重試）
   useEffect(() => {
-    if (!aiAssistEnabled || doc.aiCleaned || doc.aiAutoRan || aiBusy) return;
+    if (!aiAssistEnabled || doc.aiCleaned || doc.aiAutoRan || doc.aiAutoPaused || aiBusy) return;
     if (autoAttemptedDocsRef.current.has(doc.id)) return;
     const timer = window.setTimeout(() => {
       if (autoAttemptedDocsRef.current.has(doc.id)) return;
-      autoAttemptedDocsRef.current.add(doc.id);
-      onAiClean({ auto: true });
+      if (onAiClean({ auto: true })) {
+        autoAttemptedDocsRef.current.add(doc.id);
+        lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
+      }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [aiAssistEnabled, doc.id, doc.aiCleaned, doc.aiAutoRan, aiBusy, onAiClean]);
+  }, [aiAssistEnabled, doc.id, doc.aiCleaned, doc.aiAutoRan, doc.aiAutoPaused, aiBusy, currentBlockIndex, onAiClean]);
 
   // 以 ResizeObserver 同步 sticky 待確認提示框高度至 --review-bar-h，避免跳轉時區塊被遮住
   useEffect(() => {
@@ -336,15 +383,62 @@ export function ReaderView({
     };
   }, [reviewBlock]);
 
-  // 目前待確認焦點切換時（展開、上／下一項、切頁籤、確認沒問題或調整角色後跳至下一項），自動捲動對齊目標區塊
+  // 目前待確認焦點切換時，確保在視窗內並以 pendingScrollBlockRef 待掛載後捲動對齊
   const activeReviewBlockId = reviewBlock?.id ?? null;
   useEffect(() => {
     if (!activeReviewBlockId) return;
-    const rafId = requestAnimationFrame(() =>
-      scrollToElement(blockRefs.current.get(activeReviewBlockId)),
-    );
-    return () => cancelAnimationFrame(rafId);
-  }, [activeReviewBlockId]);
+    pendingScrollBlockRef.current = activeReviewBlockId;
+    if (doc.blocks.length > RENDER_WINDOW_THRESHOLD) {
+      const idx = doc.blocks.findIndex((b) => b.id === activeReviewBlockId);
+      if (idx >= 0) {
+        setRenderWindow((prev) =>
+          prev.docId === doc.id && idx >= prev.start && idx < prev.end
+            ? prev
+            : {
+                docId: doc.id,
+                start: Math.max(0, idx - RENDER_WINDOW_HALF),
+                end: Math.min(doc.blocks.length, idx + RENDER_WINDOW_HALF + 20),
+              },
+        );
+      }
+    }
+    const el = blockRefs.current.get(activeReviewBlockId);
+    if (el) {
+      pendingScrollBlockRef.current = null;
+      requestAnimationFrame(() => scrollToElement(el));
+    }
+  }, [activeReviewBlockId, doc.blocks, doc.id]);
+
+  // 切換文件或閱讀自動跟隨且目前播放區塊超出視窗時，對齊渲染視窗（編輯模式或手動瀏覽時不搶奪視窗）
+  useEffect(() => {
+    if (doc.blocks.length <= RENDER_WINDOW_THRESHOLD) return;
+    if (!autoFollow || mode !== 'read') return;
+    setRenderWindow((prev) => {
+      if (prev.docId === doc.id && currentBlockIndex >= prev.start && currentBlockIndex < prev.end) {
+        return prev;
+      }
+      return {
+        docId: doc.id,
+        start: Math.max(0, currentBlockIndex - RENDER_WINDOW_HALF),
+        end: Math.min(doc.blocks.length, currentBlockIndex + RENDER_WINDOW_HALF + 20),
+      };
+    });
+  }, [doc.id, doc.blocks.length, currentBlockIndex, autoFollow, mode]);
+
+  const isWindowed = doc.blocks.length > RENDER_WINDOW_THRESHOLD;
+  const visibleStart = isWindowed
+    ? Math.max(0, renderWindow.docId === doc.id ? renderWindow.start : 0)
+    : 0;
+  const visibleEnd = isWindowed
+    ? Math.min(
+        doc.blocks.length,
+        renderWindow.docId === doc.id ? renderWindow.end : RENDER_WINDOW_THRESHOLD,
+      )
+    : doc.blocks.length;
+  const visibleBlocks = useMemo(
+    () => (isWindowed ? doc.blocks.slice(visibleStart, visibleEnd) : doc.blocks),
+    [isWindowed, doc.blocks, visibleStart, visibleEnd],
+  );
 
   const script = useMemo(
     () => (scriptMode ? renderDocumentScript(doc, settings, userLexicon) : null),
@@ -360,7 +454,61 @@ export function ReaderView({
   const exceedsQuota =
     script !== null && remainingChars !== null && script.totalBillableChars > remainingChars;
 
-  const currentSentence = doc.sentences[playerState.currentIndex] ?? null;
+  const pendingChunks = useMemo(
+    () => (doc.chunks ?? []).filter((c) => c.parseStatus === 'pending'),
+    [doc.chunks],
+  );
+  const nextPendingChunk = pendingChunks[0] ?? null;
+  const parsedChunkCount = (doc.chunks?.length ?? 0) - pendingChunks.length;
+
+  // 播放進度靠近目前最後一句（剩餘 <= 15 句，且非剛開書尚未播放）時，自動預載下一個 pending Chunk
+  useEffect(() => {
+    if (!nextPendingChunk || chunkBusy || missingSource) return;
+    if (playerState.currentIndex === 0 && !playerState.isPlaying) return;
+    const remaining = doc.sentences.length - playerState.currentIndex;
+    if (remaining > 15) return;
+    const key = `${doc.id}:${nextPendingChunk.index}`;
+    if (autoChunkRequestedRef.current.has(key)) return;
+    if (onLoadNextChunk()) {
+      autoChunkRequestedRef.current.add(key);
+    }
+  }, [
+    doc.id,
+    doc.sentences.length,
+    playerState.currentIndex,
+    playerState.isPlaying,
+    nextPendingChunk,
+    chunkBusy,
+    missingSource,
+    onLoadNextChunk,
+  ]);
+
+  // 播放進度確實往後推進且接近未整理區段（後方 10 個區塊內）時，自動續跑下一安全視窗（不往回掃、不連鎖觸發）
+  useEffect(() => {
+    if (!aiAssistEnabled || !doc.aiAutoRan || doc.aiAutoPaused || aiBusy || nextAiAction.mode === 'done') {
+      return;
+    }
+    if (
+      nextAiAction.startBlockIndex < currentBlockIndex ||
+      nextAiAction.startBlockIndex > currentBlockIndex + 10
+    ) {
+      return;
+    }
+    const lastBlock = lastAutoBlockRef.current.get(doc.id);
+    if (lastBlock !== undefined && currentBlockIndex <= lastBlock) return;
+    if (onAiClean({ auto: true, fromBlockIndex: nextAiAction.startBlockIndex })) {
+      lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
+    }
+  }, [
+    aiAssistEnabled,
+    doc.id,
+    doc.aiAutoRan,
+    doc.aiAutoPaused,
+    aiBusy,
+    nextAiAction,
+    currentBlockIndex,
+    onAiClean,
+  ]);
 
   function scrollToElement(el: HTMLElement | undefined): void {
     if (!el) return;
@@ -372,7 +520,17 @@ export function ReaderView({
     window.scrollTo({ top: targetTop, behavior: 'smooth' });
   }
 
-  // Auto-follow active sentence when playing or index changes
+  // 視窗掛載完成後補執行跨視窗待捲動目標（統一處理目錄跳轉與待確認跳轉）
+  useEffect(() => {
+    const targetId = pendingScrollBlockRef.current;
+    if (!targetId) return;
+    const el = blockRefs.current.get(targetId);
+    if (!el) return;
+    pendingScrollBlockRef.current = null;
+    requestAnimationFrame(() => scrollToElement(el));
+  }, [visibleStart, visibleEnd, doc.blocks]);
+
+  // Auto-follow active sentence when playing or index changes (includes visibleStart/End for cross-window jump)
   useEffect(() => {
     if (!autoFollow || mode !== 'read') return;
     if (skipAutoFollowOnceRef.current) {
@@ -381,7 +539,7 @@ export function ReaderView({
     }
     const el = sentenceRefs.current.get(playerState.currentIndex);
     if (el) scrollToElement(el);
-  }, [playerState.currentIndex, autoFollow, mode]);
+  }, [playerState.currentIndex, autoFollow, mode, visibleStart, visibleEnd]);
 
   function findVisibleAnchorBlock(): { blockId: string; offsetTop: number } | null {
     const clampOffset = (top: number) =>
@@ -399,7 +557,7 @@ export function ReaderView({
 
     const threshold = Math.max(72, window.innerHeight * 0.25);
     let lastValid: { blockId: string; offsetTop: number } | null = null;
-    for (const block of doc.blocks) {
+    for (const block of visibleBlocks) {
       const el = blockRefs.current.get(block.id);
       if (!el) continue;
       const rect = el.getBoundingClientRect();
@@ -460,12 +618,27 @@ export function ReaderView({
   }, [autoFollow]);
 
   function handleJumpToBlock(blockId: string) {
+    pendingScrollBlockRef.current = blockId;
+    if (isWindowed) {
+      const idx = doc.blocks.findIndex((b) => b.id === blockId);
+      if (idx >= 0) {
+        setRenderWindow({
+          docId: doc.id,
+          start: Math.max(0, idx - RENDER_WINDOW_HALF),
+          end: Math.min(doc.blocks.length, idx + RENDER_WINDOW_HALF + 20),
+        });
+      }
+    }
     const first = sentencesByBlock.get(blockId)?.[0];
     if (first) {
       setAutoFollow(true);
       onPlaySentence(first.pos);
     }
-    requestAnimationFrame(() => scrollToElement(blockRefs.current.get(blockId)));
+    const el = blockRefs.current.get(blockId);
+    if (el) {
+      pendingScrollBlockRef.current = null;
+      requestAnimationFrame(() => scrollToElement(el));
+    }
   }
 
   function updateBlock(blockId: string, patch: Partial<TextBlock>) {
@@ -719,33 +892,26 @@ export function ReaderView({
                   </option>
                 ))}
               </select>
-              {doc.aiCleaned ? (
-                <>
-                  <button type="button" className="btn btn-sm" onClick={onRestoreRules}>
-                    還原規則判斷
-                  </button>
-                  {aiAssistEnabled && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      disabled={aiBusy}
-                      onClick={() => onAiClean()}
-                    >
-                      <IconSparkle width={15} height={15} />
-                      {aiBusy ? 'AI 整理中…' : '重新 AI 整理'}
-                    </button>
-                  )}
-                </>
-              ) : aiAssistEnabled ? (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={aiBusy}
-                  onClick={() => onAiClean()}
-                >
-                  <IconSparkle width={15} height={15} />
-                  {aiBusy ? 'AI 整理中…' : 'AI 智慧整理'}
+              {doc.aiCleaned && (
+                <button type="button" className="btn btn-sm" onClick={onRestoreRules}>
+                  還原規則判斷
                 </button>
+              )}
+              {aiAssistEnabled ? (
+                nextAiAction.mode !== 'done' ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={aiBusy}
+                    onClick={() => onAiClean({ fromBlockIndex: nextAiAction.startBlockIndex })}
+                    title={`剩餘 ${nextAiAction.remainingCount} 個待整理區塊（依 50K TPM 安全分段執行）`}
+                  >
+                    <IconSparkle width={15} height={15} />
+                    {aiBusy ? 'AI 整理中…' : nextAiAction.label}
+                  </button>
+                ) : (
+                  <span className="badge">本篇 AI 已整理完畢</span>
+                )
               ) : (
                 <span className="badge">AI 整理已關閉（僅通用規則）</span>
               )}
@@ -766,6 +932,11 @@ export function ReaderView({
                 >
                   待確認 {reviewQueue.length} 處
                 </button>
+              )}
+              {aiAssistEnabled && nextAiAction.mode !== 'done' && (
+                <span className="field-hint" style={{ marginLeft: 4 }}>
+                  尚有 {nextAiAction.remainingCount} 處未經 AI 整理
+                </span>
               )}
             </div>
           );
@@ -1176,7 +1347,23 @@ export function ReaderView({
         </section>
       ) : (
       <article className="reader-article" aria-label={doc.title}>
-        {doc.blocks.map((block) => {
+        {isWindowed && visibleStart > 0 && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ width: '100%', marginBottom: 12 }}
+            onClick={() =>
+              setRenderWindow((prev) => ({
+                docId: doc.id,
+                start: Math.max(0, (prev.docId === doc.id ? prev.start : visibleStart) - RENDER_WINDOW_STEP),
+                end: prev.docId === doc.id ? prev.end : visibleEnd,
+              }))
+            }
+          >
+            ▲ 顯示前段（還有 {visibleStart} 個區塊）
+          </button>
+        )}
+        {visibleBlocks.map((block) => {
           const registerRef = (el: HTMLElement | null) => {
             if (el) blockRefs.current.set(block.id, el);
             else blockRefs.current.delete(block.id);
@@ -1392,6 +1579,100 @@ export function ReaderView({
             </p>
           );
         })}
+        {isWindowed && visibleEnd < doc.blocks.length && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ width: '100%', marginTop: 12 }}
+            onClick={() =>
+              setRenderWindow((prev) => ({
+                docId: doc.id,
+                start: prev.docId === doc.id ? prev.start : visibleStart,
+                end: Math.min(
+                  doc.blocks.length,
+                  (prev.docId === doc.id ? prev.end : visibleEnd) + RENDER_WINDOW_STEP,
+                ),
+              }))
+            }
+          >
+            ▼ 顯示後段（還有 {doc.blocks.length - visibleEnd} 個區塊）
+          </button>
+        )}
+        {nextPendingChunk && (
+          <section
+            style={{
+              marginTop: 20,
+              padding: 14,
+              borderRadius: 10,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+            aria-label="後續分段載入"
+          >
+            {chunkError && (
+              <div
+                className="alert alert-error"
+                role="alert"
+                style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 0 }}
+              >
+                <span>{chunkError}</span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onDismissChunkError}>
+                  關閉
+                </button>
+              </div>
+            )}
+            {missingSource ? (
+              <div
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+              >
+                <span role="status" style={{ fontSize: '0.92rem' }}>
+                  未找到原始檔案資料，請重新上傳以載入後續內容
+                </span>
+                <input
+                  ref={reuploadInputRef}
+                  type="file"
+                  accept={doc.sourceFormat === 'pdf' ? '.pdf' : '.epub'}
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) onReuploadSource(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={chunkBusy}
+                  onClick={() => reuploadInputRef.current?.click()}
+                >
+                  {chunkBusy ? '核對載入中…' : '重新上傳'}
+                </button>
+              </div>
+            ) : (
+              <div
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+              >
+                <span className="field-hint" style={{ margin: 0 }}>
+                  已載入 {parsedChunkCount} / {doc.chunks?.length ?? 0} 段
+                  {!saveSourceLocally
+                    ? '・未保存原始檔，重開頁面後需重新上傳同一檔案才能載入後續內容'
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={chunkBusy}
+                  onClick={() => onLoadNextChunk()}
+                >
+                  {chunkBusy ? '載入中…' : `載入下一段（${nextPendingChunk.label}）`}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
       </article>
       )}
 

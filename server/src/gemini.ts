@@ -1,4 +1,4 @@
-import { DOC_CATEGORIES, type BlockRole, type DocCategory } from '@reader/shared';
+import { DOC_CATEGORIES, parseRetryAfterSec, type BlockRole, type DocCategory } from '@reader/shared';
 import { HttpError } from './errors.js';
 
 export interface AiCleanBlockInput {
@@ -141,7 +141,8 @@ async function requestDecisions(
   });
 
   if (res.status === 429) {
-    throw new HttpError(429, 'RATE_LIMITED', rateLimitMessage);
+    const retryAfterSec = parseRetryAfterSec(res.headers.get('retry-after'));
+    throw new HttpError(429, 'RATE_LIMITED', rateLimitMessage, retryAfterSec);
   }
   if (!res.ok) {
     const detail = await res.text();

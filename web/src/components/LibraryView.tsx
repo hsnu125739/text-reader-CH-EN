@@ -55,17 +55,28 @@ interface LibraryViewProps {
   theme: 'paper' | 'dark';
   aiAssistEnabled: boolean;
   perPageClassify: boolean;
+  saveSourceLocally: boolean;
   templateFingerprintEnabled: boolean;
   mixedLangMode: MixedLangMode;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
-  onOpenDoc: (doc: DocumentRecord) => void;
+  onOpenDoc: (doc: DocumentRecord) => void | Promise<void>;
   onImportComplete: (doc: DocumentRecord, rawSource?: RawSourceInput) => Promise<DocumentRecord>;
   onReanalyzeDoc: (doc: DocumentRecord) => Promise<void>;
   onDeleteDoc: (id: string) => Promise<void>;
 }
 
 function formatRemaining(doc: DocumentRecord): string {
+  const total = doc.sentences.length > 0 ? doc.sentences.length : (doc.totalSentencesCount ?? 0);
+  if (doc.sentences.length === 0 && total > 0) {
+    if (doc.totalEstimatedSeconds <= 0) return '已完成';
+    const ratio = Math.max(0, 1 - (doc.lastSentenceIndex + 1) / total);
+    const estSec = doc.totalEstimatedSeconds * ratio;
+    if (estSec <= 0) return '剩餘 < 1 分鐘';
+    const estMins = Math.ceil(estSec / 60);
+    if (estMins < 60) return `剩餘約 ${estMins} 分鐘`;
+    return `剩餘約 ${Math.floor(estMins / 60)} 小時 ${estMins % 60} 分`;
+  }
   const remaining = doc.sentences
     .slice(doc.lastSentenceIndex)
     .reduce((sum, s) => sum + s.estimatedSeconds, 0);
@@ -85,6 +96,7 @@ export function LibraryView({
   theme,
   aiAssistEnabled,
   perPageClassify,
+  saveSourceLocally,
   templateFingerprintEnabled,
   mixedLangMode,
   onToggleTheme,
@@ -272,7 +284,8 @@ export function LibraryView({
         ) : (
           <div className="doc-grid">
             {docs.map((doc) => {
-              const total = doc.sentences.length;
+              const total =
+                doc.sentences.length > 0 ? doc.sentences.length : (doc.totalSentencesCount ?? 0);
               const pct = total > 0 ? Math.min(100, ((doc.lastSentenceIndex + 1) / total) * 100) : 0;
               const isCached = cachedDocIds.has(doc.id);
               return (
@@ -465,6 +478,11 @@ export function LibraryView({
             <p className="field-hint" style={{ marginTop: 10 }}>
               支援：<code>.txt</code>（UTF-8 / Big5）、<code>.md</code>、<code>.pdf</code>（文字型，自動辨識直／橫排）、<code>.docx</code>、<code>.epub</code>。檔案完全於瀏覽器端解析，不會上傳至伺服器。
             </p>
+            {!saveSourceLocally && (
+              <div className="alert alert-warn" style={{ marginTop: 10 }} role="note">
+                目前未開啟「保存原始檔」：若文章較長，下次重新開啟頁面後可能無法載入尚未解析的後續內容（屆時可重新上傳同一檔案接續）。可在「設定 → 進階設定 → 本機儲存與管理」開啟。
+              </div>
+            )}
           </div>
         )}
 

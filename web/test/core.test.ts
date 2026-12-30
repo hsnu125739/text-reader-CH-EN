@@ -40,9 +40,26 @@ import {
   type BlockRule,
 } from '../src/core/rule-registry';
 import { analyzeDocumentStructure } from '../src/core/structure/hierarchy';
-import { migrateDocumentRoles } from '../src/db/storage';
+import {
+  migrateDocumentRoles,
+  splitDocumentIntoChunks,
+  toDocumentSummary,
+} from '../src/db/storage';
+import {
+  buildStagedChunkMetas,
+  computeSha256Hex,
+  evictRawBuffer,
+  getCachedRawBuffer,
+  verifyAndCacheReupload,
+} from '../src/core/staged-loader';
+import { buildPdfBytes } from './pdf-builder';
 import {
   applyAiDecisions,
+  buildAiPreviewKey,
+  describeNextAiAction,
+  loadPendingChunk,
+  parseLocalFile,
+  selectAiWindow,
   applyAiHierarchyDecisions,
   expandAiDecisions,
   parseLocalFile,
@@ -2600,5 +2617,259 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       2, 3, 4, 5, 6, 6,
     ]);
     expect(getDisplayHeadingLevel({ role: 'numbered' })).toBe(2);
+  });
+
+  it('分階段 AI 視窗：PDF 10 頁 / EPUB 1 章 / 動態按鈕文字 / 跨窗快取 / heading 抽樣上限', () => {
+    const base = parsePastedText('測試內容。', '長書');
+    const makeBlocks = (pages: number) =>
+      Array.from({ length: pages }, (_, i) => ({
+        id: `p-${i + 1}`,
+        order: i,
+        role: 'body' as const,
+        ruleRole: 'body' as const,
+        text: `第 ${i + 1} 頁短段`,
+        pageNumber: i + 1,
+        skipped: false,
+      }));
+
+    // PDF 15 頁：第一窗僅涵蓋第 1–10 頁，動態文字為「整理後十頁」
+    const pdfDoc = { ...base, sourceFormat: 'pdf' as const, blocks: makeBlocks(15) };
+    const pdfWin = selectAiWindow(pdfDoc, 0);
+    expect(pdfWin.candidates.map((c) => c.pageNumber)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(describeNextAiAction(pdfDoc, 0).label).toBe('整理後十頁');
+
+    // 標記前 10 頁完成後，剩餘 5 頁可一次完成 → 動態文字切換為「整理全文」
+    const afterTen = applyAiDecisions(
+      pdfDoc,
+      pdfWin.candidates.map((c) => ({ id: c.id, role: 'body' as const, confidence: 0.9 })),
+      'auto_per_sentence',
+      { autoCheckedIds: pdfWin.autoCheckedIds }
+    );
+    expect(afterTen.blocks.slice(0, 10).every((b) => b.aiChecked)).toBe(true);
+    expect(describeNextAiAction(afterTen, 0).label).toBe('整理全文');
+
+    // 繞回前段未檢時明確標示頁碼範圍
+    const onlyLaterDone = applyAiDecisions(
+      pdfDoc,
+      pdfDoc.blocks.slice(10).map((b) => ({ id: b.id, role: 'body' as const, confidence: 0.9 })),
+      'auto_per_sentence'
+    );
+    const wrapped = describeNextAiAction(onlyLaterDone, 12);
+    expect(wrapped.label).toBe('整理全文');
+    const longWrappedDoc = { ...base, sourceFormat: 'pdf' as const, blocks: makeBlocks(20) };
+    const longWrapped = describeNextAiAction(
+      applyAiDecisions(
+        longWrappedDoc,
+        longWrappedDoc.blocks.slice(15).map((b) => ({ id: b.id, role: 'body' as const, confidence: 0.9 })),
+        'auto_per_sentence'
+      ),
+      18
+    );
+    expect(longWrapped.label).toBe('整理第 1–10 頁');
+
+    // 只有 autoCheckedIds 時不應誤標 aiCleaned=true
+    const autoOnly = applyAiDecisions(pdfDoc, [], 'auto_per_sentence', {
+      autoCheckedIds: ['p-1'],
+    });
+    expect(autoOnly.aiCleaned).toBe(false);
+
+    // EPUB 3 章：第一窗僅涵蓋第 1 章，動態文字為「整理下一章」
+    const epubDoc = {
+      ...base,
+      sourceFormat: 'epub' as const,
+      blocks: [
+        { id: 'c1-a', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '第一章甲', pageNumber: 1, skipped: false },
+        { id: 'c1-b', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '第一章乙', pageNumber: 1, skipped: false },
+        { id: 'c2-a', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '重複頁眉', pageNumber: 2, skipped: false },
+        { id: 'c3-a', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '第三章甲', pageNumber: 3, skipped: false },
+      ],
+    };
+    const epubWin = selectAiWindow(epubDoc, 0);
+    expect(epubWin.candidates.map((c) => c.id)).toEqual(['c1-a', 'c1-b']);
+    expect(describeNextAiAction(epubDoc, 0).label).toBe('整理下一章');
+
+    // 跨窗快取命中：納入 category；長段落（>60字）不產生快取鍵避免前 50 字撞車
+    const shortKey = buildAiPreviewKey(epubDoc.blocks[2], 'prose')!;
+    expect(buildAiPreviewKey({ role: 'body', text: '長'.repeat(61) }, 'prose')).toBeNull();
+    const cachedDoc = {
+      ...epubDoc,
+      aiPreviewCache: { [shortKey]: { role: 'noise' as const, confidence: 0.95 } },
+    };
+    const cachedWin = selectAiWindow(cachedDoc, 2);
+    expect(cachedWin.candidates).toEqual([]);
+    expect(cachedWin.cachedDecisions).toEqual([{ id: 'c2-a', role: 'noise', confidence: 0.95 }]);
+
+    // restoreRuleRoles 應清除 aiChecked 與 aiPreviewCache 並設 aiAutoPaused=true
+    const restored = restoreRuleRoles(
+      applyAiDecisions(cachedDoc, cachedWin.cachedDecisions, 'auto_per_sentence', {
+        cacheUpdates: { [buildAiPreviewKey(epubDoc.blocks[0], 'prose')!]: { role: 'body', confidence: 0.9 } },
+      }),
+      'auto_per_sentence'
+    );
+    expect(restored.blocks.some((b) => b.aiChecked)).toBe(false);
+    expect(restored.aiPreviewCache).toBeUndefined();
+    expect(restored.aiAutoPaused).toBe(true);
+
+    // headingItems 超過 60 筆時啟用分層抽樣上限 <= 60
+    const manyHeadings = Array.from({ length: 90 }, (_, i) => ({
+      id: `h-${i + 1}`,
+      order: i,
+      role: 'heading' as const,
+      ruleRole: 'heading' as const,
+      level: (i % 3) + 1,
+      ruleLevel: (i % 3) + 1,
+      text: `標題 ${i + 1}`,
+      skipped: false,
+    }));
+    const hPlan = selectBlocksForAiHierarchy(manyHeadings, 'prose');
+    expect(hPlan.headingItems.length).toBeLessThanOrEqual(60);
+    expect(hPlan.headingGroupMembers.size).toBeGreaterThan(0);
+  });
+
+  it('Phase 2 分塊儲存：PDF 10 頁切塊、EPUB 按章切塊與輕量書架摘要', () => {
+    const base = parsePastedText('短文。', '測試');
+    // 短文維持原樣不剝離
+    expect(toDocumentSummary(base).blocks.length).toBe(base.blocks.length);
+
+    // PDF 15 頁 150 blocks
+    const pdfBlocks = Array.from({ length: 150 }, (_, i) => ({
+      id: `b-${i + 1}`,
+      order: i,
+      role: 'body' as const,
+      ruleRole: 'body' as const,
+      text: `內容 ${i + 1}`,
+      pageNumber: Math.floor(i / 10) + 1,
+      skipped: false,
+    }));
+    const pdfSentences = pdfBlocks.map((b, i) => ({
+      id: `s-${i + 1}`,
+      blockId: b.id,
+      index: i,
+      text: b.text,
+      lang: 'zh' as const,
+      role: 'body' as const,
+      isBlockEnd: true,
+      estimatedSeconds: 1,
+    }));
+    const pdfDoc = { ...base, sourceFormat: 'pdf' as const, blocks: pdfBlocks, sentences: pdfSentences };
+    const { metas, records } = splitDocumentIntoChunks(pdfDoc);
+    expect(metas.length).toBe(2);
+    expect(metas[0].label).toBe('第 1–10 頁');
+    expect(metas[1].label).toBe('第 11–15 頁');
+    expect(metas[0].sentenceStart).toBe(0);
+    expect(metas[1].sentenceStart).toBe(100);
+    expect(records.reduce((sum, r) => sum + r.sentences.length, 0)).toBe(150);
+
+    const summary = toDocumentSummary({ ...pdfDoc, chunks: metas });
+    expect(summary.blocks).toEqual([]);
+    expect(summary.sentences).toEqual([]);
+    expect(summary.totalSentencesCount).toBe(150);
+
+    // EPUB 3 章
+    const epubDoc = {
+      ...base,
+      sourceFormat: 'epub' as const,
+      blocks: [
+        { id: 'c1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '一', pageNumber: 1, skipped: false },
+        { id: 'c2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '二', pageNumber: 2, skipped: false },
+        { id: 'c3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '三', pageNumber: 3, skipped: false },
+      ],
+      sentences: [],
+    };
+    expect(splitDocumentIntoChunks(epubDoc).metas.map((m) => m.label)).toEqual([
+      '第 1 章',
+      '第 2 章',
+      '第 3 章',
+    ]);
+
+    // v2 未分塊長文（無 chunks 欄位）不應被 toDocumentSummary 剝離
+    expect(toDocumentSummary(pdfDoc).blocks.length).toBe(150);
+
+    // sheet_music repeatChorus 情境：重複副歌句（blockId 指回首段）須保留原播放順序
+    const chorusBlocks = Array.from({ length: 125 }, (_, i) => ({
+      id: `m-${i + 1}`,
+      order: i,
+      role: 'body' as const,
+      ruleRole: 'body' as const,
+      text: `樂段 ${i + 1}`,
+      skipped: false,
+    }));
+    const chorusSentences = [
+      { id: 'm-1-s0', blockId: 'm-1', index: 0, text: '副歌A', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
+      { id: 'm-70-s0', blockId: 'm-70', index: 1, text: '主歌二', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
+      { id: 'm-1-rep1-s0', blockId: 'm-1', index: 2, text: '副歌A', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
+    ];
+    const chorusDoc = { ...base, sourceFormat: 'txt' as const, blocks: chorusBlocks, sentences: chorusSentences };
+    const reassembled = splitDocumentIntoChunks(chorusDoc).records.flatMap((r) => r.sentences);
+    expect(reassembled.map((s) => s.id)).toEqual(['m-1-s0', 'm-70-s0', 'm-1-rep1-s0']);
+  });
+
+  it('Phase 3 分段解析：長 PDF 建檔、續載 pending Chunk 與 SHA-256 重傳核對', async () => {
+    // buildStagedChunkMetas
+    const pdfMetas = buildStagedChunkMetas('pdf', 25, { blockCount: 10, sentenceCount: 20 });
+    expect(pdfMetas.map((m) => [m.label, m.parseStatus])).toEqual([
+      ['第 1–10 頁', 'parsed'],
+      ['第 11–20 頁', 'pending'],
+      ['第 21–25 頁', 'pending'],
+    ]);
+
+    // 真實 21 頁 PDF 分段匯入
+    const pages = Array.from({ length: 21 }, (_, i) => ({
+      ops: [
+        {
+          text: `Page ${i + 1} content paragraph for staged loading test.`,
+          x: 72,
+          y: 720,
+          fontSize: 12,
+        },
+      ],
+    }));
+    const bytes = buildPdfBytes(pages);
+    const file = new File([bytes], 'long-book.pdf', { type: 'application/pdf' });
+    const doc = await parseLocalFile(file);
+
+    expect(doc.chunks?.length).toBe(3);
+    expect(doc.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'pending', 'pending']);
+    expect(doc.sourceSha256).toBe(await computeSha256Hex(bytes));
+    expect(doc.sourceTotalUnits).toBe(21);
+    expect(doc.blocks.every((b) => (b.pageNumber ?? 0) <= 10)).toBe(true);
+    expect(getCachedRawBuffer(doc.id)).toBeDefined();
+
+    // 續載第 2 段（第 11–20 頁）：保留舊區塊 ID / 進度，新區塊前綴不撞 ID，句子 index 連續
+    const withProgress = { ...doc, lastSentenceIndex: 2 };
+    const cachedBuf = getCachedRawBuffer(doc.id)!;
+    const { doc: afterChunk1, newChunkRecord } = await loadPendingChunk(
+      withProgress,
+      cachedBuf,
+      1,
+      'auto_per_sentence'
+    );
+    expect(afterChunk1.lastSentenceIndex).toBe(2);
+    expect(afterChunk1.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'parsed', 'pending']);
+    expect(newChunkRecord.blocks.every((b) => b.id.startsWith('c1-'))).toBe(true);
+    expect(new Set(afterChunk1.blocks.map((b) => b.id)).size).toBe(afterChunk1.blocks.length);
+    expect(afterChunk1.sentences.map((s) => s.index)).toEqual(
+      afterChunk1.sentences.map((_, i) => i)
+    );
+
+    // 清除記憶體暫存並驗證 SHA-256 重傳核對
+    evictRawBuffer(doc.id);
+    expect(getCachedRawBuffer(doc.id)).toBeUndefined();
+    const wrongFile = new File([new TextEncoder().encode('wrong')], 'other.pdf', {
+      type: 'application/pdf',
+    });
+    await expect(verifyAndCacheReupload(afterChunk1, wrongFile, false)).rejects.toThrow('不一致');
+    expect(getCachedRawBuffer(doc.id)).toBeUndefined();
+    const withoutHash = { ...afterChunk1, sourceSha256: undefined };
+    await expect(verifyAndCacheReupload(withoutHash, file, false)).rejects.toThrow('缺少');
+    const verified = await verifyAndCacheReupload(afterChunk1, file, false);
+    expect(verified.buffer.byteLength).toBe(bytes.byteLength);
+    expect(getCachedRawBuffer(doc.id)).toBeDefined();
+    evictRawBuffer(doc.id);
+
+    // 長篇純掃描 PDF（21 頁無文字層）於建檔首段仍須擋下
+    const scannedBytes = buildPdfBytes(Array.from({ length: 21 }, () => ({ ops: [] })));
+    const scannedFile = new File([scannedBytes], 'scanned-book.pdf', { type: 'application/pdf' });
+    await expect(parseLocalFile(scannedFile)).rejects.toThrow('OCR');
   });
 });

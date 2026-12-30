@@ -24,6 +24,7 @@ import {
   type DocumentPagesClassifier,
 } from './pipeline';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
+import { computeSha256Hex } from './staged-loader';
 
 export { assignBlockAnchors };
 
@@ -61,13 +62,6 @@ async function blobToUint8Array(data: Blob | string): Promise<Uint8Array> {
     reader.readAsArrayBuffer(data);
   });
   return new Uint8Array(buffer);
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /**
@@ -230,7 +224,7 @@ export async function buildSourceBlobRecord(
   meta?: { fileName?: string; sourceRef?: string; mimeType?: string }
 ): Promise<SourceBlobRecord> {
   const bytes = await blobToUint8Array(data);
-  const sha256 = await sha256Hex(bytes);
+  const sha256 = await computeSha256Hex(bytes);
   return {
     id: `src-${documentId}`,
     documentId,
@@ -298,6 +292,7 @@ async function reparseFromSource(
   return parseLocalFile(file, undefined, {
     ...(category ? { category } : !classify && !classifyPages ? { category: doc.category ?? 'prose' } : {}),
     mixedLangMode,
+    stagedLoading: false,
     ...(category ? {} : { classify, classifyPages }),
   });
 }
@@ -390,7 +385,20 @@ export async function reanalyzeDocument(
   // 無原始檔：退回階段 ③～⑤ 重套規則
   let updated: DocumentRecord;
   if (options.category) {
-    const baseUpdated = updateDocumentCategory(doc, options.category, options.mixedLangMode);
+    const categoryChanged = options.category !== (doc.category ?? 'prose');
+    const cleanedBlocks = categoryChanged
+      ? doc.blocks.map((b) => {
+          if (!b.aiChecked) return b;
+          const next = { ...b };
+          delete next.aiChecked;
+          return next;
+        })
+      : doc.blocks;
+    const baseUpdated = updateDocumentCategory(
+      { ...doc, blocks: cleanedBlocks },
+      options.category,
+      options.mixedLangMode
+    );
     const { blocks: merged } = applyOverridesToBlocks(baseUpdated.blocks, doc.overrides ?? []);
     const blocks = detectBlockQualityFlags(merged, options.category);
     const features = detectDocumentFeatures(blocks, options.category);
@@ -408,6 +416,10 @@ export async function reanalyzeDocument(
       lastSentenceIndex: Math.min(doc.lastSentenceIndex, Math.max(0, sentences.length - 1)),
       updatedAt: now,
     };
+    if (categoryChanged) {
+      delete updated.aiPreviewCache;
+      delete updated.aiAutoPaused;
+    }
   } else {
     const category = doc.category ?? 'prose';
     const ruled = assignBlockAnchors(

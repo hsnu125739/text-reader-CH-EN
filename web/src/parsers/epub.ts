@@ -194,6 +194,36 @@ function parseNcxToc(ncxXml: string, ncxPath: string): Map<string, EpubTocEntry[
   return tocByPath;
 }
 
+export interface EpubParseOptions {
+  /** 僅解析指定章節範圍（1-based 含端點，供長 EPUB 分段解析使用） */
+  chapterRange?: { start: number; end: number };
+}
+
+/** 快速讀取 EPUB OPF spine 總章數（不解壓章節內容，供決定是否啟用分段解析） */
+export async function getEpubChapterCount(buffer: ArrayBuffer): Promise<number> {
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(buffer);
+  } catch {
+    throw new Error('無法解壓縮此 EPUB 檔案，檔案可能已損毀或格式不正確。');
+  }
+  if (await detectDrm(zip)) throw new Error(DRM_ERROR);
+  const containerFile = zip.file('META-INF/container.xml');
+  if (!containerFile) {
+    if (zip.file('META-INF/rights.xml')) throw new Error(DRM_ERROR);
+    throw new Error('無效的 EPUB 檔案：缺少 META-INF/container.xml。');
+  }
+  const containerDoc = parseXml(await containerFile.async('string'));
+  const opfPath = getElementsByLocalName(containerDoc, 'rootfile')[0]?.getAttribute('full-path')?.trim();
+  if (!opfPath) throw new Error('無效的 EPUB 檔案：找不到 OPF 目錄定義。');
+  const opfFile = zip.file(opfPath);
+  if (!opfFile) throw new Error(`找不到 EPUB 檔案內容：${opfPath}`);
+  const opfDoc = parseXml(await opfFile.async('string'));
+  return getElementsByLocalName(opfDoc, 'itemref')
+    .map((el) => el.getAttribute('idref'))
+    .filter((id): id is string => Boolean(id)).length;
+}
+
 /**
  * 解析 `.epub` 電子書：
  * - 偵測 `META-INF/encryption.xml` 非字型加密內容並回報 DRM 友善錯誤
@@ -202,7 +232,8 @@ function parseNcxToc(ncxXml: string, ncxPath: string): Map<string, EpubTocEntry[
 export async function parseEpubFile(
   buffer: ArrayBuffer,
   fileName: string,
-  onProgress?: (p: ImportProgress) => void
+  onProgress?: (p: ImportProgress) => void,
+  options?: EpubParseOptions
 ): Promise<WebParseResult> {
   let zip: JSZip;
   try {
@@ -290,8 +321,11 @@ export async function parseEpubFile(
   const allBlocks: TextBlock[] = [];
   const allHints: (BlockLayoutHint | undefined)[] = [];
   const totalChapters = spineRefs.length;
+  const isRanged = Boolean(options?.chapterRange);
+  const startIdx = isRanged ? Math.max(0, options!.chapterRange!.start - 1) : 0;
+  const endIdx = isRanged ? Math.min(totalChapters - 1, options!.chapterRange!.end - 1) : totalChapters - 1;
 
-  for (let i = 0; i < totalChapters; i++) {
+  for (let i = startIdx; i <= endIdx; i++) {
     const entry = manifest.get(spineRefs[i]);
     if (!entry) continue;
 
@@ -388,7 +422,7 @@ export async function parseEpubFile(
       !isDecorativeSeparator(b.text) &&
       cleanTextForSpeech(b.text).length > 0
   );
-  if (!hasReadable) {
+  if (!hasReadable && !isRanged) {
     throw new Error(
       hasRightsFile ? DRM_ERROR : '此 EPUB 檔案未包含可讀取的文字章節。'
     );

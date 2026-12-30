@@ -4,7 +4,8 @@ export class HttpError extends Error {
   constructor(
     public readonly status: 400 | 401 | 403 | 429 | 500 | 502,
     public readonly code: ApiErrorCode,
-    message: string
+    message: string,
+    public readonly retryAfterSec?: number
   ) {
     super(message);
     this.name = 'HttpError';

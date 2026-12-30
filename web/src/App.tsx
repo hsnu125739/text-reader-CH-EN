@@ -31,13 +31,21 @@ import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/play
 import {
   applyAiDecisions,
   applyAiHierarchyDecisions,
+  buildAiPreviewKey,
   expandAiDecisions,
+  loadPendingChunk,
   restoreRuleRoles,
-  selectBlocksForAiClean,
+  selectAiWindow,
   selectBlocksForAiHierarchy,
   updateDocumentBlocks,
   updateDocumentReadingOptions,
 } from './core/pipeline';
+import {
+  clearRawBufferCache,
+  evictRawBuffer,
+  resolveSourceBuffer,
+  verifyAndCacheReupload,
+} from './core/staged-loader';
 import { resolveRolePolicy } from './core/speech';
 import {
   buildSourceBlobRecord,
@@ -54,11 +62,13 @@ import {
   clearAudioCache,
   clearLexicon,
   clearTemplates,
+  commitLoadedChunk,
   deleteDocument,
   deleteLexiconEntry,
   deleteTemplate,
   getCachedDocumentIds,
   getCacheUsage,
+  getDocument,
   getSettings,
   getSourceByDocumentId,
   getSourcesUsage,
@@ -71,6 +81,7 @@ import {
   saveSettings,
   saveSource,
   saveTemplate,
+  toDocumentSummary,
   updateDocumentProgress,
 } from './db/storage';
 
@@ -94,7 +105,7 @@ export function App() {
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [templates, setTemplates] = useState<TemplateFingerprintRecord[]>([]);
   const [lexicon, setLexicon] = useState<LexiconEntry[]>([]);
-  const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null);
   const [cachedDocIds, setCachedDocIds] = useState<Set<string>>(() => new Set());
   const [cacheUsage, setCacheUsage] = useState({ bytes: 0, count: 0 });
   const [sourcesUsage, setSourcesUsage] = useState({ bytes: 0, count: 0 });
@@ -107,9 +118,40 @@ export function App() {
   const [playerState, setPlayerState] = useState<PlayerState>(INITIAL_PLAYER_STATE);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ type: 'info' | 'error'; message: string } | null>(null);
+  const [chunkBusy, setChunkBusy] = useState(false);
+  const [missingSourceDocId, setMissingSourceDocId] = useState<string | null>(null);
+  const [chunkError, setChunkError] = useState<string | null>(null);
 
   const playerRef = useRef<ReaderPlayer | null>(null);
-  const activeDoc = docs.find((d) => d.id === activeDocId) ?? null;
+  const aiCooldownUntilRef = useRef(0);
+  const aiBusyRef = useRef(false);
+  const activeDocRef = useRef<DocumentRecord | null>(null);
+  activeDocRef.current = activeDoc;
+  const activeDocIdRef = useRef<string | null>(null);
+  activeDocIdRef.current = activeDoc?.id ?? null;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const playerIndexRef = useRef(playerState.currentIndex);
+  playerIndexRef.current = playerState.currentIndex;
+  const chunkBusyRef = useRef(false);
+  const openReqIdRef = useRef(0);
+  const deletedDocIdsRef = useRef(new Set<string>());
+
+  const commitActiveDoc = useCallback((next: DocumentRecord, moveToTop = false) => {
+    const synced: DocumentRecord =
+      activeDocRef.current?.id === next.id && next.lastSentenceIndex !== activeDocRef.current.lastSentenceIndex
+        ? { ...next, lastSentenceIndex: Math.max(next.lastSentenceIndex, activeDocRef.current.lastSentenceIndex) }
+        : next;
+    activeDocRef.current = synced;
+    setActiveDoc(synced);
+    const summary = toDocumentSummary(synced);
+    setDocs((prev) => {
+      if (moveToTop || !prev.some((d) => d.id === summary.id)) {
+        return [summary, ...prev.filter((d) => d.id !== summary.id)];
+      }
+      return prev.map((d) => (d.id === summary.id ? summary : d));
+    });
+  }, []);
 
   // Apply theme & reader typography variables to document root
   useEffect(() => {
@@ -215,10 +257,18 @@ export function App() {
       settings,
       (nextState) => setPlayerState(nextState),
       (docId, index) => {
+        const nowIso = new Date().toISOString();
+        if (activeDocRef.current?.id === docId) {
+          activeDocRef.current = {
+            ...activeDocRef.current,
+            lastSentenceIndex: index,
+            updatedAt: nowIso,
+          };
+        }
         setDocs((prev) =>
           prev.map((d) =>
             d.id === docId
-              ? { ...d, lastSentenceIndex: index, updatedAt: new Date().toISOString() }
+              ? { ...d, lastSentenceIndex: index, updatedAt: nowIso }
               : d,
           ),
         );
@@ -274,7 +324,7 @@ export function App() {
         next.readingOptions,
         next.mixedLangMode,
       );
-      setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      commitActiveDoc(updated);
       void saveDocument(updated);
     }
   };
@@ -295,7 +345,8 @@ export function App() {
       docToSave = { ...doc, sourceId: source.id };
     }
     await saveDocument(docToSave);
-    setDocs((prev) => [docToSave, ...prev.filter((d) => d.id !== docToSave.id)]);
+    const summary = toDocumentSummary(docToSave);
+    setDocs((prev) => [summary, ...prev.filter((d) => d.id !== summary.id)]);
     if (
       settings.templateFingerprintEnabled &&
       docToSave.fingerprintSignature &&
@@ -313,7 +364,15 @@ export function App() {
   };
 
   const handleDeleteDoc = async (id: string) => {
-    if (activeDocId === id) setActiveDocId(null);
+    deletedDocIdsRef.current.add(id);
+    evictRawBuffer(id);
+    if (activeDocIdRef.current === id) {
+      activeDocIdRef.current = null;
+      activeDocRef.current = null;
+      setActiveDoc(null);
+      setMissingSourceDocId(null);
+      setChunkError(null);
+    }
     await deleteDocument(id);
     setDocs((prev) => prev.filter((d) => d.id !== id));
     await refreshCacheStats();
@@ -327,14 +386,52 @@ export function App() {
       settings.mixedLangMode,
       settings.readingOptions,
     );
-    const nextDoc = overrides ? { ...updated, overrides } : updated;
-    setDocs((prev) => prev.map((d) => (d.id === nextDoc.id ? nextDoc : d)));
+    // 使用者手動改判角色時移除對應短區塊快取，避免後續同開頭區塊沿用舊 AI 決策
+    let nextCache = updated.aiPreviewCache;
+    if (nextCache) {
+      const prevById = new Map(activeDoc.blocks.map((b) => [b.id, b]));
+      let cacheChanged = false;
+      const copy = { ...nextCache };
+      for (const b of blocks) {
+        const prev = prevById.get(b.id);
+        if (prev && prev.role !== b.role) {
+          const pageCat =
+            (b.pageNumber !== undefined ? activeDoc.pageCategories?.[b.pageNumber] : undefined) ??
+            activeDoc.category ??
+            'prose';
+          const oldKey = buildAiPreviewKey(prev, pageCat);
+          const newKey = buildAiPreviewKey(b, pageCat);
+          if (oldKey && oldKey in copy) {
+            delete copy[oldKey];
+            cacheChanged = true;
+          }
+          if (newKey && newKey in copy) {
+            delete copy[newKey];
+            cacheChanged = true;
+          }
+        }
+      }
+      if (cacheChanged) {
+        nextCache = Object.keys(copy).length > 0 ? copy : undefined;
+      }
+    }
+    const nextDoc: DocumentRecord = {
+      ...updated,
+      ...(overrides ? { overrides } : {}),
+    };
+    if (nextCache) nextDoc.aiPreviewCache = nextCache;
+    else delete nextDoc.aiPreviewCache;
+    commitActiveDoc(nextDoc);
     await saveDocument(nextDoc);
   };
 
   const handleReanalyzeDoc = async (targetDoc: DocumentRecord, categoryOverride?: DocCategory) => {
-    const source = await getSourceByDocumentId(targetDoc.id);
-    const { doc: rawUpdated, mode } = await reanalyzeDocument(targetDoc, source, {
+    const fullTarget =
+      activeDocRef.current?.id === targetDoc.id
+        ? activeDocRef.current
+        : ((await getDocument(targetDoc.id)) ?? targetDoc);
+    const source = await getSourceByDocumentId(fullTarget.id);
+    const { doc: rawUpdated, mode } = await reanalyzeDocument(fullTarget, source, {
       category: categoryOverride,
       mixedLangMode: settings.mixedLangMode,
     });
@@ -343,9 +440,13 @@ export function App() {
       settings.readingOptions,
       settings.mixedLangMode,
     );
+    if (deletedDocIdsRef.current.has(fullTarget.id)) return;
     await saveDocument(updated);
-    setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-    if (activeDocId === targetDoc.id) {
+    const summary = toDocumentSummary(updated);
+    setDocs((prev) => prev.map((d) => (d.id === summary.id ? summary : d)));
+    if (activeDocIdRef.current === fullTarget.id) {
+      activeDocRef.current = updated;
+      setActiveDoc(updated);
       setAiNotice({
         type: 'info',
         message:
@@ -386,7 +487,7 @@ export function App() {
       settings.mixedLangMode,
     );
     await saveDocument(restored);
-    setDocs((prev) => prev.map((d) => (d.id === restored.id ? restored : d)));
+    commitActiveDoc(restored);
     setAiNotice({ type: 'info', message: '已還原至上一版分析結果。' });
   };
 
@@ -395,110 +496,373 @@ export function App() {
     const nextDoc = { ...activeDoc };
     delete nextDoc.unmatchedOverrides;
     await saveDocument(nextDoc);
-    setDocs((prev) => prev.map((d) => (d.id === nextDoc.id ? nextDoc : d)));
+    commitActiveDoc(nextDoc);
   };
 
-  const handleAiClean = async (options?: { auto?: boolean }) => {
-    const targetDoc = activeDoc;
-    if (!targetDoc || aiBusy) return;
-    const { candidates, duplicateGroups } = selectBlocksForAiClean(targetDoc.blocks);
-    const initialPlan = selectBlocksForAiHierarchy(targetDoc.blocks, targetDoc.category);
-    const hasHierarchyWork =
-      initialPlan.headingItems.length > 0 || initialPlan.numberedItems.length > 0;
-    if (candidates.length === 0 && !hasHierarchyWork) {
-      if (!targetDoc.aiAutoRan) {
-        const marked: DocumentRecord = { ...targetDoc, aiAutoRan: true };
-        await saveDocument(marked);
-        setDocs((prev) => prev.map((d) => (d.id === marked.id ? marked : d)));
-      }
-      if (!options?.auto) {
-        setAiNotice({ type: 'info', message: '所有區塊皆已明確分類，無需呼叫 AI 整理。' });
-      }
-      return;
-    }
-    setAiBusy(true);
-    setAiNotice(null);
-    let workingDoc = targetDoc;
-    let roleStepDone = false;
-    try {
-      const statusCb = (msg: string) => {
-        if (!options?.auto) setAiNotice({ type: 'info', message: msg });
-      };
-      if (candidates.length > 0) {
-        const repDecisions = await aiClean(candidates, statusCb);
-        const allDecisions = expandAiDecisions(repDecisions, duplicateGroups);
-        workingDoc = applyAiDecisions(workingDoc, allDecisions, settings.mixedLangMode);
-        roleStepDone = true;
+  const handleAiClean = useCallback(
+    (options?: { auto?: boolean; fromBlockIndex?: number }): boolean => {
+      const targetDoc = activeDocRef.current;
+      if (!targetDoc || aiBusyRef.current) return false;
+      if (options?.auto && (targetDoc.aiAutoPaused || Date.now() < aiCooldownUntilRef.current)) {
+        return false;
       }
 
-      const plan =
-        candidates.length > 0
-          ? selectBlocksForAiHierarchy(workingDoc.blocks, workingDoc.category)
-          : initialPlan;
-      let hierarchyError: string | null = null;
-      if (plan.headingItems.length > 0 || plan.numberedItems.length > 0) {
+      const targetDocId = targetDoc.id;
+      const startCategory = targetDoc.category ?? 'prose';
+      const currentBlockId = targetDoc.sentences[playerIndexRef.current]?.blockId;
+      const defaultStart = currentBlockId
+        ? Math.max(0, targetDoc.blocks.findIndex((b) => b.id === currentBlockId))
+        : 0;
+      const startIdx = options?.fromBlockIndex ?? defaultStart;
+      const windowPlan = selectAiWindow(targetDoc, startIdx);
+      const initialHierarchy = selectBlocksForAiHierarchy(targetDoc.blocks, targetDoc.category, {
+        onlyUnconfirmed: true,
+      });
+      const hasHierarchyWork =
+        initialHierarchy.headingItems.length > 0 || initialHierarchy.numberedItems.length > 0;
+      const hasRoleWork =
+        windowPlan.candidates.length > 0 ||
+        windowPlan.cachedDecisions.length > 0 ||
+        windowPlan.autoCheckedIds.length > 0;
+
+      const setNoticeIfActive = (notice: { type: 'info' | 'error'; message: string } | null) => {
+        if (activeDocIdRef.current === targetDocId) setAiNotice(notice);
+      };
+
+      if (!hasRoleWork && !hasHierarchyWork) {
+        if (!targetDoc.aiAutoRan) {
+          const marked: DocumentRecord = { ...targetDoc, aiAutoRan: true };
+          commitActiveDoc(marked);
+          void saveDocument(marked);
+        }
+        if (!options?.auto) {
+          setNoticeIfActive({ type: 'info', message: '所有區塊皆已整理完畢，無需再呼叫 AI。' });
+        }
+        return false;
+      }
+
+      aiBusyRef.current = true;
+      setAiBusy(true);
+      setNoticeIfActive(null);
+
+      void (async () => {
+        let sentCount = 0;
+        const cachedCount = windowPlan.cachedDecisions.length;
+        let autoCheckedApplied = false;
+        const clearAutoPaused = !options?.auto;
+
+        const getFreshDoc = (): DocumentRecord | null => {
+          const fresh = activeDocRef.current;
+          if (!fresh || fresh.id !== targetDocId) return null;
+          if ((fresh.category ?? 'prose') !== startCategory) return null;
+          if (options?.auto && fresh.aiAutoPaused) return null;
+          return fresh;
+        };
+
+        const commitDoc = async (next: DocumentRecord) => {
+          commitActiveDoc(next);
+          await saveDocument(next);
+        };
+
         try {
-          if (plan.headingItems.length > 0) {
-            const hDecisions = await aiHierarchy('heading', plan.headingItems, statusCb);
-            workingDoc = applyAiHierarchyDecisions(workingDoc, hDecisions, settings.mixedLangMode);
+          const statusCb = (msg: string) => {
+            if (!options?.auto) setNoticeIfActive({ type: 'info', message: msg });
+          };
+
+          // 先落盤快取命中與明確免檢區塊（零 token 消耗）
+          if (windowPlan.cachedDecisions.length > 0 || windowPlan.autoCheckedIds.length > 0) {
+            const fresh = getFreshDoc();
+            if (!fresh) return;
+            const curSettings = settingsRef.current;
+            const next = applyAiDecisions(fresh, windowPlan.cachedDecisions, curSettings.mixedLangMode, {
+              autoCheckedIds: windowPlan.autoCheckedIds,
+              readingOptions: curSettings.readingOptions,
+              clearAutoPaused,
+            });
+            autoCheckedApplied = true;
+            await commitDoc(next);
           }
-          if (plan.numberedItems.length > 0) {
-            const nDecisions = await aiHierarchy('numbered', plan.numberedItems, statusCb);
-            workingDoc = applyAiHierarchyDecisions(
-              workingDoc,
-              nDecisions,
-              settings.mixedLangMode,
-              plan.numberedGroupMembers,
-            );
+
+          // 分批呼叫 API，每批完成立即合併至最新 doc 並寫入 IndexedDB
+          let abortedByChange = false;
+          if (windowPlan.candidates.length > 0) {
+            await aiClean(windowPlan.candidates, statusCb, async (batchDecisions) => {
+              if (abortedByChange) return;
+              const fresh = getFreshDoc();
+              if (!fresh) {
+                abortedByChange = true;
+                return;
+              }
+              const cacheUpdates: Record<string, { role: TextBlock['role'] | 'none'; confidence?: number }> = {};
+              for (const d of batchDecisions) {
+                const key = windowPlan.candidateKeys.get(d.id);
+                if (key) {
+                  cacheUpdates[key] = {
+                    role: d.role,
+                    ...(d.confidence !== undefined ? { confidence: d.confidence } : {}),
+                  };
+                }
+              }
+              const curSettings = settingsRef.current;
+              const expanded = expandAiDecisions(batchDecisions, windowPlan.duplicateGroups);
+              const next = applyAiDecisions(fresh, expanded, curSettings.mixedLangMode, {
+                ...(autoCheckedApplied ? {} : { autoCheckedIds: windowPlan.autoCheckedIds }),
+                cacheUpdates,
+                readingOptions: curSettings.readingOptions,
+                clearAutoPaused,
+              });
+              autoCheckedApplied = true;
+              sentCount += batchDecisions.length;
+              await commitDoc(next);
+            });
+            if (abortedByChange) return;
+          }
+
+          const beforeHierarchy = getFreshDoc();
+          if (!beforeHierarchy) return;
+          const plan = selectBlocksForAiHierarchy(beforeHierarchy.blocks, beforeHierarchy.category, {
+            onlyUnconfirmed: true,
+          });
+          let hierarchyError: string | null = null;
+          if (plan.headingItems.length > 0 || plan.numberedItems.length > 0) {
+            try {
+              if (plan.headingItems.length > 0) {
+                const hDecisions = await aiHierarchy('heading', plan.headingItems, statusCb);
+                const fresh = getFreshDoc();
+                if (!fresh) return;
+                const curSettings = settingsRef.current;
+                const next = updateDocumentReadingOptions(
+                  applyAiHierarchyDecisions(fresh, hDecisions, curSettings.mixedLangMode, plan.headingGroupMembers),
+                  curSettings.readingOptions,
+                  curSettings.mixedLangMode,
+                );
+                await commitDoc(next);
+              }
+              if (plan.numberedItems.length > 0) {
+                const nDecisions = await aiHierarchy('numbered', plan.numberedItems, statusCb);
+                const fresh = getFreshDoc();
+                if (!fresh) return;
+                const curSettings = settingsRef.current;
+                const next = updateDocumentReadingOptions(
+                  applyAiHierarchyDecisions(fresh, nDecisions, curSettings.mixedLangMode, plan.numberedGroupMembers),
+                  curSettings.readingOptions,
+                  curSettings.mixedLangMode,
+                );
+                await commitDoc(next);
+              }
+            } catch (err) {
+              if (err instanceof ApiClientError && err.code === 'RATE_LIMITED') {
+                aiCooldownUntilRef.current =
+                  Date.now() + (err.retryAfterSec ? err.retryAfterSec * 1000 : 60_000);
+              }
+              hierarchyError =
+                err instanceof Error ? err.message : 'AI 層次確認失敗，已保留規則層級。';
+            }
+          }
+
+          const finalFresh = getFreshDoc();
+          if (!finalFresh) return;
+          if (!finalFresh.aiAutoRan || (clearAutoPaused && finalFresh.aiAutoPaused)) {
+            const finalized: DocumentRecord = { ...finalFresh, aiAutoRan: true };
+            if (clearAutoPaused) delete finalized.aiAutoPaused;
+            await commitDoc(finalized);
+          }
+
+          if (hierarchyError) {
+            const savedCount = sentCount + cachedCount;
+            setNoticeIfActive({
+              type: 'error',
+              message:
+                savedCount > 0
+                  ? `角色整理已保存 ${savedCount} 筆，但層次確認失敗（已保留規則層級）：${hierarchyError}`
+                  : `AI 層次確認失敗（已保留規則層級）：${hierarchyError}`,
+            });
+          } else if (!options?.auto) {
+            const remainingAfter = Math.max(0, windowPlan.remainingCount - windowPlan.windowCandidateCount);
+            const summary = [
+              sentCount > 0 ? `送出判斷 ${sentCount} 筆` : '',
+              cachedCount > 0 ? `快取沿用 ${cachedCount} 筆` : '',
+              plan.headingItems.length > 0 ? `標題層次 ${plan.headingItems.length} 筆` : '',
+              plan.numberedItems.length > 0 ? `編號層次 ${plan.numberedItems.length} 筆` : '',
+            ]
+              .filter(Boolean)
+              .join('、');
+            setNoticeIfActive({
+              type: 'info',
+              message: `本區間整理完成（${summary || '已確認無需調整'}；${remainingAfter > 0 ? `尚餘 ${remainingAfter} 個待整理區塊` : '全文已整理完畢'}）。`,
+            });
+          }
+          void refreshQuota();
+        } catch (err) {
+          if (err instanceof ApiClientError && err.code === 'RATE_LIMITED') {
+            aiCooldownUntilRef.current =
+              Date.now() + (err.retryAfterSec ? err.retryAfterSec * 1000 : 60_000);
+          }
+          const savedParts = [
+            sentCount > 0 ? `API ${sentCount} 筆` : '',
+            cachedCount > 0 ? `快取 ${cachedCount} 筆` : '',
+          ]
+            .filter(Boolean)
+            .join('、');
+          const savedHint = savedParts ? `已保存前段（${savedParts}），其餘` : '';
+          const message =
+            err instanceof ApiClientError && err.code === 'RATE_LIMITED'
+              ? `${savedHint}因免費 AI 額度達速率限制已暫停，請稍後再點繼續。`
+              : err instanceof Error
+                ? `${savedHint ? `${savedHint}處理失敗：` : ''}${err.message}`
+                : 'AI 智慧整理失敗，請稍後再試。';
+          setNoticeIfActive({ type: 'error', message });
+        } finally {
+          aiBusyRef.current = false;
+          setAiBusy(false);
+        }
+      })();
+
+      return true;
+    },
+    [commitActiveDoc, refreshQuota],
+  );
+
+  const handleLoadNextChunk = useCallback(
+    (targetChunkIndex?: number, bufferOverride?: ArrayBuffer, skipBusyCheck = false): boolean => {
+      const curDoc = activeDocRef.current;
+      if (!curDoc || !curDoc.chunks) return false;
+      if (!skipBusyCheck && chunkBusyRef.current) return false;
+      const target =
+        targetChunkIndex !== undefined
+          ? curDoc.chunks.find((c) => c.index === targetChunkIndex && c.parseStatus === 'pending')
+          : curDoc.chunks.find((c) => c.parseStatus === 'pending');
+      if (!target) return false;
+
+      const targetDocId = curDoc.id;
+      chunkBusyRef.current = true;
+      setChunkBusy(true);
+      setChunkError(null);
+
+      void (async () => {
+        try {
+          const buffer = bufferOverride ?? (await resolveSourceBuffer(curDoc));
+          if (!buffer) {
+            if (activeDocIdRef.current === targetDocId) {
+              setMissingSourceDocId(targetDocId);
+            }
+            return;
+          }
+          const latest = activeDocRef.current;
+          if (!latest || latest.id !== targetDocId) return;
+          const curSettings = settingsRef.current;
+          const { newChunkRecord, meta: updatedMeta } = await loadPendingChunk(
+            latest,
+            buffer,
+            target.index,
+            curSettings.mixedLangMode,
+            curSettings.readingOptions,
+          );
+          if (deletedDocIdsRef.current.has(targetDocId)) return;
+
+          // 合併進最新 activeDoc 快照，避免解析期間的使用者編輯／AI 整理／分類切換被舊快照覆蓋
+          const fresh = activeDocRef.current;
+          if (!fresh || fresh.id !== targetDocId) return;
+          const existingIds = new Set(fresh.blocks.map((b) => b.id));
+          const freshNewBlocks = newChunkRecord.blocks.filter((b) => !existingIds.has(b.id));
+          const sentenceStart = fresh.sentences.length;
+          const reindexedNewSentences = newChunkRecord.sentences.map((s, i) => ({
+            ...s,
+            index: sentenceStart + i,
+          }));
+          const mergedChunkRecord = {
+            ...newChunkRecord,
+            blocks: freshNewBlocks,
+            sentences: reindexedNewSentences,
+          };
+          let cursor = 0;
+          const nextChunks = (fresh.chunks ?? []).map((c) => {
+            const item =
+              c.index === updatedMeta.index
+                ? {
+                    ...updatedMeta,
+                    blockCount: freshNewBlocks.length,
+                    sentenceCount: reindexedNewSentences.length,
+                    sentenceStart,
+                  }
+                : { ...c };
+            if (item.parseStatus === 'parsed') {
+              item.sentenceStart = cursor;
+              cursor += item.sentenceCount;
+            } else {
+              item.sentenceStart = cursor;
+            }
+            return item;
+          });
+          const mergedDoc: DocumentRecord = {
+            ...fresh,
+            blocks: [...fresh.blocks, ...freshNewBlocks],
+            sentences: [...fresh.sentences, ...reindexedNewSentences],
+            chunks: nextChunks,
+            totalSentencesCount: fresh.sentences.length + reindexedNewSentences.length,
+            updatedAt: new Date().toISOString(),
+          };
+          await commitLoadedChunk(mergedDoc, mergedChunkRecord);
+          if (activeDocIdRef.current === targetDocId) {
+            commitActiveDoc(mergedDoc);
+            setMissingSourceDocId(null);
           }
         } catch (err) {
-          hierarchyError =
-            err instanceof Error ? err.message : 'AI 層次確認失敗，已保留規則層級。';
+          if (activeDocIdRef.current === targetDocId) {
+            setChunkError(err instanceof Error ? err.message : '載入後續分段失敗，請稍後再試。');
+          }
+        } finally {
+          chunkBusyRef.current = false;
+          setChunkBusy(false);
+        }
+      })();
+
+      return true;
+    },
+    [commitActiveDoc],
+  );
+
+  const handleReuploadSource = useCallback(
+    async (file: File) => {
+      const curDoc = activeDocRef.current;
+      if (!curDoc || chunkBusyRef.current) return;
+      const targetDocId = curDoc.id;
+      chunkBusyRef.current = true;
+      setChunkBusy(true);
+      setChunkError(null);
+      try {
+        const { buffer, sourceId } = await verifyAndCacheReupload(
+          curDoc,
+          file,
+          settingsRef.current.saveSourceLocally,
+        );
+        if (deletedDocIdsRef.current.has(targetDocId) || activeDocIdRef.current !== targetDocId) {
+          chunkBusyRef.current = false;
+          setChunkBusy(false);
+          return;
+        }
+        if (sourceId && activeDocRef.current && activeDocRef.current.id === targetDocId) {
+          const withSource = { ...activeDocRef.current, sourceId };
+          commitActiveDoc(withSource);
+          await saveDocument(withSource);
+        }
+        setMissingSourceDocId(null);
+        // 交由 handleLoadNextChunk 接管並於結束時釋放 chunkBusyRef
+        const started = handleLoadNextChunk(undefined, buffer, true);
+        if (!started) {
+          chunkBusyRef.current = false;
+          setChunkBusy(false);
+        }
+      } catch (err) {
+        chunkBusyRef.current = false;
+        setChunkBusy(false);
+        if (activeDocIdRef.current === targetDocId) {
+          setChunkError(err instanceof Error ? err.message : '檔案核對失敗，請重新選擇相同檔案。');
         }
       }
-
-      const updated = updateDocumentReadingOptions(
-        { ...workingDoc, aiAutoRan: true },
-        settings.readingOptions,
-        settings.mixedLangMode,
-      );
-      await saveDocument(updated);
-      setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-      if (hierarchyError) {
-        setAiNotice({
-          type: 'error',
-          message: roleStepDone
-            ? `角色整理已完成，但層次確認失敗（已保留規則層級）：${hierarchyError}`
-            : `AI 層次確認失敗（已保留規則層級）：${hierarchyError}`,
-        });
-      } else if (!options?.auto) {
-        const summary = [
-          candidates.length > 0
-            ? `角色判斷 ${candidates.length} / ${targetDoc.blocks.length} 個區塊`
-            : '',
-          plan.headingItems.length > 0 ? `標題層次 ${plan.headingItems.length} 筆` : '',
-          plan.numberedItems.length > 0 ? `編號層次 ${plan.numberedItems.length} 筆` : '',
-        ]
-          .filter(Boolean)
-          .join('、');
-        setAiNotice({
-          type: 'info',
-          message: `AI 智慧整理完成（${summary}，原文內容未變動，可隨時還原規則判斷）。`,
-        });
-      }
-      void refreshQuota();
-    } catch (err) {
-      const message =
-        err instanceof ApiClientError && err.code === 'RATE_LIMITED'
-          ? '免費 AI 額度已達目前速率限制，請稍後再試或改用手動跳過區塊。'
-          : err instanceof Error
-            ? err.message
-            : 'AI 智慧整理失敗，請稍後再試。';
-      setAiNotice({ type: 'error', message });
-    } finally {
-      setAiBusy(false);
-    }
-  };
+    },
+    [commitActiveDoc, handleLoadNextChunk],
+  );
 
   const handleRestoreRules = async () => {
     if (!activeDoc) return;
@@ -507,8 +871,8 @@ export function App() {
       settings.readingOptions,
       settings.mixedLangMode,
     );
+    commitActiveDoc(restored);
     await saveDocument(restored);
-    setDocs((prev) => prev.map((d) => (d.id === restored.id ? restored : d)));
     setAiNotice({ type: 'info', message: '已還原規則引擎原始判斷。' });
   };
 
@@ -518,17 +882,23 @@ export function App() {
   };
 
   const handleClearSources = async () => {
+    clearRawBufferCache();
     await clearAllSources();
-    const cleaned = docs.map((d) => {
-      if (!d.sourceId) return d;
-      const copy = { ...d };
-      delete copy.sourceId;
-      return copy;
-    });
-    await Promise.all(
-      cleaned.filter((d, i) => d !== docs[i]).map((d) => saveDocument(d)),
+    // clearAllSources 已於單一 IndexedDB 交易內移除 documents.sourceId（不誤覆寫 docChunks）
+    setDocs((prev) =>
+      prev.map((d) => {
+        if (!d.sourceId) return d;
+        const copy = { ...d };
+        delete copy.sourceId;
+        return copy;
+      }),
     );
-    setDocs(cleaned);
+    if (activeDocRef.current?.sourceId) {
+      const nextActive = { ...activeDocRef.current };
+      delete nextActive.sourceId;
+      activeDocRef.current = nextActive;
+      setActiveDoc(nextActive);
+    }
     await refreshCacheStats();
   };
 
@@ -589,6 +959,13 @@ export function App() {
           onSaveLexiconEntry={(entry) => void handleSaveLexiconEntry(entry)}
           quota={quota}
           aiAssistEnabled={settings.aiAssistEnabled}
+          saveSourceLocally={settings.saveSourceLocally}
+          chunkBusy={chunkBusy}
+          missingSource={missingSourceDocId === activeDoc.id}
+          chunkError={chunkError}
+          onLoadNextChunk={handleLoadNextChunk}
+          onReuploadSource={(file) => void handleReuploadSource(file)}
+          onDismissChunkError={() => setChunkError(null)}
           onChangeReadingOption={(id, value) => {
             const nextReadingOptions = {
               ...settings.readingOptions,
@@ -606,14 +983,18 @@ export function App() {
           onBack={() => {
             playerRef.current?.pause();
             setAiNotice(null);
-            setActiveDocId(null);
+            setMissingSourceDocId(null);
+            setChunkError(null);
+            activeDocIdRef.current = null;
+            activeDocRef.current = null;
+            setActiveDoc(null);
           }}
           onOpenSettings={() => {
             setSettingsOpen(true);
             void refreshQuota();
             void refreshCacheStats();
           }}
-          onAiClean={(options) => void handleAiClean(options)}
+          onAiClean={handleAiClean}
           onRestoreRules={() => void handleRestoreRules()}
           onRestorePreviousSnapshot={() => void handleRestorePreviousSnapshot()}
           onDismissUnmatchedOverrides={() => void handleDismissUnmatchedOverrides()}
@@ -635,6 +1016,7 @@ export function App() {
           theme={settings.theme}
           aiAssistEnabled={settings.aiAssistEnabled}
           perPageClassify={settings.perPageClassify}
+          saveSourceLocally={settings.saveSourceLocally}
           templateFingerprintEnabled={settings.templateFingerprintEnabled}
           mixedLangMode={settings.mixedLangMode}
           onToggleTheme={() =>
@@ -648,19 +1030,24 @@ export function App() {
             void refreshQuota();
             void refreshCacheStats();
           }}
-          onOpenDoc={(doc) => {
+          onOpenDoc={async (doc) => {
+            const reqId = ++openReqIdRef.current;
             setAiNotice(null);
+            // 分塊儲存的文件（blocks 置空於 summary），開書時才從 docChunks 載入完整內容
+            const needsHydrate =
+              doc.blocks.length === 0 && Boolean(doc.chunks && doc.chunks.length > 0);
+            const hydrated = needsHydrate ? await getDocument(doc.id) : doc;
+            if (reqId !== openReqIdRef.current || !hydrated) return;
             const updated = updateDocumentReadingOptions(
-              doc,
+              hydrated,
               settings.readingOptions,
               settings.mixedLangMode,
             );
             const changed =
-              updated.sentences.length !== doc.sentences.length ||
-              updated.sentences.some((s, i) => s.id !== doc.sentences[i]?.id);
-            const targetDoc = changed ? updated : doc;
+              updated.sentences.length !== hydrated.sentences.length ||
+              updated.sentences.some((s, i) => s.id !== hydrated.sentences[i]?.id);
+            const targetDoc = changed ? updated : hydrated;
             if (changed) {
-              setDocs((prev) => prev.map((d) => (d.id === targetDoc.id ? targetDoc : d)));
               void saveDocument(targetDoc);
             }
 
@@ -668,14 +1055,14 @@ export function App() {
             if (!reduceMotion && typeof document.startViewTransition === 'function') {
               document.startViewTransition(() => {
                 flushSync(() => {
-                  setActiveDocId(targetDoc.id);
+                  commitActiveDoc(targetDoc);
                 });
                 if (targetDoc.lastSentenceIndex === 0) {
                   window.scrollTo({ top: 0, behavior: 'instant' });
                 }
               });
             } else {
-              setActiveDocId(targetDoc.id);
+              commitActiveDoc(targetDoc);
               if (targetDoc.lastSentenceIndex === 0) {
                 requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'instant' }));
               }

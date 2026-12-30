@@ -117,7 +117,7 @@ async function parseCaseDocument(entry: LoadedCase): Promise<DocumentRecord> {
   const file = new File([bytes], fileName, {
     type: MIME_BY_EXT[ext] ?? 'application/octet-stream',
   });
-  return parseLocalFile(file, undefined, { category });
+  return parseLocalFile(file, undefined, { category, stagedLoading: false });
 }
 
 function sha256(text: string): string {

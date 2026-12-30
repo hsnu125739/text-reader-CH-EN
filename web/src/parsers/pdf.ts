@@ -1371,9 +1371,12 @@ function assembleBlocks(
     }
   }
 
-  const firstOutlinePage = lines.find(
+  const firstOutlineCandidate = lines.find(
     (l) => !l.isNoise && l.category === 'bible_outline'
   )?.pageNumber;
+  // 僅當第 1 頁即為綱目（或明確逐頁混排切換至綱目）時視為封面，避免分段解析第 11–20 頁誤判第 11 頁為封面
+  const firstOutlinePage =
+    firstOutlineCandidate === 1 || pageCategories ? firstOutlineCandidate : undefined;
 
   // 計算每種 (page, colId) 的行長基準（第 75 百分位）與右緣基準（第 85 百分位）
   const colLengths = new Map<string, number[]>();
@@ -1950,6 +1953,26 @@ export interface PdfParseOptions {
   classifyPages?: (
     pages: { pageNumber: number; sampleText: string }[]
   ) => Promise<{ categories: Record<number, DocCategory>; confidences: Record<number, number> }>;
+  /** 僅解析指定頁碼範圍（1-based 含端點，供長 PDF 分段解析使用） */
+  pageRange?: { start: number; end: number };
+}
+
+/** 快速讀取 PDF 總頁數（不提取文字層，供決定是否啟用分段解析） */
+export async function getPdfPageCount(buffer: ArrayBuffer): Promise<number> {
+  const pdfjs = await getPdfjs();
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(buffer.slice(0)),
+    disableFontFace: true,
+    useSystemFonts: false,
+    isEvalSupported: false,
+    verbosity: 0,
+  });
+  const pdfDoc = await loadingTask.promise;
+  try {
+    return pdfDoc.numPages;
+  } finally {
+    await pdfDoc.destroy();
+  }
 }
 
 function round1(n: number): number {
@@ -2125,11 +2148,14 @@ export async function parsePdfFile(
 
   try {
     const numPages = pdfDoc.numPages;
+    const isRanged = Boolean(options?.pageRange);
+    const rangeStart = isRanged ? Math.max(1, options!.pageRange!.start) : 1;
+    const rangeEnd = isRanged ? Math.min(numPages, options!.pageRange!.end) : numPages;
     const pages: PageData[] = [];
     const structHints: PdfStructHint[] = [];
     let totalEffectiveChars = 0;
 
-    for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+    for (let pageNum = rangeStart; pageNum <= rangeEnd; pageNum++) {
       onProgress?.({
         stage: 'parsing',
         message: `正在解析 PDF 第 ${pageNum} / ${numPages} 頁…`,
@@ -2224,9 +2250,10 @@ export async function parsePdfFile(
       }
     }
 
-    // §4.3.1 掃描版 PDF 偵測（先擋下再呼叫任何 AI 分類）
-    const avgCharsPerPage = totalEffectiveChars / Math.max(1, numPages);
-    if (totalEffectiveChars < 30 || avgCharsPerPage < 15) {
+    // §4.3.1 掃描版 PDF 偵測（建檔首段 rangeStart === 1 仍須擋下純掃描 PDF）
+    const scannedPageCount = Math.max(1, rangeEnd - rangeStart + 1);
+    const avgCharsPerPage = totalEffectiveChars / scannedPageCount;
+    if ((!isRanged || rangeStart === 1) && (totalEffectiveChars < 30 || avgCharsPerPage < 15)) {
       throw new Error(SCANNED_PDF_ERROR);
     }
 
@@ -2290,11 +2317,15 @@ export async function parsePdfFile(
     };
 
     const matchedTemplate =
-      !options?.category && !pageCategories && options?.matchTemplate
+      !isRanged && !options?.category && !pageCategories && options?.matchTemplate
         ? options.matchTemplate(fingerprintSignature)
         : null;
 
-    if (matchedTemplate) {
+    if (isRanged && options?.category) {
+      // 後續分段沿用骨架階段判定之分類，不重複消耗 AI 額度
+      category = options.category;
+      categorySource = 'default';
+    } else if (matchedTemplate) {
       category = matchedTemplate.category;
       categorySource = 'fingerprint';
       templateId = matchedTemplate.id;
@@ -2362,8 +2393,8 @@ export async function parsePdfFile(
           ? 'vertical'
           : 'horizontal';
 
-    // §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪 + 類別專屬行級雜訊
-    markHeaderFooterAndPageNumbers(allLines, numPages);
+    // §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪（分段解析以實際解析頁數計算比例，避免 200 頁分母失真）
+    markHeaderFooterAndPageNumbers(allLines, scannedPageCount);
 
     const normalizedLines = normalizeCenteredTableRows(allLines);
 

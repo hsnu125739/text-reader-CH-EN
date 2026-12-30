@@ -133,6 +133,8 @@ export interface TextBlock {
   numbering?: BlockNumberingMeta;
   /** 審計旗標（例如 none_answer、ai_rule_disagree） */
   flags?: string[];
+  /** 是否已經過 AI 區塊角色檢查（供長文分階段續跑與去重，還原規則時清除） */
+  aiChecked?: boolean;
   /** 區塊穩定錨點（頁碼|正規化前24字|同錨重複序號），供重跑管線轉移使用者覆寫 */
   anchor?: string;
 }
@@ -156,6 +158,27 @@ export interface DocumentAnalysis {
   categorySource: 'ai' | 'fingerprint' | 'user' | 'default';
   categoryConfidence?: number;
   templateId?: string;
+}
+
+/** 分塊儲存中繼資料（長篇文件拆入 IndexedDB `docChunks` store） */
+export interface DocChunkMeta {
+  index: number;
+  label: string;
+  pageStart?: number;
+  pageEnd?: number;
+  parseStatus: 'pending' | 'parsed';
+  blockCount: number;
+  sentenceCount: number;
+  sentenceStart: number;
+}
+
+/** IndexedDB `docChunks` store 單筆紀錄 */
+export interface DocChunkRecord {
+  key: string;
+  documentId: string;
+  index: number;
+  blocks: TextBlock[];
+  sentences: SentenceItem[];
 }
 
 export interface SourceBlobRecord {
@@ -265,10 +288,24 @@ export interface DocumentRecord {
   /** 上次朗讀到的句子索引（從 0 開始） */
   lastSentenceIndex: number;
   totalEstimatedSeconds: number;
+  /** 輕量書架摘要用總句數（分塊儲存時 blocks/sentences 置空於 documents store） */
+  totalSentencesCount?: number;
+  /** 分塊儲存中繼清單（長篇文件或分段解析文件有值） */
+  chunks?: DocChunkMeta[];
+  /** 原始檔 SHA-256（即使關閉保存原始檔仍紀錄供重傳核對） */
+  sourceSha256?: string;
+  /** 原始檔位元組長度 */
+  sourceByteLength?: number;
+  /** 原始檔總頁數（PDF）或總章數（EPUB） */
+  sourceTotalUnits?: number;
   /** 是否曾套用過 Gemini AI 智慧整理 */
   aiCleaned: boolean;
   /** 是否已在載入文章時自動執行過一次 AI 整理（防呆，避免重複觸發） */
   aiAutoRan?: boolean;
+  /** 使用者手動還原規則判斷後設為 true，避免重開文章又自動覆寫 */
+  aiAutoPaused?: boolean;
+  /** 跨區間重複短區塊快取（key: `category|role|len<=60|text`），避免長文重複消耗 AI token */
+  aiPreviewCache?: Record<string, { role: BlockRole | 'none'; confidence?: number }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -384,6 +421,23 @@ export const TIER_HARD_LIMITS: Record<VoiceTier, number> = {
   neural2: 900_000,
   chirp3_hd: 900_000,
 };
+
+/** 解析 HTTP Retry-After 標頭（支援秒數與 HTTP-date），夾限於 1–120 秒 */
+export function parseRetryAfterSec(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const num = Number(trimmed);
+  if (Number.isFinite(num) && num > 0) {
+    return Math.min(120, Math.max(1, Math.ceil(num)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const diffSec = Math.ceil((dateMs - Date.now()) / 1000);
+    if (diffSec > 0) return Math.min(120, diffSec);
+  }
+  return undefined;
+}
 
 /** 目前設定結構版本號 */
 export const CURRENT_SETTINGS_VERSION = 3;

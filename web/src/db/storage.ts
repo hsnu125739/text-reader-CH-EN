@@ -5,6 +5,8 @@ import {
   type AudioCacheEntry,
   type BlockRole,
   type DocCategory,
+  type DocChunkMeta,
+  type DocChunkRecord,
   type DocumentRecord,
   type LexiconEntry,
   type SourceBlobRecord,
@@ -39,6 +41,13 @@ interface ReaderDB extends DBSchema {
       'by-documentId': string;
     };
   };
+  docChunks: {
+    key: string;
+    value: DocChunkRecord;
+    indexes: {
+      'by-documentId': string;
+    };
+  };
   templates: {
     key: string;
     value: TemplateFingerprintRecord;
@@ -49,11 +58,123 @@ interface ReaderDB extends DBSchema {
   };
 }
 
+/** 超過此區塊數的文件自動拆分為 `docChunks` 儲存，保持書架清單輕量 */
+export const CHUNK_STORAGE_THRESHOLD = 120;
+const PDF_CHUNK_PAGES = 10;
+const GENERIC_CHUNK_BLOCKS = 60;
+
+/**
+ * 將已解析的長文件切分為 Chunk 紀錄與輕量中繼清單（純函式，供儲存與測試共用）。
+ */
+export function splitDocumentIntoChunks(doc: DocumentRecord): {
+  metas: DocChunkMeta[];
+  records: DocChunkRecord[];
+} {
+  if (doc.blocks.length === 0) return { metas: [], records: [] };
+
+  const groups: TextBlock[][] = [];
+  const blockToChunk = new Map<string, number>();
+  const usePageGroups =
+    (doc.sourceFormat === 'pdf' || doc.sourceFormat === 'epub') &&
+    doc.blocks.some((b) => b.pageNumber !== undefined);
+
+  if (usePageGroups) {
+    let current: TextBlock[] = [];
+    let bucketStart = -1;
+    for (const block of doc.blocks) {
+      const page = block.pageNumber ?? (bucketStart >= 0 ? bucketStart : 1);
+      const bucketSize = doc.sourceFormat === 'epub' ? 1 : PDF_CHUNK_PAGES;
+      if (current.length > 0 && (page < bucketStart || page >= bucketStart + bucketSize)) {
+        groups.push(current);
+        current = [];
+      }
+      if (current.length === 0) bucketStart = page;
+      blockToChunk.set(block.id, groups.length);
+      current.push(block);
+    }
+    if (current.length > 0) groups.push(current);
+  } else {
+    for (let i = 0; i < doc.blocks.length; i += GENERIC_CHUNK_BLOCKS) {
+      const slice = doc.blocks.slice(i, i + GENERIC_CHUNK_BLOCKS);
+      const chunkIdx = groups.length;
+      for (const b of slice) blockToChunk.set(b.id, chunkIdx);
+      groups.push(slice);
+    }
+  }
+
+  // 保留 doc.sentences 原始順序（避免 sheet_music repeatChorus 重複副歌句被拉回首段）
+  const chunkSentences: DocumentRecord['sentences'][] = groups.map(() => []);
+  let cursorChunk = 0;
+  for (const s of doc.sentences) {
+    const ownerChunk = blockToChunk.get(s.blockId);
+    if (ownerChunk !== undefined && ownerChunk > cursorChunk) {
+      cursorChunk = ownerChunk;
+    }
+    chunkSentences[cursorChunk]?.push(s);
+  }
+
+  const metas: DocChunkMeta[] = [];
+  const records: DocChunkRecord[] = [];
+  let sentenceCursor = 0;
+  for (let i = 0; i < groups.length; i++) {
+    const blocks = groups[i];
+    const sentences = chunkSentences[i];
+    const pages = blocks
+      .map((b) => b.pageNumber)
+      .filter((p): p is number => p !== undefined);
+    const pageStart = pages.length > 0 ? Math.min(...pages) : undefined;
+    const pageEnd = pages.length > 0 ? Math.max(...pages) : undefined;
+    const label =
+      doc.sourceFormat === 'epub' && pageStart !== undefined
+        ? `第 ${pageStart} 章`
+        : doc.sourceFormat === 'pdf' && pageStart !== undefined && pageEnd !== undefined
+          ? pageStart === pageEnd
+            ? `第 ${pageStart} 頁`
+            : `第 ${pageStart}–${pageEnd} 頁`
+          : `第 ${i + 1} 段`;
+
+    metas.push({
+      index: i,
+      label,
+      ...(pageStart !== undefined ? { pageStart } : {}),
+      ...(pageEnd !== undefined ? { pageEnd } : {}),
+      parseStatus: 'parsed',
+      blockCount: blocks.length,
+      sentenceCount: sentences.length,
+      sentenceStart: sentenceCursor,
+    });
+    records.push({
+      key: `${doc.id}:${i}`,
+      documentId: doc.id,
+      index: i,
+      blocks,
+      sentences,
+    });
+    sentenceCursor += sentences.length;
+  }
+
+  return { metas, records };
+}
+
+/** 產出給書架清單使用的輕量文件摘要（僅剝離已分塊文件之 blocks/sentences） */
+export function toDocumentSummary(doc: DocumentRecord): DocumentRecord {
+  const hasStoredChunks = Boolean(doc.chunks && doc.chunks.length > 0);
+  if (!hasStoredChunks) return doc;
+  const totalSentencesCount =
+    doc.sentences.length > 0 ? doc.sentences.length : (doc.totalSentencesCount ?? 0);
+  return {
+    ...doc,
+    blocks: [],
+    sentences: [],
+    totalSentencesCount,
+  };
+}
+
 let dbPromise: Promise<IDBPDatabase<ReaderDB>> | null = null;
 
 function getDb(): Promise<IDBPDatabase<ReaderDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<ReaderDB>('reader-db', 2, {
+    dbPromise = openDB<ReaderDB>('reader-db', 3, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           db.createObjectStore('documents', { keyPath: 'id' });
@@ -67,6 +188,10 @@ function getDb(): Promise<IDBPDatabase<ReaderDB>> {
           sources.createIndex('by-documentId', 'documentId');
           db.createObjectStore('templates', { keyPath: 'id' });
           db.createObjectStore('lexicon', { keyPath: 'id' });
+        }
+        if (oldVersion < 3) {
+          const docChunks = db.createObjectStore('docChunks', { keyPath: 'key' });
+          docChunks.createIndex('by-documentId', 'documentId');
         }
       },
     });
@@ -171,7 +296,7 @@ export async function listDocuments(): Promise<DocumentRecord[]> {
   for (const raw of rawDocs) {
     const res = migrateDocumentRoles(raw);
     if (res.changed) await db.put('documents', res.doc);
-    migrated.push(res.doc);
+    migrated.push(toDocumentSummary(res.doc));
   }
   return migrated.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
@@ -180,14 +305,168 @@ export async function getDocument(id: string): Promise<DocumentRecord | undefine
   const db = await getDb();
   const raw = await db.get('documents', id);
   if (!raw) return undefined;
-  const res = migrateDocumentRoles(raw);
-  if (res.changed) await db.put('documents', res.doc);
+  let hydrated: DocumentRecord = raw;
+  if (raw.blocks.length === 0 && raw.chunks && raw.chunks.length > 0) {
+    const chunkIndex = db.transaction('docChunks', 'readonly').store.index('by-documentId');
+    const chunkRecords = (await chunkIndex.getAll(IDBKeyRange.only(id))).sort(
+      (a, b) => a.index - b.index
+    );
+    const blocks: TextBlock[] = [];
+    const sentences: DocumentRecord['sentences'] = [];
+    for (const chunk of chunkRecords) {
+      blocks.push(...chunk.blocks);
+      sentences.push(...chunk.sentences);
+    }
+    hydrated = { ...raw, blocks, sentences };
+  }
+  const res = migrateDocumentRoles(hydrated);
+  if (res.changed) await saveDocument(res.doc);
   return res.doc;
 }
 
 export async function saveDocument(doc: DocumentRecord): Promise<void> {
   const db = await getDb();
-  await db.put('documents', doc);
+  const hasPendingChunks = Boolean(doc.chunks?.some((c) => c.parseStatus === 'pending'));
+  if (!hasPendingChunks && doc.blocks.length === 0 && doc.chunks?.some((c) => c.parseStatus === 'parsed')) {
+    throw new Error('拒絕以輕量摘要物件覆寫已分塊文件，請先透過 getDocument 載入完整內容。');
+  }
+  const shouldChunk = doc.blocks.length > CHUNK_STORAGE_THRESHOLD && !hasPendingChunks;
+
+  const tx = db.transaction(['documents', 'docChunks'], 'readwrite');
+  const chunkStore = tx.objectStore('docChunks');
+  const docStore = tx.objectStore('documents');
+
+  if (shouldChunk) {
+    const { metas, records } = splitDocumentIntoChunks(doc);
+    const keepKeys = new Set(records.map((r) => r.key));
+    const idx = chunkStore.index('by-documentId');
+    let cursor = await idx.openCursor(IDBKeyRange.only(doc.id));
+    while (cursor) {
+      if (!keepKeys.has(cursor.primaryKey as string)) {
+        await cursor.delete();
+      }
+      cursor = await cursor.continue();
+    }
+    for (const record of records) {
+      await chunkStore.put(record);
+    }
+    await docStore.put({
+      ...doc,
+      blocks: [],
+      sentences: [],
+      totalSentencesCount: doc.sentences.length,
+      chunks: metas,
+    });
+  } else if (hasPendingChunks) {
+    // 分段解析中的文件：依已解析 chunks 優先用 ID 前綴（c{index}-）回寫 docChunks，避免編輯遺失或摘要誤寫
+    const parsedMetas = doc
+      .chunks!.filter((c) => c.parseStatus === 'parsed')
+      .sort((a, b) => a.index - b.index);
+    if (doc.blocks.length === 0 && parsedMetas.some((m) => m.blockCount > 0)) {
+      throw new Error('拒絕以輕量摘要物件覆寫分段解析中的文件，請先透過 getDocument 載入已解析內容。');
+    }
+    if (doc.blocks.length > 0 && parsedMetas.length > 0) {
+      const parsedIndexSet = new Set(parsedMetas.map((m) => m.index));
+      const blockToChunk = new Map<string, number>();
+      const blocksByChunk = new Map<number, TextBlock[]>();
+      const sentencesByChunk = new Map<number, DocumentRecord['sentences']>();
+      for (const m of parsedMetas) {
+        blocksByChunk.set(m.index, []);
+        sentencesByChunk.set(m.index, []);
+      }
+      for (const b of doc.blocks) {
+        const prefixMatch = b.id.match(/^c(\d+)-/);
+        const prefixIdx = prefixMatch ? Number.parseInt(prefixMatch[1], 10) : 0;
+        let ownerIdx: number | undefined;
+        if (parsedIndexSet.has(prefixIdx)) {
+          ownerIdx = prefixIdx;
+        } else {
+          const byPage = parsedMetas.find(
+            (m) =>
+              m.pageStart !== undefined &&
+              m.pageEnd !== undefined &&
+              b.pageNumber !== undefined &&
+              b.pageNumber >= m.pageStart &&
+              b.pageNumber <= m.pageEnd
+          );
+          ownerIdx = byPage?.index ?? parsedMetas[parsedMetas.length - 1].index;
+        }
+        blockToChunk.set(b.id, ownerIdx);
+        blocksByChunk.get(ownerIdx)!.push(b);
+      }
+      for (const s of doc.sentences) {
+        const ownerIdx = blockToChunk.get(s.blockId) ?? parsedMetas[parsedMetas.length - 1].index;
+        sentencesByChunk.get(ownerIdx)?.push(s);
+      }
+      let sentenceCursor = 0;
+      const updatedChunks = doc.chunks!.map((m) => {
+        if (m.parseStatus !== 'parsed') {
+          return { ...m, sentenceStart: sentenceCursor };
+        }
+        const cBlocks = blocksByChunk.get(m.index) ?? [];
+        const cSentences = sentencesByChunk.get(m.index) ?? [];
+        const nextMeta: DocChunkMeta = {
+          ...m,
+          blockCount: cBlocks.length,
+          sentenceCount: cSentences.length,
+          sentenceStart: sentenceCursor,
+        };
+        sentenceCursor += cSentences.length;
+        return nextMeta;
+      });
+      for (const m of parsedMetas) {
+        await chunkStore.put({
+          key: `${doc.id}:${m.index}`,
+          documentId: doc.id,
+          index: m.index,
+          blocks: blocksByChunk.get(m.index) ?? [],
+          sentences: sentencesByChunk.get(m.index) ?? [],
+        });
+      }
+      await docStore.put({
+        ...doc,
+        blocks: [],
+        sentences: [],
+        chunks: updatedChunks,
+        totalSentencesCount: sentenceCursor,
+      });
+    } else {
+      await docStore.put({
+        ...doc,
+        blocks: [],
+        sentences: [],
+        totalSentencesCount: doc.chunks!.reduce((sum, c) => sum + c.sentenceCount, 0),
+      });
+    }
+  } else {
+    const idx = chunkStore.index('by-documentId');
+    let cursor = await idx.openCursor(IDBKeyRange.only(doc.id));
+    while (cursor) {
+      await cursor.delete();
+      cursor = await cursor.continue();
+    }
+    const cleanDoc = { ...doc };
+    delete cleanDoc.chunks;
+    delete cleanDoc.totalSentencesCount;
+    await docStore.put(cleanDoc);
+  }
+  await tx.done;
+}
+
+export async function commitLoadedChunk(
+  doc: DocumentRecord,
+  chunk: DocChunkRecord
+): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['documents', 'docChunks'], 'readwrite');
+  await tx.objectStore('docChunks').put(chunk);
+  await tx.objectStore('documents').put({
+    ...doc,
+    blocks: [],
+    sentences: [],
+    totalSentencesCount: doc.sentences.length,
+  });
+  await tx.done;
 }
 
 export async function updateDocumentProgress(
@@ -207,7 +486,7 @@ export async function updateDocumentProgress(
 
 export async function deleteDocument(id: string): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction(['documents', 'audioCache', 'sources'], 'readwrite');
+  const tx = db.transaction(['documents', 'audioCache', 'sources', 'docChunks'], 'readwrite');
   await tx.objectStore('documents').delete(id);
   const audioIndex = tx.objectStore('audioCache').index('by-documentId');
   let audioCursor = await audioIndex.openCursor(IDBKeyRange.only(id));
@@ -220,6 +499,12 @@ export async function deleteDocument(id: string): Promise<void> {
   while (sourceCursor) {
     await sourceCursor.delete();
     sourceCursor = await sourceCursor.continue();
+  }
+  const chunkIndex = tx.objectStore('docChunks').index('by-documentId');
+  let chunkCursor = await chunkIndex.openCursor(IDBKeyRange.only(id));
+  while (chunkCursor) {
+    await chunkCursor.delete();
+    chunkCursor = await chunkCursor.continue();
   }
   await tx.done;
 }
@@ -263,7 +548,19 @@ export async function getSourcesUsage(): Promise<{ bytes: number; count: number 
 
 export async function clearAllSources(): Promise<void> {
   const db = await getDb();
-  await db.clear('sources');
+  const tx = db.transaction(['sources', 'documents'], 'readwrite');
+  await tx.objectStore('sources').clear();
+  let cursor = await tx.objectStore('documents').openCursor();
+  while (cursor) {
+    const doc = cursor.value;
+    if (doc.sourceId) {
+      const next = { ...doc };
+      delete next.sourceId;
+      await cursor.update(next);
+    }
+    cursor = await cursor.continue();
+  }
+  await tx.done;
 }
 
 export async function requestPersistentStorage(): Promise<boolean> {

@@ -3,6 +3,8 @@ import {
   DEFAULT_SETTINGS,
   type BlockRole,
   type DocCategory,
+  type DocChunkMeta,
+  type DocChunkRecord,
   type DocumentRecord,
   type FingerprintSignature,
   type ImportProgress,
@@ -12,11 +14,19 @@ import {
   type TextBlock,
 } from '@reader/shared';
 import { parseDocxFile } from '../parsers/docx';
-import { parseEpubFile } from '../parsers/epub';
+import { getEpubChapterCount, parseEpubFile } from '../parsers/epub';
 import { parseHtmlString } from '../parsers/html';
 import { parseMarkdown } from '../parsers/md';
-import { parsePdfFile } from '../parsers/pdf';
+import { getPdfPageCount, parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
+import {
+  buildStagedChunkMetas,
+  cacheRawBuffer,
+  computeSha256Hex,
+  EPUB_STAGED_CHAPTER_THRESHOLD,
+  PDF_STAGED_CHUNK_PAGES,
+  PDF_STAGED_PAGE_THRESHOLD,
+} from './staged-loader';
 import { BIBLE_VERSE_LINE_RE } from './cleaner';
 import { detectBlockQualityFlags, LOW_CONFIDENCE_THRESHOLD } from './confidence';
 import { detectDocumentFeatures } from './features';
@@ -75,6 +85,8 @@ export interface ParseOptions {
   classifyPages?: DocumentPagesClassifier;
   /** 分句與混讀模式（預設 DEFAULT_SETTINGS.mixedLangMode） */
   mixedLangMode?: MixedLangMode;
+  /** 是否對長 PDF/EPUB 啟用分段解析（預設 true；完整回歸測試或重新分析可設為 false） */
+  stagedLoading?: boolean;
 }
 
 interface ResolvedCategoryMeta {
@@ -307,9 +319,29 @@ export async function parseLocalFile(
     templateId?: string;
   } = { category: options?.category ?? 'prose', categorySource: 'default' };
 
+  let stagedFormat: 'pdf' | 'epub' | null = null;
+  let stagedTotalUnits = 0;
+  const allowStaged = options?.stagedLoading !== false;
+
   if (ext === 'pdf') {
-    onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
-    parsed = await parsePdfFile(buffer, fileName, onProgress, options);
+    const pageCount = allowStaged ? await getPdfPageCount(buffer) : 0;
+    if (allowStaged && pageCount > PDF_STAGED_PAGE_THRESHOLD) {
+      stagedFormat = 'pdf';
+      stagedTotalUnits = pageCount;
+      onProgress?.({
+        stage: 'parsing',
+        message: `長篇 PDF（共 ${pageCount} 頁），優先解析前 ${PDF_STAGED_CHUNK_PAGES} 頁…`,
+      });
+      parsed = await parsePdfFile(buffer, fileName, onProgress, {
+        ...options,
+        pageRange: { start: 1, end: Math.min(pageCount, PDF_STAGED_CHUNK_PAGES) },
+        // 長書階段 0 仍只跑一次整書分類；避免 perPageClassify 一開始連打整本書
+        perPageClassify: false,
+      });
+    } else {
+      onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
+      parsed = await parsePdfFile(buffer, fileName, onProgress, options);
+    }
     meta = {
       category: parsed.category ?? meta.category,
       categorySource: parsed.categorySource ?? 'default',
@@ -329,9 +361,23 @@ export async function parseLocalFile(
       case 'docx':
         parsed = await parseDocxFile(buffer, fileName);
         break;
-      case 'epub':
-        parsed = await parseEpubFile(buffer, fileName, onProgress);
+      case 'epub': {
+        const chapterCount = allowStaged ? await getEpubChapterCount(buffer) : 0;
+        if (allowStaged && chapterCount > EPUB_STAGED_CHAPTER_THRESHOLD) {
+          stagedFormat = 'epub';
+          stagedTotalUnits = chapterCount;
+          onProgress?.({
+            stage: 'parsing',
+            message: `長篇 EPUB（共 ${chapterCount} 章），優先解析第 1 章…`,
+          });
+          parsed = await parseEpubFile(buffer, fileName, onProgress, {
+            chapterRange: { start: 1, end: 1 },
+          });
+        } else {
+          parsed = await parseEpubFile(buffer, fileName, onProgress);
+        }
         break;
+      }
       default:
         throw new Error(
           `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
@@ -341,9 +387,155 @@ export async function parseLocalFile(
   }
 
   onProgress?.({ stage: 'analyzing', message: '正在進行分句與語系分析…' });
-  const record = finalizeDocument(parsed, meta, options?.mixedLangMode);
+  let record = finalizeDocument(parsed, meta, options?.mixedLangMode);
+
+  if (stagedFormat) {
+    const sourceSha256 = await computeSha256Hex(buffer);
+    const chunks = buildStagedChunkMetas(stagedFormat, stagedTotalUnits, {
+      blockCount: record.blocks.length,
+      sentenceCount: record.sentences.length,
+    });
+    record = {
+      ...record,
+      chunks,
+      totalSentencesCount: record.sentences.length,
+      sourceSha256,
+      sourceByteLength: buffer.byteLength,
+      sourceTotalUnits: stagedTotalUnits,
+    };
+    cacheRawBuffer(record.id, buffer);
+  }
+
   onProgress?.({ stage: 'done', message: '匯入完成' });
   return record;
+}
+
+/**
+ * 解析單一 pending Chunk（PDF 頁碼範圍或 EPUB 單章），回傳更新後的文件與新 Chunk 紀錄。
+ * 既有已解析區塊、手動覆寫與閱讀進度完全保持不變。
+ */
+export async function loadPendingChunk(
+  doc: DocumentRecord,
+  buffer: ArrayBuffer,
+  chunkIndex: number,
+  mixedLangMode: MixedLangMode,
+  readingOptions?: Record<string, boolean | string>
+): Promise<{ doc: DocumentRecord; newChunkRecord: DocChunkRecord; meta: DocChunkMeta }> {
+  const chunks = doc.chunks;
+  const target = chunks?.find((c) => c.index === chunkIndex);
+  if (!chunks || !target || target.parseStatus !== 'pending') {
+    throw new Error(`找不到可載入的分段（index=${chunkIndex}）。`);
+  }
+  const start = target.pageStart ?? 1;
+  const end = target.pageEnd ?? start;
+  const category = doc.category ?? 'prose';
+  const fileName = doc.sourceRef || `${doc.title}.${doc.sourceFormat}`;
+
+  let rawBlocks: TextBlock[];
+  let chunkSkippedImagePages: number[] = [];
+  if (doc.sourceFormat === 'pdf') {
+    const parsed = await parsePdfFile(buffer, fileName, undefined, {
+      category,
+      ...(doc.pageCategories ? { pageCategories: doc.pageCategories } : {}),
+      pageRange: { start, end },
+    });
+    rawBlocks = parsed.blocks;
+    if (parsed.skippedImagePages?.length) chunkSkippedImagePages = parsed.skippedImagePages;
+  } else if (doc.sourceFormat === 'epub') {
+    const parsed = await parseEpubFile(buffer, fileName, undefined, {
+      chapterRange: { start, end },
+    });
+    const ruled = applyRulesForBlocksByPage(
+      parsed.blocks,
+      category,
+      doc.pageCategories,
+      detectDocumentFeatures(parsed.blocks, category)
+    );
+    rawBlocks = ensureBibleHeadingSpaces(
+      analyzeDocumentStructure(ruled, parsed.layoutHints, category, doc.pageCategories),
+      category,
+      doc.pageCategories
+    );
+  } else {
+    throw new Error(`目前不支援 ${doc.sourceFormat} 的分段續載。`);
+  }
+
+  const prevMaxOrder = doc.blocks.reduce((max, b) => Math.max(max, b.order), -1);
+  const orderBase = Math.max(chunkIndex * 10_000, prevMaxOrder + 1);
+  const prefixedBlocks = detectBlockQualityFlags(
+    assignBlockAnchors(
+      rawBlocks.map((b, i) => ({
+        ...b,
+        id: `c${chunkIndex}-${b.id || `b-${String(i + 1).padStart(3, '0')}`}`,
+        order: orderBase + i,
+      }))
+    ),
+    category
+  );
+
+  const rolePolicy =
+    readingOptions !== undefined ? resolveRolePolicy({ readingOptions }) : undefined;
+  const { sentences: rawSentences, totalEstimatedSeconds: chunkSeconds } =
+    buildSentencesFromBlocks(prefixedBlocks, doc.primaryLang, mixedLangMode, rolePolicy, {
+      category,
+      repeatChorus: Boolean(readingOptions?.['sheet.repeatChorus']),
+    });
+
+  // 將新句接在原有句子清單後方，並連續重編 index（不影響舊句索引）
+  const sentenceStart = doc.sentences.length;
+  const reindexedSentences = rawSentences.map((s, i) => ({
+    ...s,
+    index: sentenceStart + i,
+  }));
+
+  const updatedMeta: DocChunkMeta = {
+    ...target,
+    parseStatus: 'parsed',
+    blockCount: prefixedBlocks.length,
+    sentenceCount: reindexedSentences.length,
+    sentenceStart,
+  };
+
+  let cursor = 0;
+  const nextChunks = chunks.map((c) => {
+    const item = c.index === chunkIndex ? updatedMeta : { ...c };
+    if (item.parseStatus === 'parsed') {
+      item.sentenceStart = cursor;
+      cursor += item.sentenceCount;
+    } else {
+      item.sentenceStart = cursor;
+    }
+    return item;
+  });
+
+  const mergedSkippedImagePages =
+    chunkSkippedImagePages.length > 0
+      ? Array.from(new Set([...(doc.skippedImagePages ?? []), ...chunkSkippedImagePages])).sort(
+          (a, b) => a - b
+        )
+      : doc.skippedImagePages;
+
+  const nextBlocks = [...doc.blocks, ...prefixedBlocks];
+  const nextSentences = [...doc.sentences, ...reindexedSentences];
+  const nextDoc: DocumentRecord = {
+    ...doc,
+    blocks: nextBlocks,
+    sentences: nextSentences,
+    chunks: nextChunks,
+    ...(mergedSkippedImagePages ? { skippedImagePages: mergedSkippedImagePages } : {}),
+    totalSentencesCount: nextSentences.length,
+    totalEstimatedSeconds: doc.totalEstimatedSeconds + chunkSeconds,
+    updatedAt: new Date().toISOString(),
+  };
+  const newChunkRecord: DocChunkRecord = {
+    key: `${doc.id}:${chunkIndex}`,
+    documentId: doc.id,
+    index: chunkIndex,
+    blocks: prefixedBlocks,
+    sentences: reindexedSentences,
+  };
+
+  return { doc: nextDoc, newChunkRecord, meta: updatedMeta };
 }
 
 /**
@@ -399,6 +591,8 @@ function rebuildDocument(
       DocumentRecord,
       | 'aiCleaned'
       | 'aiAutoRan'
+      | 'aiAutoPaused'
+      | 'aiPreviewCache'
       | 'category'
       | 'categorySource'
       | 'categoryConfidence'
@@ -444,6 +638,12 @@ function rebuildDocument(
   }
   if (next.pageCategoryConfidences === undefined) {
     delete next.pageCategoryConfidences;
+  }
+  if (next.aiPreviewCache === undefined) {
+    delete next.aiPreviewCache;
+  }
+  if (next.aiAutoPaused === undefined) {
+    delete next.aiAutoPaused;
   }
   return next;
 }
@@ -529,6 +729,12 @@ export function updateDocumentCategory(
 
 const AI_PREVIEW_CHARS = 50;
 const AI_PREV_TAIL_CHARS = 25;
+const AI_PDF_WINDOW_PAGES = 10;
+const AI_SECTION_MAX_BLOCKS = 60;
+const AI_SECTION_MAX_CHARS = 5_000;
+const AI_WINDOW_MAX_CANDIDATES = 120;
+const MAX_HEADING_SAMPLE_TOTAL = 60;
+const MAX_HIERARCHY_SAMPLE_TOTAL = 80;
 const DEFINITE_HEADING_PREFIX_RE =
   /^(?:[壹貳參叁肆伍陸柒捌玖拾]+[\s、]|[一二三四五六七八九十]+[\s、.]|第.{1,5}[部篇卷章節回]|Chapter\s+\d+|Part\s+\d+)/i;
 const SUSPICIOUS_PROSE_RE =
@@ -596,13 +802,7 @@ function isDefinitelyNotNeedingAi(
   return true;
 }
 
-/**
- * 篩選出最關鍵／最易出錯的區塊交給 Gemini Decision 2 判斷，並對完全相同內容去重。
- */
-export function selectBlocksForAiClean(blocks: TextBlock[]): {
-  candidates: AiCleanCandidate[];
-  duplicateGroups: Map<string, string[]>;
-} {
+function computePageEdgeIds(blocks: readonly TextBlock[]): Set<string> {
   const pageFirst = new Map<number, string>();
   const pageLast = new Map<number, string>();
   for (const b of blocks) {
@@ -610,8 +810,27 @@ export function selectBlocksForAiClean(blocks: TextBlock[]): {
     if (!pageFirst.has(b.pageNumber)) pageFirst.set(b.pageNumber, b.id);
     pageLast.set(b.pageNumber, b.id);
   }
-  const pageEdgeIds = new Set<string>([...pageFirst.values(), ...pageLast.values()]);
+  return new Set<string>([...pageFirst.values(), ...pageLast.values()]);
+}
 
+/** 產生短區塊（<=60字）的跨區間去重快取鍵；長段落回傳 null 以免前 50 字撞車誤判 */
+export function buildAiPreviewKey(
+  block: Pick<TextBlock, 'role' | 'text'>,
+  category: DocCategory = 'prose'
+): string | null {
+  const trimmed = block.text.trim();
+  if (!trimmed || trimmed.length > 60) return null;
+  return `${category}|${block.role}|${trimmed}`;
+}
+
+/**
+ * 篩選出最關鍵／最易出錯的區塊交給 Gemini Decision 2 判斷，並對完全相同內容去重。
+ */
+export function selectBlocksForAiClean(blocks: TextBlock[]): {
+  candidates: AiCleanCandidate[];
+  duplicateGroups: Map<string, string[]>;
+} {
+  const pageEdgeIds = computePageEdgeIds(blocks);
   const candidates: AiCleanCandidate[] = [];
   const keyToRepId = new Map<string, string>();
   const duplicateGroups = new Map<string, string[]>();
@@ -644,6 +863,220 @@ export function selectBlocksForAiClean(blocks: TextBlock[]): {
   }
 
   return { candidates, duplicateGroups };
+}
+
+export interface AiWindowPlan {
+  /** 本次視窗起始區塊索引 */
+  startBlockIndex: number;
+  /** 尚需呼叫 API 的代表候選區塊（已排除快取與明確免檢） */
+  candidates: AiCleanCandidate[];
+  /** 代表區塊 ID -> 同視窗重複區塊 ID 清單 */
+  duplicateGroups: Map<string, string[]>;
+  /** 代表區塊 ID -> preview cache key（供每批即時回寫文件快取） */
+  candidateKeys: Map<string, string>;
+  /** 命中 `doc.aiPreviewCache` 的既有決策（不送 API，直接套用） */
+  cachedDecisions: AiDecisionInput[];
+  /** 本視窗內明確不需送 AI、可直接標記 aiChecked 的區塊 ID */
+  autoCheckedIds: string[];
+  /** 本視窗涵蓋的未檢候選筆數（含命中快取者，不含免檢） */
+  windowCandidateCount: number;
+  /** 全文件剩餘未檢且需 AI 判斷的總區塊數 */
+  remainingCount: number;
+}
+
+/**
+ * 依文件格式規劃單次安全 AI 整理視窗（避免 50K TPM 爆量）：
+ * - EPUB（含章節 pageNumber）：1 章
+ * - PDF（含頁碼 pageNumber）：10 頁
+ * - 其他格式：約 60 區塊或 5,000 字
+ * - 無論何種格式，單窗未命中快取之候選代表最多 120 筆
+ */
+export function selectAiWindow(doc: DocumentRecord, startBlockIndex = 0): AiWindowPlan {
+  const blocks = doc.blocks;
+  const pageEdgeIds = computePageEdgeIds(blocks);
+  const cache = doc.aiPreviewCache ?? {};
+
+  const isEligible = (block: TextBlock, idx: number): boolean =>
+    !block.aiChecked &&
+    block.roleSource !== 'user' &&
+    !isDefinitelyNotNeedingAi(block, idx, blocks.length, pageEdgeIds);
+
+  // 統計全文件所有尚未 aiChecked 的候選總數
+  let remainingCount = 0;
+  let firstEligibleFromStart = -1;
+  let firstEligibleGlobal = -1;
+  for (let i = 0; i < blocks.length; i++) {
+    if (isEligible(blocks[i], i)) {
+      remainingCount++;
+      if (firstEligibleGlobal === -1) firstEligibleGlobal = i;
+      if (i >= startBlockIndex && firstEligibleFromStart === -1) firstEligibleFromStart = i;
+    }
+  }
+
+  const effectiveStart = firstEligibleFromStart !== -1 ? firstEligibleFromStart : firstEligibleGlobal;
+  if (effectiveStart === -1) {
+    return {
+      startBlockIndex: 0,
+      candidates: [],
+      duplicateGroups: new Map(),
+      candidateKeys: new Map(),
+      cachedDecisions: [],
+      autoCheckedIds: [],
+      windowCandidateCount: 0,
+      remainingCount: 0,
+    };
+  }
+
+  const startBlock = blocks[effectiveStart];
+  const startPage = startBlock.pageNumber;
+  const usePageWindow =
+    startPage !== undefined && (doc.sourceFormat === 'pdf' || doc.sourceFormat === 'epub');
+  const maxPage =
+    usePageWindow && startPage !== undefined
+      ? doc.sourceFormat === 'epub'
+        ? startPage
+        : startPage + AI_PDF_WINDOW_PAGES - 1
+      : undefined;
+
+  const candidates: AiCleanCandidate[] = [];
+  const duplicateGroups = new Map<string, string[]>();
+  const candidateKeys = new Map<string, string>();
+  const keyToRepId = new Map<string, string>();
+  const cachedDecisions: AiDecisionInput[] = [];
+  const autoCheckedIds: string[] = [];
+
+  let windowCandidateCount = 0;
+  let sectionChars = 0;
+  let sectionBlocks = 0;
+  let lastValidText = '';
+
+  for (let i = 0; i < effectiveStart; i++) {
+    if (!isConfirmedSkipped(blocks[i])) lastValidText = blocks[i].text;
+  }
+
+  for (let i = effectiveStart; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (usePageWindow && maxPage !== undefined && block.pageNumber !== undefined && block.pageNumber > maxPage) {
+      break;
+    }
+    if (!usePageWindow && (sectionBlocks >= AI_SECTION_MAX_BLOCKS || sectionChars >= AI_SECTION_MAX_CHARS)) {
+      break;
+    }
+    if (candidates.length >= AI_WINDOW_MAX_CANDIDATES) {
+      break;
+    }
+
+    const isSkipped = isConfirmedSkipped(block);
+    const prevTail = extractPrevTail(lastValidText);
+    if (!isSkipped) lastValidText = block.text;
+
+    if (block.aiChecked || block.roleSource === 'user') continue;
+
+    if (isDefinitelyNotNeedingAi(block, i, blocks.length, pageEdgeIds)) {
+      autoCheckedIds.push(block.id);
+      continue;
+    }
+
+    sectionBlocks++;
+    sectionChars += block.text.length;
+    windowCandidateCount++;
+
+    const pageCat =
+      (block.pageNumber !== undefined ? doc.pageCategories?.[block.pageNumber] : undefined) ??
+      doc.category ??
+      'prose';
+    const cacheKey = buildAiPreviewKey(block, pageCat);
+    const cached = cacheKey ? cache[cacheKey] : undefined;
+    if (cached) {
+      cachedDecisions.push({
+        id: block.id,
+        role: cached.role,
+        ...(cached.confidence !== undefined ? { confidence: cached.confidence } : {}),
+      });
+      continue;
+    }
+
+    const dedupKey = `${pageCat}|${block.role}|${block.text.slice(0, AI_PREVIEW_CHARS)}|${block.text.length}`;
+    const repId = keyToRepId.get(dedupKey);
+    if (repId) {
+      duplicateGroups.get(repId)!.push(block.id);
+      continue;
+    }
+    keyToRepId.set(dedupKey, block.id);
+    duplicateGroups.set(block.id, [block.id]);
+    if (cacheKey) candidateKeys.set(block.id, cacheKey);
+    candidates.push({
+      id: block.id,
+      preview: block.text.slice(0, AI_PREVIEW_CHARS),
+      charCount: block.text.length,
+      ...(block.pageNumber !== undefined ? { pageNumber: block.pageNumber } : {}),
+      ...(prevTail ? { prevTail } : {}),
+    });
+  }
+
+  return {
+    startBlockIndex: effectiveStart,
+    candidates,
+    duplicateGroups,
+    candidateKeys,
+    cachedDecisions,
+    autoCheckedIds,
+    windowCandidateCount,
+    remainingCount,
+  };
+}
+
+export interface NextAiActionInfo {
+  mode: 'done' | 'full' | 'chapter' | 'pages' | 'section';
+  label: string;
+  remainingCount: number;
+  startBlockIndex: number;
+}
+
+/**
+ * 依據剩餘待整理區塊與文件格式，產生動態 AI 整理按鈕文字（不提供「整理全書」）。
+ */
+export function describeNextAiAction(doc: DocumentRecord, fromBlockIndex = 0): NextAiActionInfo {
+  const plan = selectAiWindow(doc, fromBlockIndex);
+  if (plan.remainingCount === 0) {
+    return { mode: 'done', label: '', remainingCount: 0, startBlockIndex: 0 };
+  }
+  if (plan.remainingCount <= plan.windowCandidateCount) {
+    return {
+      mode: 'full',
+      label: '整理全文',
+      remainingCount: plan.remainingCount,
+      startBlockIndex: plan.startBlockIndex,
+    };
+  }
+  const wrappedBack = plan.startBlockIndex < fromBlockIndex;
+  const startPage = doc.blocks[plan.startBlockIndex]?.pageNumber;
+  if (doc.sourceFormat === 'epub') {
+    return {
+      mode: 'chapter',
+      label: wrappedBack && startPage !== undefined ? `整理第 ${startPage} 章` : '整理下一章',
+      remainingCount: plan.remainingCount,
+      startBlockIndex: plan.startBlockIndex,
+    };
+  }
+  if (doc.sourceFormat === 'pdf') {
+    const endPage = startPage !== undefined ? startPage + AI_PDF_WINDOW_PAGES - 1 : undefined;
+    return {
+      mode: 'pages',
+      label:
+        wrappedBack && startPage !== undefined && endPage !== undefined
+          ? `整理第 ${startPage}–${endPage} 頁`
+          : '整理後十頁',
+      remainingCount: plan.remainingCount,
+      startBlockIndex: plan.startBlockIndex,
+    };
+  }
+  return {
+    mode: 'section',
+    label: wrappedBack ? '整理前段未檢' : '整理下一段',
+    remainingCount: plan.remainingCount,
+    startBlockIndex: plan.startBlockIndex,
+  };
 }
 
 export interface AiDecisionInput {
@@ -696,7 +1129,13 @@ export function expandAiDecisions(
 export function applyAiDecisions(
   doc: DocumentRecord,
   decisions: AiDecisionInput[],
-  mixedLangMode: MixedLangMode
+  mixedLangMode: MixedLangMode,
+  options?: {
+    autoCheckedIds?: readonly string[];
+    cacheUpdates?: Record<string, { role: BlockRole | 'none'; confidence?: number }>;
+    readingOptions?: Record<string, boolean | string>;
+    clearAutoPaused?: boolean;
+  }
 ): DocumentRecord {
   const decisionMap = new Map<string, AiDecisionInput>();
   for (const item of decisions) {
@@ -704,16 +1143,27 @@ export function applyAiDecisions(
       decisionMap.set(item.id, item);
     }
   }
+  const autoCheckedSet = new Set(options?.autoCheckedIds ?? []);
+  let appliedAiCount = 0;
 
   const updatedBlocks: TextBlock[] = doc.blocks.map((block) => {
+    // 絕不覆寫使用者手動確認或調整過的區塊
+    if (block.roleSource === 'user') return block;
+
     const decision = decisionMap.get(block.id);
-    if (!decision) return block;
+    if (!decision) {
+      if (autoCheckedSet.has(block.id) && !block.aiChecked) {
+        return { ...block, aiChecked: true };
+      }
+      return block;
+    }
+    appliedAiCount++;
 
     const confidencePatch =
       decision.confidence !== undefined ? { roleConfidence: decision.confidence } : {};
 
     if (decision.role === 'none') {
-      const nextBlock: TextBlock = { ...block, ...confidencePatch };
+      const nextBlock: TextBlock = { ...block, aiChecked: true, ...confidencePatch };
       applyAiFlags(nextBlock, 'none_answer');
       return nextBlock;
     }
@@ -729,6 +1179,7 @@ export function applyAiDecisions(
         role: block.ruleRole,
         skipped: isDefaultSkippedRole(block.ruleRole),
         roleSource: 'rule',
+        aiChecked: true,
         ...confidencePatch,
       };
       applyAiFlags(nextBlock, 'ai_rule_disagree');
@@ -740,6 +1191,7 @@ export function applyAiDecisions(
       role: nextRole,
       skipped: isDefaultSkippedRole(nextRole),
       roleSource: 'ai',
+      aiChecked: true,
       ...confidencePatch,
     };
     if (nextRole === 'heading' || nextRole === 'numbered') {
@@ -771,7 +1223,23 @@ export function applyAiDecisions(
     });
   }
 
-  return rebuildDocument(doc, finalBlocks, mixedLangMode, { aiCleaned: true, aiAutoRan: true });
+  const nextCache =
+    options?.cacheUpdates && Object.keys(options.cacheUpdates).length > 0
+      ? { ...(doc.aiPreviewCache ?? {}), ...options.cacheUpdates }
+      : doc.aiPreviewCache;
+
+  return rebuildDocument(
+    doc,
+    finalBlocks,
+    mixedLangMode,
+    {
+      aiCleaned: doc.aiCleaned || appliedAiCount > 0,
+      aiAutoRan: true,
+      ...(options?.clearAutoPaused ? { aiAutoPaused: undefined } : {}),
+      ...(nextCache ? { aiPreviewCache: nextCache } : {}),
+    },
+    options?.readingOptions
+  );
 }
 
 export interface AiHierarchyRequestItem {
@@ -787,37 +1255,79 @@ export interface AiHierarchyRequestItem {
 export interface AiHierarchySelection {
   headingItems: AiHierarchyRequestItem[];
   numberedItems: AiHierarchyRequestItem[];
+  /** groupId -> 該標題樣式群組內全部 block ID（僅 > 60 筆啟用抽樣時有值） */
+  headingGroupMembers: Map<string, string[]>;
   /** groupId -> 該樣式群組內全部 block ID（僅 > 80 筆啟用方案一抽樣時有值） */
   numberedGroupMembers: Map<string, string[]>;
 }
 
-const MAX_HIERARCHY_SAMPLE_TOTAL = 80;
-
 /**
  * 準備 M3 AI 第二階段層次確認請求包：
- * - heading（3.3）：收集全部未跳過標題
- * - numbered（3.4）：<= 80 筆全數送出；> 80 筆依方案一以 `selectNumberingGroupSamples` 群組抽樣（每組 5–8 筆，總數 <= 80）
+ * - heading（3.3）：<= 60 筆全數送出；> 60 筆依 (ruleLevel, 字數級距) 分層抽樣代表
+ * - numbered（3.4）：<= 80 筆全數送出；> 80 筆依方案一以 `selectNumberingGroupSamples` 群組抽樣
  */
 export function selectBlocksForAiHierarchy(
   blocks: readonly TextBlock[],
-  category: DocCategory = 'prose'
+  category: DocCategory = 'prose',
+  options?: { onlyUnconfirmed?: boolean }
 ): AiHierarchySelection {
-  const headingItems: AiHierarchyRequestItem[] = [];
+  const onlyUnconfirmed = options?.onlyUnconfirmed ?? false;
+  const headingBlocks: TextBlock[] = [];
   const numberedIndices: number[] = [];
 
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.skipped) continue;
+    if (onlyUnconfirmed && (b.levelSource === 'ai' || b.levelSource === 'user')) continue;
     if (b.role === 'heading') {
-      const ruleLvl = b.ruleLevel ?? b.level;
-      headingItems.push({
-        id: b.id,
-        text: b.text.slice(0, 50),
-        ...(b.pageNumber !== undefined ? { pageNumber: b.pageNumber } : {}),
-        ...(ruleLvl !== undefined ? { styleHint: `規則L${ruleLvl}` } : {}),
-      });
+      headingBlocks.push(b);
     } else if (b.role === 'numbered') {
       numberedIndices.push(i);
+    }
+  }
+
+  const headingItems: AiHierarchyRequestItem[] = [];
+  const headingGroupMembers = new Map<string, string[]>();
+  const toHeadingItem = (
+    b: TextBlock,
+    extra?: { groupId: string; groupCount: number }
+  ): AiHierarchyRequestItem => {
+    const ruleLvl = b.ruleLevel ?? b.level;
+    return {
+      id: b.id,
+      text: b.text.slice(0, 50),
+      ...(b.pageNumber !== undefined ? { pageNumber: b.pageNumber } : {}),
+      ...(ruleLvl !== undefined ? { styleHint: `規則L${ruleLvl}` } : {}),
+      ...(extra ?? {}),
+    };
+  };
+
+  if (headingBlocks.length <= MAX_HEADING_SAMPLE_TOTAL) {
+    for (const b of headingBlocks) headingItems.push(toHeadingItem(b));
+  } else {
+    // > 60 筆標題：依 (ruleLevel, 長度級距) 分層抽樣，避免長書數百個標題塞爆 50K TPM
+    const groups = new Map<string, TextBlock[]>();
+    for (const b of headingBlocks) {
+      const ruleLvl = b.ruleLevel ?? b.level ?? 0;
+      const lenBucket = b.text.trim().length <= 12 ? 'S' : b.text.trim().length <= 30 ? 'M' : 'L';
+      const gid = `h_L${ruleLvl}_${lenBucket}`;
+      const list = groups.get(gid);
+      if (list) list.push(b);
+      else groups.set(gid, [b]);
+    }
+    const entries = Array.from(groups.entries());
+    const perGroupCap = Math.max(1, Math.floor(MAX_HEADING_SAMPLE_TOTAL / entries.length));
+    for (const [gid, members] of entries) {
+      headingGroupMembers.set(
+        gid,
+        members.map((m) => m.id)
+      );
+      const count = Math.min(members.length, perGroupCap, 8);
+      for (let k = 0; k < count && headingItems.length < MAX_HEADING_SAMPLE_TOTAL; k++) {
+        const idx =
+          count === 1 ? 0 : Math.floor((k * (members.length - 1)) / (count - 1));
+        headingItems.push(toHeadingItem(members[idx], { groupId: gid, groupCount: members.length }));
+      }
     }
   }
 
@@ -847,7 +1357,7 @@ export function selectBlocksForAiHierarchy(
     for (const idx of numberedIndices) {
       numberedItems.push(toNumberedItem(blocks[idx]));
     }
-    return { headingItems, numberedItems, numberedGroupMembers };
+    return { headingItems, numberedItems, headingGroupMembers, numberedGroupMembers };
   }
 
   // > 80 筆：方案一群組代表抽樣；以 ruleLevel 作為 styleId 避免遺失 layoutHints 而誤併同樣式不同層群組
@@ -900,7 +1410,7 @@ export function selectBlocksForAiHierarchy(
     numberedItems.push(toNumberedItem(blocks[numberedIndices[unmatchedPositions[i]]]));
   }
 
-  return { headingItems, numberedItems, numberedGroupMembers };
+  return { headingItems, numberedItems, headingGroupMembers, numberedGroupMembers };
 }
 
 export interface AiHierarchyDecisionInput {
@@ -1052,6 +1562,7 @@ export function restoreRuleRoles(
     };
     delete nextBlock.roleConfidence;
     delete nextBlock.levelConfidence;
+    delete nextBlock.aiChecked;
     if (block.ruleLevel !== undefined) {
       nextBlock.level = block.ruleLevel;
       nextBlock.levelSource = 'rule';
@@ -1067,5 +1578,10 @@ export function restoreRuleRoles(
     return nextBlock;
   });
 
-  return rebuildDocument(doc, restoredBlocks, mixedLangMode, { aiCleaned: false, aiAutoRan: true });
+  return rebuildDocument(doc, restoredBlocks, mixedLangMode, {
+    aiCleaned: false,
+    aiAutoRan: true,
+    aiAutoPaused: true,
+    aiPreviewCache: undefined,
+  });
 }

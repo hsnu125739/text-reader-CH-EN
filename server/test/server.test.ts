@@ -524,13 +524,14 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(calls, 0);
   });
 
-  it('maps HTTP 429 to RATE_LIMITED and reports CONFIG_MISSING without API key', async () => {
+  it('maps HTTP 429 to RATE_LIMITED with Retry-After header and reports CONFIG_MISSING without API key', async () => {
     const rateApp = createApp({
       passcode: PASSCODE,
       quotaStore: new MemoryQuotaStore(),
       ttsClient: new GcpTtsClient(undefined),
       geminiApiKey: 'test-gemini-key',
-      fetchFn: async () => new Response('quota exceeded', { status: 429 }),
+      fetchFn: async () =>
+        new Response('quota exceeded', { status: 429, headers: { 'Retry-After': '18' } }),
     });
     const rateRes = await rateApp.request('/api/ai-clean', {
       method: 'POST',
@@ -540,6 +541,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
       }),
     });
     assert.equal(rateRes.status, 429);
+    assert.equal(rateRes.headers.get('Retry-After'), '18');
     assert.equal(((await rateRes.json()) as { error: { code: string } }).error.code, 'RATE_LIMITED');
 
     const missingApp = createApp({
