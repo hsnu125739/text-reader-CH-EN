@@ -30,6 +30,7 @@ import {
 import { BIBLE_VERSE_LINE_RE } from './cleaner';
 import { detectBlockQualityFlags, LOW_CONFIDENCE_THRESHOLD } from './confidence';
 import { detectDocumentFeatures } from './features';
+import { applyGlyphMapToBlocks } from './pua';
 import {
   applyRulesForBlocksByPage,
   ensureBibleHeadingSpaces,
@@ -462,9 +463,13 @@ export async function loadPendingChunk(
 
   const prevMaxOrder = doc.blocks.reduce((max, b) => Math.max(max, b.order), -1);
   const orderBase = Math.max(chunkIndex * 10_000, prevMaxOrder + 1);
+  const glyphAppliedRaw =
+    doc.glyphMap && Object.keys(doc.glyphMap).length > 0
+      ? applyGlyphMapToBlocks(rawBlocks, doc.glyphMap)
+      : rawBlocks;
   const prefixedBlocks = detectBlockQualityFlags(
     assignBlockAnchors(
-      rawBlocks.map((b, i) => ({
+      glyphAppliedRaw.map((b, i) => ({
         ...b,
         id: `c${chunkIndex}-${b.id || `b-${String(i + 1).padStart(3, '0')}`}`,
         order: orderBase + i,
@@ -598,6 +603,7 @@ function rebuildDocument(
       | 'categoryConfidence'
       | 'pageCategories'
       | 'pageCategoryConfidences'
+      | 'glyphMap'
     >
   >,
   readingOptions?: Record<string, boolean | string>
@@ -645,7 +651,34 @@ function rebuildDocument(
   if (next.aiAutoPaused === undefined) {
     delete next.aiAutoPaused;
   }
+  if (next.glyphMap === undefined) {
+    delete next.glyphMap;
+  }
   return next;
+}
+
+/**
+ * 套用（或清除）per-document PUA 造字對映表，並重算 features（如 dialogue）、分句與朗讀時間。
+ */
+export function applyGlyphMapToDocument(
+  doc: DocumentRecord,
+  glyphMap: Record<string, string>,
+  mixedLangMode: MixedLangMode,
+  readingOptions?: Record<string, boolean | string>
+): DocumentRecord {
+  const cleaned: Record<string, string> = {};
+  for (const [k, v] of Object.entries(glyphMap)) {
+    const val = v.trim();
+    if (k.length > 0 && val.length > 0) cleaned[k] = val;
+  }
+  const blocks = applyGlyphMapToBlocks(doc.blocks, cleaned);
+  return rebuildDocument(
+    doc,
+    blocks,
+    mixedLangMode,
+    { glyphMap: Object.keys(cleaned).length > 0 ? cleaned : undefined },
+    readingOptions
+  );
 }
 
 /**

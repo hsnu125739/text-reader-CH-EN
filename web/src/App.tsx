@@ -31,6 +31,7 @@ import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/play
 import {
   applyAiDecisions,
   applyAiHierarchyDecisions,
+  applyGlyphMapToDocument,
   buildAiPreviewKey,
   expandAiDecisions,
   loadPendingChunk,
@@ -421,6 +422,18 @@ export function App() {
     };
     if (nextCache) nextDoc.aiPreviewCache = nextCache;
     else delete nextDoc.aiPreviewCache;
+    commitActiveDoc(nextDoc);
+    await saveDocument(nextDoc);
+  };
+
+  const handleApplyGlyphMap = async (glyphMap: Record<string, string>) => {
+    if (!activeDoc) return;
+    const nextDoc = applyGlyphMapToDocument(
+      activeDoc,
+      glyphMap,
+      settings.mixedLangMode,
+      settings.readingOptions,
+    );
     commitActiveDoc(nextDoc);
     await saveDocument(nextDoc);
   };
@@ -999,6 +1012,7 @@ export function App() {
           onRestorePreviousSnapshot={() => void handleRestorePreviousSnapshot()}
           onDismissUnmatchedOverrides={() => void handleDismissUnmatchedOverrides()}
           onUpdateBlocks={(blocks, overrides) => void handleUpdateBlocks(blocks, overrides)}
+          onApplyGlyphMap={(glyphMap) => void handleApplyGlyphMap(glyphMap)}
           onChangeCategory={(category) => void handleChangeCategory(category)}
           onPlaySentence={(idx) => void playerRef.current?.playFrom(idx)}
           onTogglePlay={() => playerRef.current?.togglePlay()}

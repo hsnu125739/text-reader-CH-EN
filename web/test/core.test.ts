@@ -55,6 +55,7 @@ import {
 import { buildPdfBytes } from './pdf-builder';
 import {
   applyAiDecisions,
+  applyGlyphMapToDocument,
   buildAiPreviewKey,
   describeNextAiAction,
   loadPendingChunk,
@@ -101,6 +102,11 @@ import {
   serializeSsml,
   validateSsmlWellFormed,
 } from '../src/core/speech';
+import {
+  applyGlyphMapToBlocks,
+  collectPuaGlyphs,
+  PUA_CHAR_RE,
+} from '../src/core/pua';
 import {
   buildSpeakingPayload,
   escapeXml,
@@ -2871,5 +2877,72 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const scannedBytes = buildPdfBytes(Array.from({ length: 21 }, () => ({ ops: [] })));
     const scannedFile = new File([scannedBytes], 'scanned-book.pdf', { type: 'application/pdf' });
     await expect(parseLocalFile(scannedFile)).rejects.toThrow('OCR');
+  });
+
+  it('PUA 造字：偵測統計、可逆套用重算特徵、未對映時於朗讀層安全略過', () => {
+    const doc = parsePastedText([
+      '他說：\uE609我們\uE5E3實看見光。\uE60A',
+      '',
+      '她說：\uE609主的話是靈。\uE60A',
+      '',
+      '我說：\uE609阿們。\uE60A',
+      '',
+      '眾人說：\uE609哈利路亞。\uE60A',
+    ].join('\n'));
+    const baseDoc = { ...doc, blocks: doc.blocks.map((b) => ({ ...b, pageNumber: 8 })) };
+
+    const glyphs = collectPuaGlyphs(baseDoc.blocks);
+    expect(glyphs.map((g) => g.codePoint)).toEqual(['U+E609', 'U+E60A', 'U+E5E3']);
+    expect(glyphs[0].count).toBe(4);
+    expect(glyphs[0].firstPage).toBe(8);
+    expect(glyphs[0].samples.length).toBeGreaterThan(0);
+
+    // 尚未還原造字時，句號後的未知 PUA 收引號會被切為獨立一句，且無 dialogue 特徵
+    expect(baseDoc.features).not.toContain('dialogue');
+    expect(baseDoc.sentences.slice(0, 2).map((s) => s.text)).toEqual([
+      '他說：\uE609我們\uE5E3實看見光。',
+      '\uE60A',
+    ]);
+
+    const profile = resolveReadingProfile('prose', DEFAULT_SETTINGS, baseDoc.features, []);
+    const rendered = renderSentenceScript(baseDoc.sentences[0], profile, 'wavenet', true);
+    expect(rendered.display).toBe('他說：\uE609我們\uE5E3實看見光。');
+    expect(PUA_CHAR_RE.test(rendered.spoken)).toBe(false);
+    expect(rendered.spoken).toContain('我們實看見光');
+
+    const puaOnlyRendered = renderSentenceScript(baseDoc.sentences[1], profile, 'wavenet', true);
+    expect(puaOnlyRendered.spoken).toBe('');
+    expect(puaOnlyRendered.billableChars).toBe(0);
+
+    const unmappedPayload = buildSpeakingPayload(
+      baseDoc.sentences[0],
+      'cmn-TW-Wavenet-A',
+      'wavenet',
+      true
+    );
+    expect(PUA_CHAR_RE.test(unmappedPayload.content)).toBe(false);
+
+    const mapped = applyGlyphMapToDocument(
+      baseDoc,
+      { '\uE609': '『', '\uE60A': '』', '\uE5E3': '著' },
+      'auto_per_sentence'
+    );
+    expect(mapped.blocks[0].text).toBe('他說：『我們著實看見光。』');
+    expect(mapped.blocks[0].rawText).toBe('他說：\uE609我們\uE5E3實看見光。\uE60A');
+    expect(mapped.sentences.length).toBe(4);
+    expect(mapped.sentences[0].text).toBe('他說：『我們著實看見光。』');
+    expect(mapped.features).toContain('dialogue');
+    expect(collectPuaGlyphs(mapped.blocks).length).toBe(3);
+
+    // 冪等再套用不同對映（必須從 rawText 重算）
+    const remapped = applyGlyphMapToBlocks(mapped.blocks, { '\uE5E3': '着' });
+    expect(remapped[0].text).toBe('他說：\uE609我們着實看見光。\uE60A');
+
+    // 清除對映還原原文並移除 rawText / glyphMap
+    const reverted = applyGlyphMapToDocument(mapped, {}, 'auto_per_sentence');
+    expect(reverted.blocks[0].text).toBe('他說：\uE609我們\uE5E3實看見光。\uE60A');
+    expect(reverted.blocks[0].rawText).toBeUndefined();
+    expect(reverted.glyphMap).toBeUndefined();
+    expect(reverted.features).not.toContain('dialogue');
   });
 });

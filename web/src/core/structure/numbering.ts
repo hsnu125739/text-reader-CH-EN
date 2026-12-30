@@ -725,6 +725,16 @@ export function detectNumberings(
     // 步驟 5：規則 b（段內同類接續排除）
     if (hasInlineContinuation(item.text, cand, policy)) continue;
 
+    // 排除句首並列中文數字範圍（如「一、二章」「三、四節」）
+    if (
+      cand.tokenType === 'CJK_LOWER' &&
+      !cand.hasParen &&
+      cand.delimClass === 'dun' &&
+      /^[一二三四五六七八九十]{1,3}[章節篇回卷天年月人處點個項條次]/.test(item.text.slice(prefixLen))
+    ) {
+      continue;
+    }
+
     // 步驟 6：羅馬數字 vs 英文字母歧義消解（預設羅馬，前驅為同分隔符前一個字母時改判字母）
     if (
       cand.isAmbiguousRoman &&

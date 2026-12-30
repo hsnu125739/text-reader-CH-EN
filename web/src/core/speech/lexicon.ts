@@ -121,6 +121,11 @@ export function scanLexiconSpans(
         }
       }
       if (!overlaps) {
+        // ponytail: 只擋已知高頻跨詞誤匹配「因為人」，若未來需要泛化 regex 規則再擴充 LexiconEntry。
+        if (entry.id === 'builtin:weiren' && idx > 0 && text[idx - 1] === '因') {
+          from = idx + 1;
+          continue;
+        }
         for (let i = idx; i < idx + needle.length; i++) occupied[i] = 1;
         matches.push({
           start: idx,

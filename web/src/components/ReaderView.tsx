@@ -31,6 +31,7 @@ import {
 import type { PlayerState, SleepTimerMode } from '../core/player';
 import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
 import { describeNextAiAction, isDefaultSkippedRole } from '../core/pipeline';
+import { collectPuaGlyphs } from '../core/pua';
 import { getDistinctDocCategories } from '../core/rule-registry';
 import {
   getApplicableReadingOptions,
@@ -55,6 +56,7 @@ import {
   IconSparkle,
 } from './icons';
 import { MiniPlayer } from './MiniPlayer';
+import { PuaGlyphDialog } from './PuaGlyphDialog';
 import { TocDrawer } from './TocDrawer';
 
 function formatPageRanges(pages: number[]): string {
@@ -166,6 +168,7 @@ interface ReaderViewProps {
   onRestorePreviousSnapshot: () => void;
   onDismissUnmatchedOverrides: () => void;
   onUpdateBlocks: (blocks: TextBlock[], overrides?: BlockOverride[]) => void;
+  onApplyGlyphMap: (glyphMap: Record<string, string>) => void;
   onChangeCategory: (category: DocCategory) => void;
   onPlaySentence: (sentenceIndex: number) => void;
   onTogglePlay: () => void;
@@ -202,6 +205,7 @@ export function ReaderView({
   onRestorePreviousSnapshot,
   onDismissUnmatchedOverrides,
   onUpdateBlocks,
+  onApplyGlyphMap,
   onChangeCategory,
   onPlaySentence,
   onTogglePlay,
@@ -224,6 +228,7 @@ export function ReaderView({
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewTab, setReviewTab] = useState<'all' | ReviewFlagGroup>('all');
   const [reviewIndex, setReviewIndex] = useState(0);
+  const [puaOpen, setPuaOpen] = useState(false);
   const [expandedSkipped, setExpandedSkipped] = useState<Set<string>>(() => new Set());
   const [autoFollow, setAutoFollow] = useState(true);
   const [renderWindow, setRenderWindow] = useState<{ docId: string; start: number; end: number }>(() => {
@@ -308,6 +313,16 @@ export function ReaderView({
   const isSkimMode = getReadingOption(settings, 'reading.preset') === 'skim';
 
   const reviewQueue = useMemo(() => getReviewQueueBlocks(doc.blocks), [doc.blocks]);
+  const puaGlyphs = useMemo(() => collectPuaGlyphs(doc.blocks), [doc.blocks]);
+  const puaSummary = useMemo(() => {
+    let total = 0;
+    let mapped = 0;
+    for (const g of puaGlyphs) {
+      total += g.count;
+      if (doc.glyphMap?.[g.char]?.trim()) mapped++;
+    }
+    return { total, mapped, unmapped: puaGlyphs.length - mapped };
+  }, [puaGlyphs, doc.glyphMap]);
   const reviewIdSet = useMemo(() => new Set(reviewQueue.map((b) => b.id)), [reviewQueue]);
   const judgmentReviewQueue = useMemo(
     () => reviewQueue.filter((b) => getBlockFlagGroup(b) === 'judgment'),
@@ -994,6 +1009,28 @@ export function ReaderView({
         </div>
       )}
 
+      {puaGlyphs.length > 0 && (
+        <div className="reader-toolbar-sub">
+          <div
+            className={`alert ${puaSummary.unmapped > 0 ? 'alert-warn' : 'alert-info'} pua-banner`}
+            role="status"
+          >
+            <span>
+              {puaSummary.unmapped > 0
+                ? `偵測到 ${puaGlyphs.length} 種造字（共 ${puaSummary.total} 處，尚餘 ${puaSummary.unmapped} 種未對映；朗讀時將先略過未對映字元）`
+                : `已套用 ${puaSummary.mapped} / ${puaGlyphs.length} 種造字對映（共 ${puaSummary.total} 處）`}
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setPuaOpen(true)}
+            >
+              {puaSummary.unmapped > 0 ? '查看並替換' : '修改造字對映'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {reviewBlock && (
         <div ref={reviewStickyRef} className="review-bar-sticky">
           <div className="review-bar" role="region" aria-label="待確認區塊導覽">
@@ -1631,17 +1668,6 @@ export function ReaderView({
                 <span role="status" style={{ fontSize: '0.92rem' }}>
                   未找到原始檔案資料，請重新上傳以載入後續內容
                 </span>
-                <input
-                  ref={reuploadInputRef}
-                  type="file"
-                  accept={doc.sourceFormat === 'pdf' ? '.pdf' : '.epub'}
-                  className="sr-only"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) onReuploadSource(file);
-                  }}
-                />
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -1694,6 +1720,30 @@ export function ReaderView({
       )}
         </main>
       </div>
+
+      <input
+        ref={reuploadInputRef}
+        type="file"
+        accept={doc.sourceFormat === 'pdf' ? '.pdf' : '.epub'}
+        className="sr-only"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) onReuploadSource(file);
+        }}
+      />
+
+      <PuaGlyphDialog
+        open={puaOpen}
+        doc={doc}
+        glyphs={puaGlyphs}
+        onClose={() => setPuaOpen(false)}
+        onApply={onApplyGlyphMap}
+        onRequestReupload={() => {
+          setPuaOpen(false);
+          reuploadInputRef.current?.click();
+        }}
+      />
 
       <div ref={playerRef}>
         <MiniPlayer

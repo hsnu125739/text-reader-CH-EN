@@ -24,6 +24,7 @@ import {
   TRAILING_DASH_CITATION_RE,
 } from '../cleaner';
 import { getEffectiveCategory } from '../rule-registry';
+import { PUA_CHAR_RE, stripPuaChars } from '../pua';
 import { applyReplaceLexiconToText, scanLexiconSpans } from './lexicon';
 import { scanNormalizerSpans } from './normalizer';
 import {
@@ -648,6 +649,9 @@ export function renderSentenceScript(
   spoken = droppedCitation
     ? spoken.replace(/\s{2,}/g, ' ').trim()
     : spoken.replace(/[ \t]{2,}/g, ' ').trim();
+  if (PUA_CHAR_RE.test(spoken)) {
+    spoken = stripPuaChars(spoken).replace(/[ \t]{2,}/g, ' ').trim();
+  }
 
   if (!hasSpeakableContent(spoken)) {
     return {
@@ -678,7 +682,9 @@ export function renderSentenceScript(
   }
 
   const inlineContent: string | readonly SsmlNode[] = hasRichSsmlNodes
-    ? normalizeInlineSsmlNodes(rawInlineNodes, droppedCitation)
+    ? normalizeInlineSsmlNodes(rawInlineNodes, droppedCitation).map((n) =>
+        n.type === 'text' ? { ...n, text: stripPuaChars(n.text) } : n
+      )
     : spoken;
   const ssmlNodes = buildRoleSsmlNodes(inlineContent, prosody, sentence.isBlockEnd);
   const billableChars = ssmlEnabled

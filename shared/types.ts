@@ -113,6 +113,8 @@ export interface TextBlock {
   /** 規則引擎原始判定的角色，供 AI 整理後一鍵還原 */
   ruleRole: BlockRole;
   text: string;
+  /** 套用造字對映（glyphMap）前的原始文字，供修改或還原原文 */
+  rawText?: string;
   /** 來源頁碼（PDF / EPUB 有值） */
   pageNumber?: number;
   /** true 表示朗讀時跳過（noise / code / footnote / toc / meta 預設為 true，使用者可手動切換） */
@@ -263,6 +265,8 @@ export interface DocumentRecord {
   pageCategoryConfidences?: Record<number, number>;
   /** PDF 中無內嵌文字層而略過的純圖片頁碼清單 */
   skippedImagePages?: number[];
+  /** 使用者確認的 PUA 私用區造字對映表（key: 單一 PUA 字元，value: 目標文字） */
+  glyphMap?: Record<string, string>;
   /** 確定性特徵偵測結果（可並存） */
   features?: FeatureId[];
   /** 關聯之本機原始檔儲存 ID（IndexedDB sources store） */

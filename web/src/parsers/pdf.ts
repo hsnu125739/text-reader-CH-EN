@@ -18,6 +18,7 @@ import {
   isTocLeaderLine,
 } from '../core/cleaner';
 import { LOW_CONFIDENCE_THRESHOLD } from '../core/confidence';
+import { parseChineseNumber } from '../core/features';
 import {
   applyRulesForBlocksByPage,
   ensureBibleHeadingSpaces,
@@ -61,7 +62,7 @@ const OUTLINE_SUB_RE = /^[a-zａ-ｚ](?:(?:[、，]\s*|[.．](?![A-Za-z0-9.．])
 const OUTLINE_WEEKDAY_RE = /^週\s*[一二三四五六日]$/;
 const BOPOMOFO_OR_EMPHASIS_RE = /^(?:[\u3105-\u312F\u02CA\u02C7\u02CB\u02D9\s]+|[•·・●○、。]+)$/;
 const BAD_META_TITLE_RE =
-  /^(?:<[0-9A-Fa-f\s]+>|(?:Microsoft Word|PowerPoint)\b.*|.*\.(?:docx?|pptx?|rtf|pdf|txt))$/i;
+  /^(?:<[0-9A-Fa-f\s]+>|(?:Microsoft Word|PowerPoint)\b.*|.*\.(?:docx?|pptx?|rtf|pdf|txt|pub))$/i;
 
 interface PdfOutlineHint {
   pageNumber: number;
@@ -467,15 +468,45 @@ function median(values: number[]): number {
     : sorted[mid];
 }
 
-function isStandalonePageNumber(text: string, band: 'top' | 'bottom' | 'middle'): boolean {
+function isStandalonePageNumber(
+  text: string,
+  band: 'top' | 'bottom' | 'middle',
+  layout: 'horizontal' | 'vertical' = 'horizontal'
+): boolean {
   const t = text.trim();
   if (!t) return false;
   if (/^[-–—·•]\s*\d+\s*[-–—·•]$/.test(t)) return true;
   if (/^\d+\s*\/\s*\d+$/.test(t)) return true;
   if (/^第\s*\d+\s*[頁页]$/.test(t)) return true;
   if (/^(?:Page|P\.?)\s*\d+(?:\s*(?:of|\/)\s*\d+)?$/i.test(t)) return true;
-  if ((band === 'top' || band === 'bottom') && /^\d{1,5}$/.test(t)) return true;
+  if (band === 'top' || band === 'bottom') {
+    if (/^\d{1,5}$/.test(t)) return true;
+    if (layout === 'vertical' && /^[一二三四五六七八九十百零○〇]{1,5}$/.test(t)) return true;
+  }
   return false;
+}
+
+const BAND_TRAILING_CN_NUM_RE = /[ \t　]+([一二三四五六七八九十百零○〇]{1,5})$/;
+
+function normalizeBandText(text: string): string {
+  return text.trim().replace(/\d+/g, '{N}').replace(BAND_TRAILING_CN_NUM_RE, ' {N}');
+}
+
+function extractBandPageNumberValue(line: PageLine): number | null {
+  const trimmed = line.text.trim();
+  const arabic = extractBandHeaderNumber(trimmed);
+  if (arabic !== null) return Number.parseInt(arabic, 10);
+  if (line.layout === 'vertical') {
+    const cnMatch = trimmed.match(BAND_TRAILING_CN_NUM_RE);
+    if (cnMatch) return parseChineseNumber(cnMatch[1].replace(/○/g, '〇'));
+  }
+  return null;
+}
+
+function buildBandSlotKey(line: PageLine): string {
+  const pos = line.layout === 'vertical' ? Math.round(line.x / 6) : Math.round(line.y / 6);
+  const fs = Math.round(line.fontSize * 2) / 2;
+  return `${line.band}|${line.layout}|${pos}|${fs}|${line.fontFamily}`;
 }
 
 function getBand(y: number, pageHeight: number): 'top' | 'bottom' | 'middle' {
@@ -969,6 +1000,8 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
   const medianFontSize = median(items.map((i) => i.fontSize)) || 12;
 
   // 先抽離頂/底 10% 的獨立頁碼，並過濾細小直排注音／著重號避免重複唸
+  // 直排書頁眉／頁腳常位於左右邊緣（fontSize 明顯較小），先算主體字級作為邊緣判斷基準
+  const bodySizeEst = median(items.map((i) => i.fontSize)) || medianFontSize;
   const bandItems: RawGlyph[] = [];
   const bodyItems: RawGlyph[] = [];
   for (const item of items) {
@@ -1048,6 +1081,16 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     const topY = col.items[0].y;
     const bottomY = col.items[col.items.length - 1].y;
     const avgFontSize = charWeightSum > 0 ? fontSizeSum / charWeightSum : medianFontSize;
+    const isSmallMarginCol =
+      pageWidth > 0 &&
+      avgFontSize <= bodySizeEst * 0.85 &&
+      !isTocLeaderLine(trimmed) &&
+      (col.centerX >= pageWidth * 0.82 || col.centerX <= pageWidth * 0.18);
+    const colBand: 'top' | 'bottom' | 'middle' = isSmallMarginCol
+      ? col.centerX >= pageWidth * 0.82
+        ? 'top'
+        : 'bottom'
+      : 'middle';
 
     colLines.push({
       text: trimmed,
@@ -1062,22 +1105,24 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
       isBold: boldChars >= charWeightSum * 0.5,
       colId: 0,
       layout: 'vertical',
-      band: 'middle',
+      band: colBand,
       category,
       isParagraphBreak: false,
       isNoise: false,
     });
   }
 
-  // 偵測大欄距或首字低格（段首縮排）插入段落邊界
+  // 偵測大欄距或相較前欄突然低格（段首縮排，排除連續同樣低格的讀經／引文續欄）插入段落邊界
   const medianGap = median(colGaps) || medianFontSize * 1.5;
-  const maxTopY = colLines.length > 0 ? Math.max(...colLines.map((l) => l.y)) : 0;
 
   for (let i = 1; i < colLines.length; i++) {
-    const gap = colLines[i - 1].x - colLines[i].x;
-    const isIndented = maxTopY - colLines[i].y >= medianFontSize * 1.6;
-    if (gap > medianGap * 1.8 || isIndented) {
-      colLines[i].isParagraphBreak = true;
+    const prev = colLines[i - 1];
+    const curr = colLines[i];
+    const gap = prev.x - curr.x;
+    const isNewlyIndented =
+      curr.band === 'middle' && prev.band === 'middle' && prev.y - curr.y >= medianFontSize * 1.2;
+    if (gap > medianGap * 1.8 || isNewlyIndented || prev.band !== curr.band) {
+      curr.isParagraphBreak = true;
     }
   }
 
@@ -1096,15 +1141,24 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
 }
 
 /**
- * §4.3.5 跨頁重複／交替帶頁碼頁首頁尾、目錄導引線與獨立頁碼除噪標記。
+ * §4.3.5 跨頁重複／交替帶頁碼頁首頁尾、樣式槽位一致性與循序頁碼除噪標記。
  */
 function markHeaderFooterAndPageNumbers(
   lines: PageLine[],
   totalPages: number
 ): void {
+  // 以非邊緣行估算主體字級，供判斷頁首／頁尾是否為偏小輔助樣式
+  const middleFontSizes = lines
+    .filter((l) => l.band === 'middle' && !l.isNoise)
+    .map((l) => l.fontSize);
+  const middleBodySize = median(middleFontSizes) || median(lines.map((l) => l.fontSize)) || 12;
+  const isSmallStyled = (line: PageLine): boolean => line.fontSize <= middleBodySize * 0.85;
+  const isHeaderCandidate = (text: string): boolean =>
+    text.length <= 80 && !/[。！？!?]$/.test(text);
+
   const bandPageStats = new Map<
     string,
-    { pages: Set<number>; maxLen: number; hasSentenceEnd: boolean }
+    { pages: Set<number>; maxLen: number; hasSentenceEnd: boolean; allSmall: boolean }
   >();
   const bandNumbered: Record<
     'top' | 'bottom',
@@ -1113,11 +1167,15 @@ function markHeaderFooterAndPageNumbers(
     top: { lines: [], pages: new Set(), numbers: new Set() },
     bottom: { lines: [], pages: new Set(), numbers: new Set() },
   };
+  const slotEntries = new Map<
+    string,
+    { lines: PageLine[]; numbered: { page: number; num: number }[]; allSmall: boolean }
+  >();
 
   for (const line of lines) {
     const extraNoise = getPdfLayoutPolicy(line.category).isExtraNoiseLine;
     if (
-      isStandalonePageNumber(line.text, line.band) ||
+      isStandalonePageNumber(line.text, line.band, line.layout) ||
       isTocLeaderLine(line.text) ||
       extraNoise?.(line.text)
     ) {
@@ -1126,17 +1184,19 @@ function markHeaderFooterAndPageNumbers(
     }
     if (line.band === 'top' || line.band === 'bottom') {
       const trimmed = line.text.trim();
-      const normalized = trimmed.replace(/\d+/g, '{N}');
+      const normalized = normalizeBandText(trimmed);
       if (!normalized) continue;
+      const small = isSmallStyled(line);
       const key = `${line.band}:${normalized}`;
       let stats = bandPageStats.get(key);
       if (!stats) {
-        stats = { pages: new Set<number>(), maxLen: 0, hasSentenceEnd: false };
+        stats = { pages: new Set<number>(), maxLen: 0, hasSentenceEnd: false, allSmall: true };
         bandPageStats.set(key, stats);
       }
       stats.pages.add(line.pageNumber);
       stats.maxLen = Math.max(stats.maxLen, trimmed.length);
       if (/[。！？!?]$/.test(trimmed)) stats.hasSentenceEnd = true;
+      if (!small) stats.allSmall = false;
 
       const headerNum = extractBandHeaderNumber(trimmed);
       if (headerNum !== null) {
@@ -1144,26 +1204,75 @@ function markHeaderFooterAndPageNumbers(
         bandNumbered[line.band].pages.add(line.pageNumber);
         bandNumbered[line.band].numbers.add(headerNum);
       }
+
+      if (isHeaderCandidate(trimmed)) {
+        const sKey = buildBandSlotKey(line);
+        let slot = slotEntries.get(sKey);
+        if (!slot) {
+          slot = { lines: [], numbered: [], allSmall: true };
+          slotEntries.set(sKey, slot);
+        }
+        slot.lines.push(line);
+        if (!small) slot.allSmall = false;
+        const pageNumVal = extractBandPageNumberValue(line);
+        if (pageNumVal !== null) {
+          slot.numbered.push({ page: line.pageNumber, num: pageNumVal });
+        }
+      }
     }
   }
 
+  // 信號 1：固定文字跨頁重複（偏小邊緣樣式在 >=4 頁視窗中出現 >=2 頁即可確認，兼顧分段 Chunk）
   const repeatingKeys = new Set<string>();
   for (const [key, stats] of bandPageStats) {
     const ratio = stats.pages.size / Math.max(1, totalPages);
     const isChapterScopedHeader =
       totalPages >= 10 && stats.pages.size >= 3 && stats.maxLen <= 80 && !stats.hasSentenceEnd;
-    if ((stats.pages.size >= 3 && ratio >= 0.4) || isChapterScopedHeader) {
+    const isSmallRepeatingHeader =
+      stats.allSmall &&
+      totalPages >= 4 &&
+      stats.pages.size >= 2 &&
+      stats.maxLen <= 80 &&
+      !stats.hasSentenceEnd;
+    if ((stats.pages.size >= 3 && ratio >= 0.4) || isChapterScopedHeader || isSmallRepeatingHeader) {
       repeatingKeys.add(key);
+    }
+  }
+
+  // 信號 2：循序頁碼規律（同偏小邊緣槽位至少一對跨頁同步遞增：n2 - n1 === p2 - p1）
+  const confirmedSlotKeys = new Set<string>();
+  for (const [sKey, slot] of slotEntries) {
+    if (!slot.allSmall || slot.numbered.length < 2) continue;
+    const sorted = [...slot.numbered].sort((a, b) => a.page - b.page);
+    for (let i = 1; i < sorted.length; i++) {
+      const dp = sorted[i].page - sorted[i - 1].page;
+      const dn = sorted[i].num - sorted[i - 1].num;
+      if (dp > 0 && dn === dp) {
+        confirmedSlotKeys.add(sKey);
+        break;
+      }
     }
   }
 
   for (const line of lines) {
     if (line.isNoise) continue;
     if (line.band === 'top' || line.band === 'bottom') {
-      const normalized = line.text.trim().replace(/\d+/g, '{N}');
+      const normalized = normalizeBandText(line.text);
       if (repeatingKeys.has(`${line.band}:${normalized}`)) {
         line.isNoise = true;
+        if (isSmallStyled(line) && isHeaderCandidate(line.text.trim())) {
+          confirmedSlotKeys.add(buildBandSlotKey(line));
+        }
       }
+    }
+  }
+
+  // 信號 3：已確認的偏小邊緣槽位，連帶清除同槽位中僅出現 1 次的頁眉／頁腳（如「目 錄 一」）
+  for (const sKey of confirmedSlotKeys) {
+    const slot = slotEntries.get(sKey);
+    if (!slot || !slot.allSmall) continue;
+    for (const line of slot.lines) {
+      line.isNoise = true;
     }
   }
 
@@ -1592,7 +1701,10 @@ function assembleBlocks(
           isBold: current.firstLine.isBold,
           ...(current.firstLine.fontFamily ? { fontFamily: current.firstLine.fontFamily } : {}),
           alignment: inferLineAlignment(current.firstLine),
-          leftIndent: current.firstLine.x,
+          // 直排欄位的 X 座標代表左右欄序而非縮排，傳給層級引擎會導致平級標題／詩節層級爆炸
+          ...(current.firstLine.layout === 'horizontal'
+            ? { leftIndent: current.firstLine.x }
+            : {}),
           ...(current.firstLine.leadingGapRatio !== undefined
             ? { leadingGapRatio: current.firstLine.leadingGapRatio }
             : {}),
@@ -1810,6 +1922,9 @@ function assembleBlocks(
           (!line.fontFamily || !prevLine.fontFamily || line.fontFamily === prevLine.fontFamily)));
     const sameFlow =
       line.layout === prevLine.layout &&
+      (line.layout === 'vertical'
+        ? line.band === 'middle' && prevLine.band === 'middle'
+        : true) &&
       (line.pageNumber === prevLine.pageNumber
         ? line.colId === prevLine.colId ||
           (line.layout === 'horizontal' && prevLine.colId === 1 && line.colId === 2)
@@ -1999,6 +2114,8 @@ function extractPdfFingerprintSignature(
   const markerSet = new Set<string>();
 
   for (const page of nonEmptyPages) {
+    const isVertical = detectPageLayout(page) === 'vertical';
+    const pageBodySize = computeMedian(page.items.map((it) => it.fontSize)) || 12;
     const midXs: number[] = [];
     const topParts: string[] = [];
     const bottomParts: string[] = [];
@@ -2009,13 +2126,25 @@ function extractPdfFingerprintSignature(
       const sz = Math.round(it.fontSize * 2) / 2;
       fontBuckets.set(sz, (fontBuckets.get(sz) ?? 0) + weight);
 
-      const relY = page.height > 0 ? it.y / page.height : 0.5;
-      if (relY >= 0.9) {
-        topParts.push(it.str);
-      } else if (relY <= 0.1) {
-        bottomParts.push(it.str);
+      if (isVertical) {
+        const relX = page.width > 0 ? it.x / page.width : 0.5;
+        const isSmallEdge = it.fontSize <= pageBodySize * 0.85;
+        if (isSmallEdge && relX >= 0.82) {
+          topParts.push(it.str);
+        } else if (isSmallEdge && relX <= 0.18) {
+          bottomParts.push(it.str);
+        } else {
+          midXs.push(it.x);
+        }
       } else {
-        midXs.push(it.x);
+        const relY = page.height > 0 ? it.y / page.height : 0.5;
+        if (relY >= 0.9) {
+          topParts.push(it.str);
+        } else if (relY <= 0.1) {
+          bottomParts.push(it.str);
+        } else {
+          midXs.push(it.x);
+        }
       }
 
       const rowKey = Math.round(it.y / Math.max(4, it.fontSize * 0.6));
@@ -2029,9 +2158,9 @@ function extractPdfFingerprintSignature(
       leftMargins.push(midXs[Math.floor(midXs.length * 0.1)]);
     }
 
-    const topNorm = collapseCjkSpaces(topParts.join(' ').trim()).replace(/\d+/g, '{N}');
+    const topNorm = normalizeBandText(collapseCjkSpaces(topParts.join(' ').trim()));
     if (topNorm && headerFooterSet.size < 12) headerFooterSet.add(`top:${topNorm}`);
-    const bottomNorm = collapseCjkSpaces(bottomParts.join(' ').trim()).replace(/\d+/g, '{N}');
+    const bottomNorm = normalizeBandText(collapseCjkSpaces(bottomParts.join(' ').trim()));
     if (bottomNorm && headerFooterSet.size < 12) headerFooterSet.add(`bottom:${bottomNorm}`);
 
     for (const parts of rowBuckets.values()) {
