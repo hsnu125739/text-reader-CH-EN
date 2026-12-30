@@ -257,7 +257,7 @@ dialog.app-dialog--drawer-right {
   border: 1px solid var(--border);
   background: var(--bg-page);
   color: var(--text-primary);
-  font-size: 0.95rem;
+  font-size: 1rem;
 }
 
 .textarea {

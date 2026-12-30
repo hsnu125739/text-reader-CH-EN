@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import type { BlockRole, ImportProgress, TextBlock } from '@reader/shared';
 import {
   cleanTextForSpeech,
@@ -199,14 +199,18 @@ export interface EpubParseOptions {
   chapterRange?: { start: number; end: number };
 }
 
-/** 快速讀取 EPUB OPF spine 總章數（不解壓章節內容，供決定是否啟用分段解析） */
-export async function getEpubChapterCount(buffer: ArrayBuffer): Promise<number> {
-  let zip: JSZip;
+async function loadEpubZip(buffer: ArrayBuffer): Promise<JSZip> {
+  const { default: JSZip } = await import('jszip');
   try {
-    zip = await JSZip.loadAsync(buffer);
+    return await JSZip.loadAsync(buffer);
   } catch {
     throw new Error('無法解壓縮此 EPUB 檔案，檔案可能已損毀或格式不正確。');
   }
+}
+
+/** 快速讀取 EPUB OPF spine 總章數（不解壓章節內容，供決定是否啟用分段解析） */
+export async function getEpubChapterCount(buffer: ArrayBuffer): Promise<number> {
+  const zip = await loadEpubZip(buffer);
   if (await detectDrm(zip)) throw new Error(DRM_ERROR);
   const containerFile = zip.file('META-INF/container.xml');
   if (!containerFile) {
@@ -230,12 +234,7 @@ const STRIP_NON_TEXT_RE = /<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>|<
  * 快速估算 EPUB 每個 spine 章節的純文字字數（不建立 DOM），供動態預算切段使用。
  */
 export async function getEpubChapterCharCounts(buffer: ArrayBuffer): Promise<number[]> {
-  let zip: JSZip;
-  try {
-    zip = await JSZip.loadAsync(buffer);
-  } catch {
-    throw new Error('無法解壓縮此 EPUB 檔案，檔案可能已損毀或格式不正確。');
-  }
+  const zip = await loadEpubZip(buffer);
   if (await detectDrm(zip)) throw new Error(DRM_ERROR);
   const containerFile = zip.file('META-INF/container.xml');
   if (!containerFile) {
@@ -290,12 +289,7 @@ export async function parseEpubFile(
   onProgress?: (p: ImportProgress) => void,
   options?: EpubParseOptions
 ): Promise<WebParseResult> {
-  let zip: JSZip;
-  try {
-    zip = await JSZip.loadAsync(buffer);
-  } catch {
-    throw new Error('無法解壓縮此 EPUB 檔案，檔案可能已損毀或格式不正確。');
-  }
+  const zip = await loadEpubZip(buffer);
 
   const hasDrm = await detectDrm(zip);
   if (hasDrm) {

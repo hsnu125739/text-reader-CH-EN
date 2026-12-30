@@ -365,6 +365,7 @@ export class GcpTtsClient {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
+        signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
         const detail = await res.text();
@@ -413,6 +414,7 @@ export class GcpTtsClient {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!res.ok) {
@@ -477,6 +479,7 @@ export class GcpTtsClient {
     const doFetch = this.fetchFn;
     const res = await doFetch(VOICES_ENDPOINT, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
       const detail = await res.text();

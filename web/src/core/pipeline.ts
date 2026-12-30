@@ -13,11 +13,8 @@ import {
   type TemplateFingerprintRecord,
   type TextBlock,
 } from '@reader/shared';
-import { parseDocxFile } from '../parsers/docx';
-import { getEpubChapterCharCounts, parseEpubFile } from '../parsers/epub';
 import { parseHtmlString } from '../parsers/html';
 import { parseMarkdown } from '../parsers/md';
-import { getPdfPageCount, parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import {
   buildChunkMetasFromRanges,
@@ -328,6 +325,7 @@ export async function parseLocalFile(
   const allowStaged = options?.stagedLoading !== false;
 
   if (ext === 'pdf') {
+    const { getPdfPageCount, parsePdfFile } = await import('../parsers/pdf');
     const pageCount = allowStaged ? await getPdfPageCount(buffer) : 0;
     if (allowStaged && pageCount > PDF_STAGED_PAGE_THRESHOLD) {
       stagedFormat = 'pdf';
@@ -362,10 +360,13 @@ export async function parseLocalFile(
       case 'markdown':
         parsed = parseMarkdown(decodeTextBuffer(buffer), fileName, fileName);
         break;
-      case 'docx':
+      case 'docx': {
+        const { parseDocxFile } = await import('../parsers/docx');
         parsed = await parseDocxFile(buffer, fileName);
         break;
+      }
       case 'epub': {
+        const { getEpubChapterCharCounts, parseEpubFile } = await import('../parsers/epub');
         const charCounts = allowStaged ? await getEpubChapterCharCounts(buffer) : [];
         const epubRanges = allowStaged ? planEpubRanges(charCounts, EPUB_STAGED_CHAR_BUDGET) : [];
         if (allowStaged && epubRanges.length > 1) {
@@ -445,6 +446,7 @@ export async function loadPendingChunk(
   let rawBlocks: TextBlock[];
   let chunkSkippedImagePages: number[] = [];
   if (doc.sourceFormat === 'pdf') {
+    const { parsePdfFile } = await import('../parsers/pdf');
     const parsed = await parsePdfFile(buffer, fileName, undefined, {
       category,
       ...(doc.pageCategories ? { pageCategories: doc.pageCategories } : {}),
@@ -453,6 +455,7 @@ export async function loadPendingChunk(
     rawBlocks = parsed.blocks;
     if (parsed.skippedImagePages?.length) chunkSkippedImagePages = parsed.skippedImagePages;
   } else if (doc.sourceFormat === 'epub') {
+    const { parseEpubFile } = await import('../parsers/epub');
     const parsed = await parseEpubFile(buffer, fileName, undefined, {
       chapterRange: { start, end },
     });

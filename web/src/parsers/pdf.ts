@@ -9,7 +9,6 @@ import type {
   TextBlock,
 } from '@reader/shared';
 import type * as PdfjsType from 'pdfjs-dist';
-import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   BIBLE_BOOK_ABBR_PATTERN,
   BIBLE_VERSE_LINE_RE,
@@ -451,7 +450,8 @@ async function getPdfjs(): Promise<PdfjsModule> {
       }
       const mod = await import('pdfjs-dist');
       if (!mod.GlobalWorkerOptions.workerSrc) {
-        mod.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
+        const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+        mod.GlobalWorkerOptions.workerSrc = workerMod.default;
       }
       return mod;
     })();

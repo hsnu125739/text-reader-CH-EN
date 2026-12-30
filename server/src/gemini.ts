@@ -30,7 +30,7 @@ const DEFAULT_VISION_MODEL = 'gemini-helium';
 const DEFAULT_VISION_FALLBACK_MODEL = 'gemini-3.6-flash';
 const DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions';
 const GENERATE_CONTENT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const VISION_TIMEOUT_MS = 45_000;
+const VISION_TIMEOUT_MS = 50_000;
 export const MAX_PUA_ITEMS_PER_BATCH = 20;
 export const MAX_PUA_SAMPLE_CHARS = 80;
 export const MAX_PUA_SAMPLES_PER_ITEM = 2;
@@ -147,6 +147,7 @@ async function requestDecisions(
       'x-goog-api-key': apiKey,
     },
     body: JSON.stringify({ model, input: payload.input, questions: payload.questions }),
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (res.status === 429) {

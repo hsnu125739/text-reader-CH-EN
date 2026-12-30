@@ -44,10 +44,26 @@ const MAX_TTS_BYTES = 5000;
 const encoder = new TextEncoder();
 const validTiers = new Set<string>(VOICE_TIERS);
 
-async function parseJsonObject(req: Request): Promise<Record<string, unknown>> {
+const DEFAULT_MAX_JSON_BYTES = 64 * 1024;
+const IMAGE_MAX_JSON_BYTES = 512 * 1024;
+const MAX_AI_TEXT_FIELD_CHARS = 500;
+const MAX_AI_META_FIELD_CHARS = 128;
+
+async function parseJsonObject(
+  req: Request,
+  maxBytes = DEFAULT_MAX_JSON_BYTES
+): Promise<Record<string, unknown>> {
+  const cl = Number(req.headers.get('content-length'));
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    throw new HttpError(400, 'INVALID_INPUT', '請求內容超過大小上限。');
+  }
+  const raw = await req.text();
+  if (encoder.encode(raw).byteLength > maxBytes) {
+    throw new HttpError(400, 'INVALID_INPUT', '請求內容超過大小上限。');
+  }
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(raw);
   } catch {
     throw new HttpError(400, 'INVALID_INPUT', '請求內容必須為合法 JSON。');
   }
@@ -180,7 +196,11 @@ export function createApp(deps: AppDeps): Hono {
         tier: voiceTier,
       });
     } catch (err) {
-      await deps.quotaStore.refund(reservation.monthKey, voiceTier, charCount);
+      try {
+        await deps.quotaStore.refund(reservation.monthKey, voiceTier, charCount);
+      } catch (refundErr) {
+        console.error('[tts.refund]', refundErr instanceof Error ? refundErr.message : String(refundErr));
+      }
       throw err;
     }
 
@@ -208,8 +228,8 @@ export function createApp(deps: AppDeps): Hono {
       if (typeof id !== 'string' || id.length === 0) {
         throw new HttpError(400, 'INVALID_INPUT', '區塊缺少有效 id。');
       }
-      if (typeof preview !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 缺少有效 preview。`);
+      if (typeof preview !== 'string' || preview.length > MAX_AI_TEXT_FIELD_CHARS) {
+        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 preview 無效或過長。`);
       }
       if (typeof charCount !== 'number' || !Number.isFinite(charCount) || charCount < 0) {
         throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 charCount 無效。`);
@@ -220,8 +240,11 @@ export function createApp(deps: AppDeps): Hono {
       ) {
         throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 pageNumber 無效。`);
       }
-      if (prevTail !== undefined && typeof prevTail !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 prevTail 無效。`);
+      if (
+        prevTail !== undefined &&
+        (typeof prevTail !== 'string' || prevTail.length > MAX_AI_TEXT_FIELD_CHARS)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 prevTail 無效或過長。`);
       }
       return {
         id,
@@ -269,11 +292,14 @@ export function createApp(deps: AppDeps): Hono {
       if (typeof id !== 'string' || id.length === 0) {
         throw new HttpError(400, 'INVALID_INPUT', '項目缺少有效 id。');
       }
-      if (typeof text !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 缺少有效 text。`);
+      if (typeof text !== 'string' || text.length > MAX_AI_TEXT_FIELD_CHARS) {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 text 無效或過長。`);
       }
-      if (prefix !== undefined && typeof prefix !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 prefix 無效。`);
+      if (
+        prefix !== undefined &&
+        (typeof prefix !== 'string' || prefix.length > MAX_AI_META_FIELD_CHARS)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 prefix 無效或過長。`);
       }
       if (
         pageNumber !== undefined &&
@@ -281,11 +307,17 @@ export function createApp(deps: AppDeps): Hono {
       ) {
         throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 pageNumber 無效。`);
       }
-      if (styleHint !== undefined && typeof styleHint !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 styleHint 無效。`);
+      if (
+        styleHint !== undefined &&
+        (typeof styleHint !== 'string' || styleHint.length > MAX_AI_META_FIELD_CHARS)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 styleHint 無效或過長。`);
       }
-      if (groupId !== undefined && typeof groupId !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 groupId 無效。`);
+      if (
+        groupId !== undefined &&
+        (typeof groupId !== 'string' || groupId.length > MAX_AI_META_FIELD_CHARS)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 groupId 無效或過長。`);
       }
       if (
         groupCount !== undefined &&
@@ -314,7 +346,7 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.post('/api/ai-classify', async (c) => {
-    const body = await parseJsonObject(c.req.raw);
+    const body = await parseJsonObject(c.req.raw, IMAGE_MAX_JSON_BYTES);
     if (typeof body.sampleText !== 'string' || body.sampleText.trim().length === 0) {
       throw new HttpError(400, 'INVALID_INPUT', 'sampleText 必須為非空字串。');
     }
@@ -389,7 +421,7 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.post('/api/ai-ocr-glyphs', async (c) => {
-    const body = await parseJsonObject(c.req.raw);
+    const body = await parseJsonObject(c.req.raw, IMAGE_MAX_JSON_BYTES);
     if (typeof body.imageBase64 !== 'string' || body.imageBase64.length === 0 || body.imageBase64.length > 300_000) {
       throw new HttpError(400, 'INVALID_INPUT', 'imageBase64 格式無效或超過大小上限。');
     }

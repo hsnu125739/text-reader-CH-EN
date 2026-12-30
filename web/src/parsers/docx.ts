@@ -1,5 +1,4 @@
-import JSZip from 'jszip';
-import mammoth from 'mammoth';
+import type JSZip from 'jszip';
 import type { BlockRole, TextBlock } from '@reader/shared';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockAlignment, BlockLayoutHint, NativeListInfo } from '../core/structure/numbering';
@@ -728,6 +727,10 @@ export async function parseDocxFile(
     Buffer?: { from(ab: ArrayBuffer): unknown };
     process?: { versions?: { node?: string } };
   };
+  const [{ default: mammoth }, { default: JSZip }] = await Promise.all([
+    import('mammoth'),
+    import('jszip'),
+  ]);
   const input =
     typeof g.process?.versions?.node === 'string' && g.Buffer
       ? ({ buffer: g.Buffer.from(buffer) } as Parameters<typeof mammoth.convertToHtml>[0])

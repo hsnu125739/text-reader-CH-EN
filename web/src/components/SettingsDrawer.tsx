@@ -74,6 +74,7 @@ interface SettingsDrawerProps {
   onSaveLexiconEntry: (entry: LexiconEntry) => void;
   onDeleteLexiconEntry: (id: string) => void;
   onClearLexicon: () => void;
+  onLock: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -209,6 +210,7 @@ export function SettingsDrawer({
   onSaveLexiconEntry,
   onDeleteLexiconEntry,
   onClearLexicon,
+  onLock,
 }: SettingsDrawerProps) {
   const [manageModal, setManageModal] = useState<'templates' | 'lexicon' | null>(null);
   const [lexMatch, setLexMatch] = useState('');
@@ -743,6 +745,22 @@ export function SettingsDrawer({
                   自訂 {lexicon.length} 筆・內建 {BUILTIN_LEXICON.length} 筆（僅存本機）
                 </p>
               </div>
+
+              <div className="storage-item">
+                <div className="switch-row" style={{ marginBottom: 4 }}>
+                  <span className="field-label">存取鎖定</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={onLock}
+                  >
+                    鎖定（清除通行碼）
+                  </button>
+                </div>
+                <p className="field-hint">
+                  清除本機保存的通行碼並返回解鎖畫面（保留書架與快取）。
+                </p>
+              </div>
             </section>
           </div>
         </details>
@@ -842,6 +860,8 @@ export function SettingsDrawer({
           }}
         >
           <input
+            id="lexicon-match-input"
+            name="lexiconMatch"
             type="text"
             className="input"
             placeholder="詞語（如：為人）"
@@ -850,6 +870,8 @@ export function SettingsDrawer({
             onChange={(e) => setLexMatch(e.target.value)}
           />
           <select
+            id="lexicon-action-select"
+            name="lexiconAction"
             className="select"
             aria-label="詞條方式"
             value={lexAction}
@@ -860,6 +882,8 @@ export function SettingsDrawer({
             <option value="sub">別名 (SSML)</option>
           </select>
           <input
+            id="lexicon-value-input"
+            name="lexiconValue"
             type="text"
             className="input"
             placeholder={lexAction === 'phoneme' ? '拼音（如 wei2 ren2）' : '替換文字'}

@@ -318,6 +318,14 @@ export function App() {
     await Promise.all([refreshQuota(), refreshVoices()]);
   };
 
+  const handleLock = () => {
+    playerRef.current?.pause();
+    clearStoredPasscode();
+    setSettingsOpen(false);
+    setUnlockError(null);
+    setUnlocked(false);
+  };
+
   const handleSettingsChange = (next: UserSettings) => {
     const mixedChanged = next.mixedLangMode !== settings.mixedLangMode;
     const rolePolicyChanged =
@@ -1272,6 +1280,7 @@ export function App() {
         onSaveLexiconEntry={(entry) => void handleSaveLexiconEntry(entry)}
         onDeleteLexiconEntry={(id) => void handleDeleteLexiconEntry(id)}
         onClearLexicon={() => void handleClearLexicon()}
+        onLock={handleLock}
       />
     </>
   );

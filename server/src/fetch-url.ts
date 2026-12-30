@@ -33,10 +33,13 @@ function isBlockedIpv4(ip: string): boolean {
   return (
     a === 0 ||
     a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) ||
     a === 127 ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
   );
 }
 
@@ -56,11 +59,13 @@ function isBlockedIpv6(raw: string): boolean {
     return isBlockedIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
   }
 
+  if (ip.startsWith('64:ff9b:')) return true; // NAT64 well-known prefix
   const firstHextet = ip.split(':')[0];
   if (firstHextet.length > 0 && /^[0-9a-f]{1,4}$/.test(firstHextet)) {
     const val = parseInt(firstHextet, 16);
     if ((val & 0xfe00) === 0xfc00) return true; // fc00::/7
     if ((val & 0xffc0) === 0xfe80) return true; // fe80::/10
+    if ((val & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   }
   return false;
 }
@@ -159,8 +164,13 @@ async function readBodyWithLimit(res: Response, maxBytes: number): Promise<Uint8
 }
 
 function decodeHtml(bytes: Uint8Array, contentType: string): string {
-  const match = /charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i.exec(contentType);
-  const label = match?.[1]?.toLowerCase() ?? 'utf-8';
+  const headerMatch = /charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i.exec(contentType);
+  let label = headerMatch?.[1]?.toLowerCase();
+  if (!label) {
+    const head = new TextDecoder('latin1').decode(bytes.subarray(0, 2048));
+    const metaMatch = /<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i.exec(head);
+    label = metaMatch?.[1]?.toLowerCase() ?? 'utf-8';
+  }
   try {
     return new TextDecoder(label).decode(bytes);
   } catch {

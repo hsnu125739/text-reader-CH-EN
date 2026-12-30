@@ -182,8 +182,10 @@ export class ReaderPlayer {
   };
 
   private handlePlay = (): void => {
-    this.patchState({ isPlaying: true });
-    this.updateMediaSessionState('playing');
+    if (!this.state.isLoading) {
+      this.patchState({ isPlaying: true });
+      this.updateMediaSessionState('playing');
+    }
   };
 
   private patchState(partial: Partial<PlayerState>): void {
@@ -318,6 +320,7 @@ export class ReaderPlayer {
       this.prefetchNext(this.doc, clamped, gen);
     } catch (err) {
       if (gen !== this.generation || isAbortError(err)) return;
+      this.revokeBlobUrl();
       this.patchState({
         isLoading: false,
         isPlaying: false,
