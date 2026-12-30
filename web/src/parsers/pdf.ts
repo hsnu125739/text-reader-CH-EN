@@ -12,6 +12,7 @@ import type {
 import type * as PdfjsType from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
+  BIBLE_BOOK_ABBR_PATTERN,
   BIBLE_VERSE_LINE_RE,
   CHAPTER_HEADING_RE,
   collapseCjkSpaces,
@@ -40,8 +41,16 @@ const HEADING_DISALLOWED_END_ALLOW_Q_RE = /[。！!.]$/;
 const SECTION_MARKER_RE = /^[（(][一二三四五六七八九十副\d]+[）)]/;
 const LIST_ITEM_START_RE =
   /^(?:[a-zａ-ｚ]\s+\S|\d{1,2}(?:[、.)]\s*|\s+)\S|[一二三四五六七八九十]+(?:[、.]\s*|\s+)\S|[（(][一二三四五六七八九十\d]+[）)]\s*\S)/;
-const OUTLINE_MAJOR_RE = /^[壹貳參叁肆伍陸柒捌玖拾]+\s*\S/;
-const OUTLINE_MID_RE = /^[一二三四五六七八九十]+(?:\s+(?!\d)|(?=[\u4E00-\u9FFF「『（(《]))/;
+const SLIDE_BULLET_START_RE = /^[•▪▫▸►➢➤◆◇●○■□\-–—*]\s+\S/;
+const SLIDE_KEY_VALUE_START_RE = /^[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]{1,6}\s*[：:]/;
+const SLIDE_VERSE_START_RE = new RegExp(
+  `^(?:(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*[一二三四五六七八九十百零\\d]+(?:\\s*[:：]?\\s*\\d+)|[一二三四五六七八九十]+\\s*\\d+\\s+\\S|\\d+:\\d+\\s+\\S)`
+);
+const ANY_TRAILING_PUNCT_RE = /[，、；：。！？,.!?;:—─━－」』”"'）)\]]$|…$/;
+const SLIDE_BOLD_HEADING_MAX_LEN = 25;
+const OUTLINE_MAJOR_RE = /^[壹貳參叁肆伍陸柒捌玖拾]+(?:[、，,.]\s*|\s+)\S/;
+const OUTLINE_MID_RE = /^[一二三四五六七八九十]+(?:[、，,.]\s*|\s+(?!\d))\S/;
+const LEADING_OUTLINE_NUM_RE = /^(?:[壹貳參叁肆伍陸柒捌玖拾]+|[一二三四五六七八九十]+)$/;
 const OUTLINE_SMALL_RE = /^\d{1,2}\s+\S/;
 const OUTLINE_SUB_RE = /^[a-zａ-ｚ]\s+\S/;
 const OUTLINE_WEEKDAY_RE = /^週\s*[一二三四五六日]$/;
@@ -265,6 +274,7 @@ interface RawGlyph {
   width: number;
   height: number;
   fontSize: number;
+  fontFamily: string;
   isRotatedVertical: boolean;
   isBold: boolean;
 }
@@ -285,6 +295,7 @@ interface PageLine {
   y: number;
   width: number;
   fontSize: number;
+  fontFamily: string;
   isBold: boolean;
   colId: number;
   layout: 'horizontal' | 'vertical';
@@ -292,6 +303,120 @@ interface PageLine {
   category: DocCategory;
   isParagraphBreak: boolean;
   isNoise: boolean;
+}
+
+const BOLD_FONT_NAME_RE = /bold|black|heavy|semibold|demi|medi/i;
+const FONT_WEIGHT_SUFFIX_RE =
+  /(?:[-_,](?:bolditalic|boldoblique|semibold|demibold|extrabold|ultrabold|extralight|ultralight|bold|regular|normal|medium|light|thin|black|heavy|italic|oblique|roman|mt|ps))+$/i;
+const FONT_CAMEL_WEIGHT_SUFFIX_RE =
+  /(?:BoldItalic|BoldOblique|SemiBold|DemiBold|ExtraBold|UltraBold|ExtraLight|UltraLight|Regular|Medium|Italic|Oblique|Light|Heavy|Black|Bold|Thin)$/;
+
+function resolvePdfFontInfo(
+  fontName: string | undefined,
+  styleFamily: string | undefined,
+  commonObj: unknown
+): { fontFamily: string; isBold: boolean } {
+  const obj =
+    commonObj && typeof commonObj === 'object'
+      ? (commonObj as { name?: unknown; bold?: unknown; black?: unknown })
+      : null;
+  const realName = typeof obj?.name === 'string' && obj.name.trim() ? obj.name.trim() : '';
+  const stripped = realName.replace(/^[A-Z]{6}\+/, '');
+  const isBold = Boolean(
+    obj?.bold ||
+      obj?.black ||
+      BOLD_FONT_NAME_RE.test(stripped || fontName || '') ||
+      BOLD_FONT_NAME_RE.test(styleFamily ?? '')
+  );
+
+  let base = stripped
+    .replace(FONT_WEIGHT_SUFFIX_RE, '')
+    .replace(FONT_CAMEL_WEIGHT_SUFFIX_RE, '')
+    .replace(/[\s_-]+/g, '')
+    .toLowerCase();
+  if (!base && styleFamily) {
+    base = styleFamily.trim().toLowerCase();
+  }
+  return { fontFamily: base, isBold };
+}
+
+/**
+ * 掃描 operatorList 追蹤 Text Rendering Mode（Tr = 2 為 Fill + Stroke Fake Bold）。
+ * 若整頁未出現 Tr = 2，直接回傳 null 保持零額外開銷。
+ */
+function extractFakeBoldCharFlags(
+  opList: { fnArray: number[]; argsArray: unknown[] },
+  ops: PdfjsModule['OPS']
+): boolean[] | null {
+  let hasFakeBold = false;
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    if (
+      opList.fnArray[i] === ops.setTextRenderingMode &&
+      Array.isArray(opList.argsArray[i]) &&
+      (opList.argsArray[i] as unknown[])[0] === 2
+    ) {
+      hasFakeBold = true;
+      break;
+    }
+  }
+  if (!hasFakeBold) return null;
+
+  const flags: boolean[] = [];
+  const trStack: number[] = [];
+  let tr = 0;
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const fn = opList.fnArray[i];
+    const args = opList.argsArray[i] as unknown[];
+    if (fn === ops.save) {
+      trStack.push(tr);
+    } else if (fn === ops.restore) {
+      tr = trStack.pop() ?? 0;
+    } else if (fn === ops.setTextRenderingMode && typeof args?.[0] === 'number') {
+      tr = args[0];
+    } else if (
+      fn === ops.showText ||
+      fn === ops.showSpacedText ||
+      fn === ops.nextLineShowText ||
+      fn === ops.nextLineSetSpacingShowText
+    ) {
+      const glyphs = args?.[0];
+      if (!Array.isArray(glyphs)) continue;
+      const fakeBold = tr === 2;
+      for (const g of glyphs) {
+        if (g && typeof g === 'object' && 'unicode' in g && typeof g.unicode === 'string') {
+          const nonWs = g.unicode.replace(/[\s\u0000]+/g, '');
+          for (let k = 0; k < nonWs.length; k++) {
+            flags.push(fakeBold);
+          }
+        }
+      }
+    }
+  }
+  return flags;
+}
+
+function pickDominantFontFamily(
+  cjkWeights: Map<string, number>,
+  allWeights: Map<string, number>
+): string {
+  const source = cjkWeights.size > 0 ? cjkWeights : allWeights;
+  let best = '';
+  let bestWeight = -1;
+  for (const [family, w] of source) {
+    if (w > bestWeight) {
+      bestWeight = w;
+      best = family;
+    }
+  }
+  return best;
+}
+
+function isDistinctGlyphStyle(a: RawGlyph, b: RawGlyph): boolean {
+  const maxFs = Math.max(a.fontSize, b.fontSize);
+  if (maxFs > 0 && Math.abs(a.fontSize - b.fontSize) > maxFs * 0.2) return true;
+  if (a.isBold !== b.isBold) return true;
+  if (a.fontFamily && b.fontFamily && a.fontFamily !== b.fontFamily) return true;
+  return false;
 }
 
 type PdfjsModule = typeof PdfjsType;
@@ -351,7 +476,8 @@ function joinTokens(prev: string, next: string, gap: number, fontSize: number): 
     return `${prev}${next}`;
   }
   if (CJK_CHAR_RE.test(lastChar) && CJK_CHAR_RE.test(firstChar)) {
-    return gap > fontSize * 0.8 ? `${prev} ${next}` : `${prev}${next}`;
+    const threshold = LEADING_OUTLINE_NUM_RE.test(prev.trim()) ? fontSize * 0.5 : fontSize * 0.8;
+    return gap > threshold ? `${prev} ${next}` : `${prev}${next}`;
   }
   return gap > fontSize * 0.15 ? `${prev} ${next}` : `${prev}${next}`;
 }
@@ -499,60 +625,93 @@ function buildHorizontalLines(
     const row = rawRows[idx];
     row.items.sort((a, b) => a.x - b.x);
 
-    let text = '';
-    let prevEnd = 0;
-    let charWeightSum = 0;
-    let fontSizeSum = 0;
-    let boldChars = 0;
-
+    // 同 Y 列中若水平間距極大（> 3×字級）且字體樣式明顯不同，拆為獨立行避免異物誤黏
+    const segments: RawGlyph[][] = [[]];
     for (const g of row.items) {
-      const token = g.str;
-      const gap = text ? g.x - prevEnd : 0;
-      text = joinTokens(text, token, gap, g.fontSize);
-      prevEnd = g.x + g.width;
-
-      const chars = token.replace(/\s+/g, '').length || 1;
-      charWeightSum += chars;
-      fontSizeSum += g.fontSize * chars;
-      if (g.isBold) boldChars += chars;
+      const currSeg = segments[segments.length - 1];
+      if (currSeg.length > 0) {
+        const prev = currSeg[currSeg.length - 1];
+        const gap = g.x - (prev.x + prev.width);
+        const maxFs = Math.max(prev.fontSize, g.fontSize);
+        if (gap > maxFs * 3 && isDistinctGlyphStyle(prev, g)) {
+          segments.push([g]);
+          continue;
+        }
+      }
+      currSeg.push(g);
     }
 
-    const trimmed = text.trim();
-    if (!trimmed) continue;
+    for (const seg of segments) {
+      let text = '';
+      let prevEnd = 0;
+      let charWeightSum = 0;
+      let fontSizeSum = 0;
+      let boldChars = 0;
+      const cjkFontWeights = new Map<string, number>();
+      const allFontWeights = new Map<string, number>();
 
-    const minX = row.items[0].x;
-    const last = row.items[row.items.length - 1];
-    const lineWidth = Math.max(1, last.x + last.width - minX);
-    const avgFontSize = charWeightSum > 0 ? fontSizeSum / charWeightSum : medianFontSize;
+      for (const g of seg) {
+        const token = g.str;
+        const gap = text ? g.x - prevEnd : 0;
+        text = joinTokens(text, token, gap, g.fontSize);
+        prevEnd = g.x + g.width;
 
-    if (lines.length > 0) {
-      const gap = lines[lines.length - 1].y - row.y;
-      if (gap > 0) yGaps.push(gap);
+        const compact = token.replace(/\s+/g, '');
+        const chars = compact.length || 1;
+        charWeightSum += chars;
+        fontSizeSum += g.fontSize * chars;
+        if (g.isBold) boldChars += chars;
+        if (g.fontFamily) {
+          allFontWeights.set(g.fontFamily, (allFontWeights.get(g.fontFamily) ?? 0) + chars);
+          const cjkCount = (compact.match(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/g) ?? []).length;
+          if (cjkCount > 0) {
+            cjkFontWeights.set(g.fontFamily, (cjkFontWeights.get(g.fontFamily) ?? 0) + cjkCount);
+          }
+        }
+      }
+
+      const trimmed = text.trim();
+      if (!trimmed) continue;
+
+      const minX = seg[0].x;
+      const last = seg[seg.length - 1];
+      const lineWidth = Math.max(1, last.x + last.width - minX);
+      const avgFontSize = charWeightSum > 0 ? fontSizeSum / charWeightSum : medianFontSize;
+      const segY = seg.reduce((sum, g) => sum + g.y, 0) / seg.length;
+
+      if (lines.length > 0) {
+        const gap = lines[lines.length - 1].y - segY;
+        if (gap > medianFontSize * 0.5) yGaps.push(gap);
+      }
+
+      lines.push({
+        text: trimmed,
+        pageNumber,
+        pageWidth,
+        pageHeight,
+        x: minX,
+        y: segY,
+        width: lineWidth,
+        fontSize: avgFontSize,
+        fontFamily: pickDominantFontFamily(cjkFontWeights, allFontWeights),
+        isBold: boldChars >= charWeightSum * 0.5,
+        colId,
+        layout: 'horizontal',
+        band: getBand(segY, pageHeight),
+        category,
+        isParagraphBreak: false,
+        isNoise: false,
+      });
     }
-
-    lines.push({
-      text: trimmed,
-      pageNumber,
-      pageWidth,
-      pageHeight,
-      x: minX,
-      y: row.y,
-      width: lineWidth,
-      fontSize: avgFontSize,
-      isBold: boldChars >= charWeightSum * 0.5,
-      colId,
-      layout: 'horizontal',
-      band: getBand(row.y, pageHeight),
-      category,
-      isParagraphBreak: false,
-      isNoise: false,
-    });
   }
 
   const medianGap = median(yGaps) || medianFontSize * 1.4;
+  const isSlideMode = Boolean(getPdfLayoutPolicy(category).styleAwareSlideMerge);
   for (let i = 1; i < lines.length; i++) {
     const gap = lines[i - 1].y - lines[i].y;
-    if (gap > medianGap * 1.25 && gap - medianGap >= 3) {
+    const isAbsSlideBreak =
+      isSlideMode && gap > Math.max(lines[i - 1].fontSize, lines[i].fontSize) * 1.8;
+    if ((gap > medianGap * 1.25 && gap - medianGap >= 3) || isAbsSlideBreak) {
       lines[i].isParagraphBreak = true;
     }
   }
@@ -597,6 +756,7 @@ function restoreHorizontalPage(
       y: it.y,
       width: Math.max(it.fontSize, it.width),
       fontSize: it.fontSize,
+      fontFamily: it.fontFamily,
       isBold: it.isBold,
       colId: 99,
       layout: 'vertical' as const,
@@ -832,16 +992,26 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     let charWeightSum = 0;
     let fontSizeSum = 0;
     let boldChars = 0;
+    const cjkFontWeights = new Map<string, number>();
+    const allFontWeights = new Map<string, number>();
 
     for (const g of col.items) {
       const gap = text ? Math.max(0, prevY - g.y - g.fontSize) : 0;
       text = joinTokens(text, g.str, gap, g.fontSize);
       prevY = g.y;
 
-      const chars = g.str.replace(/\s+/g, '').length || 1;
+      const compact = g.str.replace(/\s+/g, '');
+      const chars = compact.length || 1;
       charWeightSum += chars;
       fontSizeSum += g.fontSize * chars;
       if (g.isBold) boldChars += chars;
+      if (g.fontFamily) {
+        allFontWeights.set(g.fontFamily, (allFontWeights.get(g.fontFamily) ?? 0) + chars);
+        const cjkCount = (compact.match(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/g) ?? []).length;
+        if (cjkCount > 0) {
+          cjkFontWeights.set(g.fontFamily, (cjkFontWeights.get(g.fontFamily) ?? 0) + cjkCount);
+        }
+      }
     }
 
     const trimmed = text.trim();
@@ -865,6 +1035,7 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
       y: topY,
       width: Math.max(avgFontSize, topY - bottomY + avgFontSize),
       fontSize: avgFontSize,
+      fontFamily: pickDominantFontFamily(cjkFontWeights, allFontWeights),
       isBold: boldChars >= charWeightSum * 0.5,
       colId: 0,
       layout: 'vertical',
@@ -1142,9 +1313,18 @@ function assembleBlocks(
     }
   }
 
+  const slidePageHasBoldContrast = new Set<number>();
   for (const [pageNum, pageLines] of byPage) {
-    if (getPdfLayoutPolicy(pageLines[0].category).perPageHeadingScale) {
+    const pagePolicy = getPdfLayoutPolicy(pageLines[0].category);
+    if (pagePolicy.perPageHeadingScale) {
       pageBodySizes.set(pageNum, computeBodyFontSize(pageLines));
+    }
+    if (pagePolicy.styleAwareSlideMerge) {
+      const hasBold = pageLines.some((l) => l.isBold);
+      const hasRegular = pageLines.some((l) => !l.isBold);
+      if (hasBold && hasRegular) {
+        slidePageHasBoldContrast.add(pageNum);
+      }
     }
   }
   if (pageCategories) {
@@ -1237,6 +1417,71 @@ function assembleBlocks(
     return false;
   };
 
+  const isSlideCenteredLine = (line: PageLine): boolean => {
+    if (line.pageWidth <= 0) return false;
+    const centerX = line.x + line.width / 2;
+    return Math.abs(centerX - line.pageWidth / 2) <= line.pageWidth * 0.08;
+  };
+
+  const isSlideShortStandaloneCentered = (line: PageLine): boolean => {
+    if (line.pageWidth <= 0) return false;
+    const compactLen = line.text.replace(/\s+/g, '').length;
+    return compactLen <= 4 && line.width < line.pageWidth * 0.45 && isSlideCenteredLine(line);
+  };
+
+  const isSlideCenteredPair = (prev: PageLine, curr: PageLine): boolean => {
+    if (prev.pageWidth <= 0 || curr.pageWidth <= 0) return false;
+    if (!isSlideCenteredLine(prev) || !isSlideCenteredLine(curr)) return false;
+    const prevCenter = prev.x + prev.width / 2;
+    const currCenter = curr.x + curr.width / 2;
+    if (Math.abs(prevCenter - currCenter) > Math.max(prev.fontSize, curr.fontSize) * 1.5) {
+      return false;
+    }
+    // 兩行左緣緊貼且寬度明顯不同屬於左對齊而非置中
+    if (
+      Math.abs(prev.x - curr.x) <= Math.max(prev.fontSize, curr.fontSize) * 0.5 &&
+      Math.abs(prev.width - curr.width) > prev.fontSize * 1.5
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const hasSlideAlignmentShift = (prev: PageLine, curr: PageLine): boolean => {
+    if (prev.pageWidth <= 0 || curr.pageWidth <= 0) return false;
+    const pw = prev.pageWidth;
+    // 左對齊接靠右對齊出處（例如右下角「（以弗所書生命讀經…）」）
+    if (
+      prev.x < pw * 0.35 &&
+      curr.x - prev.x >= prev.fontSize * 3.5 &&
+      curr.x + curr.width >= pw * 0.72 &&
+      !isSlideCenteredLine(curr) &&
+      STRICT_SENTENCE_END_RE.test(prev.text.trimEnd())
+    ) {
+      return true;
+    }
+    // 非滿行置中區塊與明確偏左區塊切換
+    const prevNarrowCentered = prev.width < pw * 0.65 && isSlideCenteredLine(prev);
+    const currNarrowCentered = curr.width < pw * 0.65 && isSlideCenteredLine(curr);
+    const prevCenter = prev.x + prev.width / 2;
+    const currCenter = curr.x + curr.width / 2;
+    if (prevNarrowCentered && !isSlideCenteredLine(curr) && currCenter < pw * 0.42) return true;
+    if (currNarrowCentered && !isSlideCenteredLine(prev) && prevCenter < pw * 0.42) return true;
+    return false;
+  };
+
+  const isSlideExplicitItemStart = (text: string): boolean => {
+    const trimmed = text.trim();
+    return (
+      SLIDE_BULLET_START_RE.test(trimmed) ||
+      LIST_ITEM_START_RE.test(trimmed) ||
+      OUTLINE_MAJOR_RE.test(trimmed) ||
+      SLIDE_KEY_VALUE_START_RE.test(trimmed) ||
+      BIBLE_VERSE_LINE_RE.test(trimmed) ||
+      SLIDE_VERSE_START_RE.test(trimmed)
+    );
+  };
+
   const blocks: TextBlock[] = [];
   let seq = 0;
 
@@ -1246,6 +1491,8 @@ function assembleBlocks(
     role: BlockRole;
     pageNumber: number;
     isCover?: boolean;
+    isBoldPromotedHeading?: boolean;
+    lastLineWasFirstIndent?: boolean;
   }
 
   let current: DraftBlock | null = null;
@@ -1343,12 +1590,18 @@ function assembleBlocks(
         current &&
           !line.isParagraphBreak &&
           !firstLineIndent &&
-          line.x > current.lastLine.x - line.fontSize * 0.8 &&
+          !OUTLINE_WEEKDAY_RE.test(current.text.trim()) &&
+          (line.x > current.lastLine.x - line.fontSize * 0.8 ||
+            (current.lastLineWasFirstIndent &&
+              current.lastLine.x - line.x <= line.fontSize * 3.5)) &&
           !(!isLineFilled(current.lastLine) && SHORT_LINE_BREAK_RE.test(current.lastLine.text.trimEnd())) &&
           !SENTENCE_END_RE.test(current.text.trimEnd()) &&
           Math.abs(line.fontSize - current.lastLine.fontSize) <= 1.0
       );
-      const isMajorStart = isOutlineSize && OUTLINE_MAJOR_RE.test(trimmed);
+      const isMajorStart =
+        isOutlineSize &&
+        OUTLINE_MAJOR_RE.test(trimmed) &&
+        (!isContinuingSameFont || !/^[壹貳參叁肆伍陸柒捌玖拾]+[，,]/.test(trimmed));
       const isMidStart = isOutlineSize && !isContinuingSameFont && OUTLINE_MID_RE.test(trimmed);
       const isSmallStart = isOutlineSize && !isContinuingSameFont && OUTLINE_SMALL_RE.test(trimmed);
       const isSubStart = isOutlineSize && !isContinuingSameFont && OUTLINE_SUB_RE.test(trimmed);
@@ -1389,6 +1642,7 @@ function assembleBlocks(
           role: lineRole,
           pageNumber: line.pageNumber,
           isCover: isCoverLine,
+          lastLineWasFirstIndent: firstLineIndent,
         };
         continue;
       }
@@ -1418,6 +1672,7 @@ function assembleBlocks(
       if (canContinue) {
         current.text = joinLinesSmart(current.text, line.text);
         current.lastLine = line;
+        current.lastLineWasFirstIndent = false;
       } else {
         flush();
         current = {
@@ -1426,6 +1681,7 @@ function assembleBlocks(
           role: lineRole,
           pageNumber: line.pageNumber,
           isCover: isCoverLine,
+          lastLineWasFirstIndent: firstLineIndent,
         };
       }
       continue;
@@ -1435,13 +1691,30 @@ function assembleBlocks(
       policy.perPageHeadingScale
         ? (pageBodySizes.get(line.pageNumber) ?? categoryBaseSize)
         : categoryBaseSize;
-    const lineRole = classifyPdfHeadingRole(
+    let lineRole = classifyPdfHeadingRole(
       line.text,
       line.fontSize,
       line.isBold,
       effectiveBodySize,
       Boolean(policy.allowQuestionHeading)
     );
+    let isBoldPromotedHeading = false;
+    if (
+      policy.styleAwareSlideMerge &&
+      lineRole === 'body' &&
+      line.isBold &&
+      slidePageHasBoldContrast.has(line.pageNumber)
+    ) {
+      const trimmedLine = line.text.trim();
+      if (
+        trimmedLine.length > 0 &&
+        trimmedLine.length <= SLIDE_BOLD_HEADING_MAX_LEN &&
+        !HEADING_DISALLOWED_END_ALLOW_Q_RE.test(trimmedLine)
+      ) {
+        lineRole = 'h3';
+        isBoldPromotedHeading = true;
+      }
+    }
 
     if (!current) {
       current = {
@@ -1449,6 +1722,7 @@ function assembleBlocks(
         lastLine: line,
         role: lineRole,
         pageNumber: line.pageNumber,
+        isBoldPromotedHeading,
       };
       continue;
     }
@@ -1457,8 +1731,13 @@ function assembleBlocks(
     const isSectionStart =
       policy.splitOnSectionMarkers && SECTION_MARKER_RE.test(line.text.trim());
     const hadPendingNoise = pendingNoise.length > 0;
-    const sameFont =
+    const sameFontSize =
       Math.abs(line.fontSize - prevLine.fontSize) <= Math.max(1.5, categoryBaseSize * 0.12);
+    const sameFontStyle =
+      sameFontSize &&
+      (!policy.styleAwareSlideMerge ||
+        (line.isBold === prevLine.isBold &&
+          (!line.fontFamily || !prevLine.fontFamily || line.fontFamily === prevLine.fontFamily)));
     const sameFlow =
       line.layout === prevLine.layout &&
       (line.pageNumber === prevLine.pageNumber
@@ -1468,14 +1747,23 @@ function assembleBlocks(
 
     // 標題、段首標記（（一）、（副）、(二)...）與正文不合併
     if (current.role !== 'body' || lineRole !== 'body' || isSectionStart) {
+      const headingMaxLen =
+        current.isBoldPromotedHeading || isBoldPromotedHeading ? SLIDE_BOLD_HEADING_MAX_LEN : 60;
+      const blockedSlideHeadingMerge =
+        Boolean(policy.styleAwareSlideMerge) &&
+        (isSlideExplicitItemStart(line.text) ||
+          isSlideShortStandaloneCentered(prevLine) ||
+          isSlideShortStandaloneCentered(line) ||
+          hasSlideAlignmentShift(prevLine, line));
       if (
         !isSectionStart &&
         !hadPendingNoise &&
+        !blockedSlideHeadingMerge &&
         current.role === lineRole &&
-        sameFont &&
+        sameFontStyle &&
         !line.isParagraphBreak &&
         line.pageNumber === prevLine.pageNumber &&
-        current.text.length + line.text.length <= 60
+        current.text.length + line.text.length <= headingMaxLen
       ) {
         current.text = joinLinesSmart(current.text, line.text);
         current.lastLine = line;
@@ -1486,6 +1774,7 @@ function assembleBlocks(
           lastLine: line,
           role: lineRole,
           pageNumber: line.pageNumber,
+          isBoldPromotedHeading,
         };
       }
       continue;
@@ -1500,19 +1789,56 @@ function assembleBlocks(
     const isListStart = LIST_ITEM_START_RE.test(line.text.trim());
     const canBridgeNoise =
       policy.mergeAcrossNoise && hadPendingNoise && (prevLineFilled || !prevEndedSentence);
-    const shouldMerge =
-      !isListStart &&
-      !firstLineIndent &&
-      sameFlow &&
-      sameFont &&
-      (hadPendingNoise
-        ? canBridgeNoise
-        : !policy.preserveShortLines &&
-          !line.isParagraphBreak &&
-          (isHyphenWrap || prevLineFilled));
+
+    let shouldMerge = false;
+    let joinWithSpace = false;
+
+    if (policy.styleAwareSlideMerge) {
+      const sameSlidePage = line.pageNumber === prevLine.pageNumber;
+      const centeredPair = sameSlidePage && isSlideCenteredPair(prevLine, line);
+      const isLeftParagraphIndent = !centeredPair && firstLineIndent;
+      const blocked =
+        !sameSlidePage ||
+        hadPendingNoise ||
+        line.isParagraphBreak ||
+        isLeftParagraphIndent ||
+        isSlideExplicitItemStart(line.text) ||
+        isSlideShortStandaloneCentered(prevLine) ||
+        isSlideShortStandaloneCentered(line) ||
+        hasSlideAlignmentShift(prevLine, line);
+
+      if (!blocked && sameFlow && sameFontStyle) {
+        if (centeredPair) {
+          shouldMerge = !prevEndedSentence;
+          if (
+            shouldMerge &&
+            prevLine.width < prevLine.pageWidth * 0.72 &&
+            !ANY_TRAILING_PUNCT_RE.test(prevLine.text.trimEnd())
+          ) {
+            joinWithSpace = true;
+          }
+        } else {
+          // 左對齊與懸掛縮排續行：未以句末強標點結尾，或已近滿行折行
+          shouldMerge = isHyphenWrap || !prevEndedSentence || prevLineFilled;
+        }
+      }
+    } else {
+      shouldMerge =
+        !isListStart &&
+        !firstLineIndent &&
+        sameFlow &&
+        sameFontStyle &&
+        (hadPendingNoise
+          ? canBridgeNoise
+          : !policy.preserveShortLines &&
+            !line.isParagraphBreak &&
+            (isHyphenWrap || prevLineFilled));
+    }
 
     if (shouldMerge) {
-      current.text = joinLinesSmart(current.text, line.text);
+      current.text = joinWithSpace
+        ? `${current.text.trimEnd()} ${line.text.trimStart()}`
+        : joinLinesSmart(current.text, line.text);
       current.lastLine = line;
     } else {
       flush();
@@ -1745,11 +2071,36 @@ export async function parsePdfFile(
         { fontFamily?: string; vertical?: boolean }
       >;
 
+      // 載入頁面字型物件以讀取真實字族／粗細與 Fake Bold（Tr = 2）
+      let fakeBoldFlags: boolean[] | null = null;
+      const resolvedFonts = new Map<string, { fontFamily: string; isBold: boolean }>();
+      try {
+        const opList = await page.getOperatorList();
+        fakeBoldFlags = extractFakeBoldCharFlags(opList, pdfjs.OPS);
+        for (const fname of Object.keys(styles ?? {})) {
+          const commonObj = page.commonObjs.has(fname) ? page.commonObjs.get(fname) : null;
+          resolvedFonts.set(fname, resolvePdfFontInfo(fname, styles[fname]?.fontFamily, commonObj));
+        }
+      } catch {
+        // 個別頁面 operatorList 不可用時安全退回 styles 資訊
+      }
+
       const items: RawGlyph[] = [];
+      let fakeBoldCursor = 0;
       for (const raw of textContent.items) {
         if (!('str' in raw) || !raw.str) continue;
         const cleanStr = raw.str.replace(/\u0000/g, '');
-        if (cleanStr.trim().length === 0) continue;
+        const nonWsCount = cleanStr.replace(/\s+/g, '').length;
+        if (nonWsCount === 0) continue;
+
+        let isFakeBold = false;
+        if (fakeBoldFlags) {
+          let hits = 0;
+          for (let k = 0; k < nonWsCount && fakeBoldCursor < fakeBoldFlags.length; k++) {
+            if (fakeBoldFlags[fakeBoldCursor++]) hits++;
+          }
+          isFakeBold = hits >= nonWsCount * 0.5;
+        }
 
         const [a, b, c, d, tx, ty] = raw.transform;
         const fontSize =
@@ -1759,8 +2110,10 @@ export async function parsePdfFile(
           Boolean(style?.vertical) ||
           Math.abs(b) + Math.abs(c) > (Math.abs(a) + Math.abs(d)) * 1.2;
 
-        const fontDescriptor = `${raw.fontName ?? ''} ${style?.fontFamily ?? ''}`.toLowerCase();
-        const isBold = /bold|black|heavy|semibold|demi|medi/.test(fontDescriptor);
+        const fontInfo =
+          resolvedFonts.get(raw.fontName) ??
+          resolvePdfFontInfo(raw.fontName, style?.fontFamily, null);
+        const isBold = fontInfo.isBold || isFakeBold;
 
         const width =
           raw.width > 0
@@ -1770,7 +2123,7 @@ export async function parsePdfFile(
               : fontSize * cleanStr.length * 0.55;
         const height = raw.height > 0 ? raw.height : fontSize;
 
-        totalEffectiveChars += cleanStr.replace(/\s+/g, '').length;
+        totalEffectiveChars += nonWsCount;
         items.push({
           str: cleanStr,
           x: tx,
@@ -1778,6 +2131,7 @@ export async function parsePdfFile(
           width,
           height,
           fontSize,
+          fontFamily: fontInfo.fontFamily,
           isRotatedVertical,
           isBold,
         });

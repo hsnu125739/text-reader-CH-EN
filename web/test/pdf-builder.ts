@@ -9,7 +9,9 @@ export interface PdfTextDrawOp {
   x: number;
   y: number;
   fontSize: number;
-  font?: 'regular' | 'bold' | 'cjk';
+  font?: 'regular' | 'bold' | 'cjk' | 'cjk-bold' | 'cjk-serif';
+  /** 以 PDF Text Rendering Mode 2（Fill + Stroke）模擬粗體 */
+  fakeBold?: boolean;
   /** 選用旋轉矩陣 [a, b, c, d]，預設為水平 [1, 0, 0, 1] */
   matrix?: [number, number, number, number];
 }
@@ -86,9 +88,12 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
   // 使用可見字元碼 0x21..0xFE（避開控制字元 0x00..0x20）供 Type1 + ToUnicode CMap 精準映射
   let nextCid = 0x21;
 
+  const isCjkFont = (f: PdfTextDrawOp['font']) =>
+    f === 'cjk' || f === 'cjk-bold' || f === 'cjk-serif';
+
   for (const page of pages) {
     for (const op of page.ops) {
-      if (op.font === 'cjk') {
+      if (isCjkFont(op.font)) {
         for (const ch of op.text) {
           if (!charToCid.has(ch)) {
             charToCid.set(ch, nextCid++);
@@ -117,6 +122,8 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
   );
 
   let f3Id = 0;
+  let f4Id = 0;
+  let f5Id = 0;
   if (charToCid.size > 0) {
     const cmapContent = buildCjkToUnicodeCmap(charToCid);
     const cmapId = addObj(
@@ -125,13 +132,17 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
     const firstChar = 0x21;
     const lastChar = firstChar + charToCid.size - 1;
     const widths = Array.from({ length: charToCid.size }, () => '1000').join(' ');
-    f3Id = addObj(
-      `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar ${firstChar} /LastChar ${lastChar} /Widths [ ${widths} ] /ToUnicode ${cmapId} 0 R >>`
-    );
+    const makeCjkFont = (baseFont: string) =>
+      addObj(
+        `<< /Type /Font /Subtype /Type1 /BaseFont /${baseFont} /Encoding /WinAnsiEncoding /FirstChar ${firstChar} /LastChar ${lastChar} /Widths [ ${widths} ] /ToUnicode ${cmapId} 0 R >>`
+      );
+    f3Id = makeCjkFont('Helvetica');
+    f4Id = makeCjkFont('Helvetica-Bold');
+    f5Id = makeCjkFont('Times-Roman');
   }
 
   const fontDict = f3Id
-    ? `<< /F1 ${f1Id} 0 R /F2 ${f2Id} 0 R /F3 ${f3Id} 0 R >>`
+    ? `<< /F1 ${f1Id} 0 R /F2 ${f2Id} 0 R /F3 ${f3Id} 0 R /F4 ${f4Id} 0 R /F5 ${f5Id} 0 R >>`
     : `<< /F1 ${f1Id} 0 R /F2 ${f2Id} 0 R >>`;
 
   const pageIds: number[] = [];
@@ -144,18 +155,27 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
     for (const op of page.ops) {
       const [a, b, c, d] = op.matrix ?? [1, 0, 0, 1];
       const fontKey =
-        op.font === 'cjk' ? '/F3' : op.font === 'bold' ? '/F2' : '/F1';
+        op.font === 'cjk-bold'
+          ? '/F4'
+          : op.font === 'cjk-serif'
+            ? '/F5'
+            : op.font === 'cjk'
+              ? '/F3'
+              : op.font === 'bold'
+                ? '/F2'
+                : '/F1';
+      const trPrefix = op.fakeBold ? '2 Tr ' : '0 Tr ';
 
-      if (op.font === 'cjk') {
+      if (isCjkFont(op.font)) {
         const hex = Array.from(op.text)
           .map((ch) => toHex2(charToCid.get(ch)!))
           .join('');
         cmds.push(
-          `BT ${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm <${hex}> Tj ET`
+          `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm <${hex}> Tj ET`
         );
       } else {
         cmds.push(
-          `BT ${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm (${escapePdfLiteral(op.text)}) Tj ET`
+          `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm (${escapePdfLiteral(op.text)}) Tj ET`
         );
       }
     }

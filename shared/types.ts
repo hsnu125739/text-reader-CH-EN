@@ -242,7 +242,7 @@ export interface DocumentRecord {
   totalEstimatedSeconds: number;
   /** 是否曾套用過 Gemini AI 智慧整理 */
   aiCleaned: boolean;
-  /** 是否已在編輯模式自動執行過一次 AI 整理（防呆，避免重複觸發） */
+  /** 是否已在載入文章時自動執行過一次 AI 整理（防呆，避免重複觸發） */
   aiAutoRan?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -276,7 +276,7 @@ export interface UserSettings {
   enDialogueVoiceName: string;
   mixedLangMode: MixedLangMode;
   ssmlEnabled: boolean;
-  /** 統合 AI 智慧整理開關（Gemini Decision 2 自動類別判定 + 編輯頁自動區塊分類；關閉後僅套用通用規則） */
+  /** 統合 AI 智慧整理開關（Gemini Decision 2 自動類別判定 + 載入文章自動區塊分類；關閉後僅套用通用規則） */
   aiAssistEnabled: boolean;
   /** 匯入 PDF 時針對每一頁獨立判定互斥類別（適用於多類別合併的複雜文件） */
   perPageClassify: boolean;

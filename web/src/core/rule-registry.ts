@@ -44,6 +44,8 @@ export interface PdfLayoutPolicy {
   allowQuestionHeading?: boolean;
   /** 將表格左欄垂直置中短標籤歸回行首並合併右欄折行 */
   fixCenteredTableLabels?: boolean;
+  /** 啟用簡報字體樣式感知的段落合併與同頁粗體短行 h3 提升 */
+  styleAwareSlideMerge?: boolean;
   /** 啟用基督徒經文綱目階層識別與附經文獨立分塊 */
   bibleOutlineMode?: boolean;
   isExtraNoiseLine?: (lineText: string) => boolean;
@@ -78,7 +80,8 @@ export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
     enableTwoColumnSplit: false,
     mergeAcrossNoise: false,
     splitOnSectionMarkers: false,
-    preserveShortLines: true,
+    preserveShortLines: false,
+    styleAwareSlideMerge: true,
     perPageHeadingScale: true,
     allowQuestionHeading: true,
     fixCenteredTableLabels: true,
@@ -376,8 +379,14 @@ export const BLOCK_RULES: readonly BlockRule[] = [
         if (block.role !== 'h1' && block.role !== 'h2') return block;
         const text =
           block.role === 'h1'
-            ? block.text.replace(/^([壹貳參叁肆伍陸柒捌玖拾]+)(?=[\u4E00-\u9FFF「『（(])/, '$1 ')
-            : block.text.replace(/^([一二三四五六七八九十]+)(?=[\u4E00-\u9FFF「『（(])/, '$1 ');
+            ? block.text.replace(
+                /^([壹貳參叁肆伍陸柒捌玖拾]+)(?![壹貳參叁肆伍陸柒捌玖拾\s、，,.])(?=[\u4E00-\u9FFF「『（(])/,
+                '$1 '
+              )
+            : block.text.replace(
+                /^([一二三四五六七八九十]+)(?![一二三四五六七八九十\s、，,.])(?=[\u4E00-\u9FFF「『（(])/,
+                '$1 '
+              );
         return text === block.text ? block : { ...block, text };
       }),
   },

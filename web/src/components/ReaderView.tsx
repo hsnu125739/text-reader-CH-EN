@@ -294,13 +294,13 @@ export function ReaderView({
   const safeReviewIndex = Math.min(reviewIndex, Math.max(0, activeReviewQueue.length - 1));
   const reviewBlock = editMode && reviewOpen ? (activeReviewQueue[safeReviewIndex] ?? null) : null;
 
-  // 進入編輯模式且設定開啟 AI 時，每份文件自動執行一次 AI 整理（含失敗防重試）
+  // 載入文章且設定開啟 AI 時，每份文件自動執行一次 AI 整理（含失敗防重試）
   useEffect(() => {
-    if (!editMode || !aiAssistEnabled || doc.aiCleaned || doc.aiAutoRan || aiBusy) return;
+    if (!aiAssistEnabled || doc.aiCleaned || doc.aiAutoRan || aiBusy) return;
     if (autoAttemptedDocsRef.current.has(doc.id)) return;
     autoAttemptedDocsRef.current.add(doc.id);
     onAiClean({ auto: true });
-  }, [editMode, aiAssistEnabled, doc.id, doc.aiCleaned, doc.aiAutoRan, aiBusy, onAiClean]);
+  }, [aiAssistEnabled, doc.id, doc.aiCleaned, doc.aiAutoRan, aiBusy, onAiClean]);
 
   // 以 ResizeObserver 同步 sticky 待確認提示框高度至 --review-bar-h，避免跳轉時區塊被遮住
   useEffect(() => {
@@ -750,6 +750,7 @@ export function ReaderView({
                   : formatCategoryBadge(doc)}
               </span>
               {commonOptions.map((opt) => renderOptionControl(opt))}
+              {aiBusy && <span className="badge badge-accent">AI 整理中…</span>}
               {doc.sourceFormat === 'pdf' && doc.detectedLayout !== 'horizontal' && (
                 <span className="badge badge-accent">
                   {doc.detectedLayout === 'vertical' ? '已還原直排順序' : '直橫混排已還原'}
@@ -928,7 +929,7 @@ export function ReaderView({
         </div>
       )}
 
-      {editMode && aiNotice && (
+      {aiNotice && (editMode || aiNotice.type === 'error') && (
         <div className="reader-toolbar-sub">
           <div
             className={`alert ${aiNotice.type === 'error' ? 'alert-error' : 'alert-info'}`}

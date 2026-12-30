@@ -391,11 +391,12 @@ export function App() {
   };
 
   const handleAiClean = async (options?: { auto?: boolean }) => {
-    if (!activeDoc || aiBusy) return;
-    const { candidates, duplicateGroups } = selectBlocksForAiClean(activeDoc.blocks);
+    const targetDoc = activeDoc;
+    if (!targetDoc || aiBusy) return;
+    const { candidates, duplicateGroups } = selectBlocksForAiClean(targetDoc.blocks);
     if (candidates.length === 0) {
-      if (!activeDoc.aiAutoRan) {
-        const marked: DocumentRecord = { ...activeDoc, aiAutoRan: true };
+      if (!targetDoc.aiAutoRan) {
+        const marked: DocumentRecord = { ...targetDoc, aiAutoRan: true };
         await saveDocument(marked);
         setDocs((prev) => prev.map((d) => (d.id === marked.id ? marked : d)));
       }
@@ -407,23 +408,23 @@ export function App() {
     setAiBusy(true);
     setAiNotice(null);
     try {
-      const repDecisions = await aiClean(candidates, (msg) =>
-        setAiNotice({ type: 'info', message: msg })
-      );
+      const repDecisions = await aiClean(candidates, (msg) => {
+        if (!options?.auto) setAiNotice({ type: 'info', message: msg });
+      });
       const allDecisions = expandAiDecisions(repDecisions, duplicateGroups);
       const updated = updateDocumentReadingOptions(
-        applyAiDecisions(activeDoc, allDecisions, settings.mixedLangMode),
+        applyAiDecisions(targetDoc, allDecisions, settings.mixedLangMode),
         settings.readingOptions,
         settings.mixedLangMode,
       );
       await saveDocument(updated);
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-      setAiNotice({
-        type: 'info',
-        message: options?.auto
-          ? `已自動完成 AI 智慧整理（判斷 ${candidates.length} / ${activeDoc.blocks.length} 個關鍵區塊，可隨時還原規則判斷）。`
-          : `AI 智慧整理完成（僅判斷 ${candidates.length} / ${activeDoc.blocks.length} 個關鍵區塊，原文內容未變動，可隨時還原規則判斷）。`,
-      });
+      if (!options?.auto) {
+        setAiNotice({
+          type: 'info',
+          message: `AI 智慧整理完成（僅判斷 ${candidates.length} / ${targetDoc.blocks.length} 個關鍵區塊，原文內容未變動，可隨時還原規則判斷）。`,
+        });
+      }
       void refreshQuota();
     } catch (err) {
       const message =

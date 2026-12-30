@@ -648,7 +648,7 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     }
   });
 
-  it('bible_outline：正文末行後接向左凸排大點不誤切殘句；短行括號經文後接無空白中點正確切為 h2', async () => {
+  it('bible_outline：正文末行後接向左凸排大點不誤切殘句；短行括號經文後接帶視覺間距中點正確切為 h2', async () => {
     const ops: PdfTextDrawOp[] = [
       { text: '壹 羅馬書啟示在創造裏的神：', x: 36, y: 720, fontSize: 12, font: 'cjk' },
       { text: '一 有神具體的創造給人確鑿的啟示。', x: 48, y: 700, fontSize: 12, font: 'cjk' },
@@ -657,7 +657,9 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       { text: '貳 羅馬書啟示在定罪裏的神：', x: 36, y: 646, fontSize: 12, font: 'cjk' },
       { text: '第三中點說，', x: 96, y: 620, fontSize: 12, font: 'cjk' },
       { text: '審判之下。（羅三19）', x: 72, y: 604, fontSize: 12, font: 'cjk' },
-      { text: '四『沒有義人，連一個也沒有；』——10節。', x: 48, y: 588, fontSize: 12, font: 'cjk' },
+      // 模擬真實 PDF 中點序號與內文 0.75×fontSize 視覺間距（如 9pt / 12pt）
+      { text: '四', x: 48, y: 588, fontSize: 12, font: 'cjk' },
+      { text: '『沒有義人，連一個也沒有；』——10節。', x: 69, y: 588, fontSize: 12, font: 'cjk' },
     ];
     const doc = await parseLocalFile(makeFile(buildPdfBytes([{ ops }]), 'outline-edge.pdf'), undefined, {
       category: 'bible_outline',
@@ -670,6 +672,43 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       ['h1', '貳 羅馬書啟示在定罪裏的神：'],
       ['body', '第三中點說，審判之下。（羅三19）'],
       ['h2', '四 『沒有義人，連一個也沒有；』——10節。'],
+    ]);
+  });
+
+  it('bible_outline：正文段首縮排回歸折行的一／二／三不誤判標題；切割標點僅於句末／換段後判為編號且雙字大點不誤插空白', async () => {
+    const ops: PdfTextDrawOp[] = [
+      { text: '拾壹 羅馬書啟示在身體生活裏的神：', x: 36, y: 760, fontSize: 12, font: 'cjk' },
+      // 段首縮排 2 字，第 2 行回歸左緣且以「一切點」開頭 → 必須維持同一正文段且不得插入空白
+      { text: '所以在這裏我們能看見，我們正朝著一個點前進，就是生機的救恩。我們現在所講的這', x: 96, y: 740, fontSize: 12, font: 'cjk' },
+      { text: '一切點，都是我們法理救贖的一部分，作神救恩的根基。我們要持守這身體的', x: 72, y: 724, fontSize: 12, font: 'cjk' },
+      // 句中軟換行接「一，…」→ 前一個字非分隔符號，不誤切為標題
+      { text: '一，就必須接納所有在基督裏的眾信徒。', x: 72, y: 708, fontSize: 12, font: 'cjk' },
+      // 前一行短行句號結尾後接頓號／逗點／點號中點 → 正確切為 h2
+      { text: '一、以頓號切割的中點標題。', x: 48, y: 692, fontSize: 12, font: 'cjk' },
+      { text: '二，以全形逗點切割的中點標題。', x: 48, y: 676, fontSize: 12, font: 'cjk' },
+      { text: '三,以半形逗點切割的中點標題。', x: 48, y: 660, fontSize: 12, font: 'cjk' },
+      { text: '四.以英文點切割的中點標題。', x: 48, y: 644, fontSize: 12, font: 'cjk' },
+      // 序號與中文字之間為 0.75×fontSize 視覺間距 → 補單一空白並判為 h2
+      { text: '五', x: 48, y: 628, fontSize: 12, font: 'cjk' },
+      { text: '主耶穌是榜樣，祂享受父最豐富的恩典。', x: 69, y: 628, fontSize: 12, font: 'cjk' },
+    ];
+    const doc = await parseLocalFile(
+      makeFile(buildPdfBytes([{ ops }]), 'outline-false-mid-guard.pdf'),
+      undefined,
+      { category: 'bible_outline' }
+    );
+    const active = doc.blocks.filter((b) => !b.skipped);
+    expect(active.map((b) => [b.role, b.text])).toEqual([
+      ['h1', '拾壹 羅馬書啟示在身體生活裏的神：'],
+      [
+        'body',
+        '所以在這裏我們能看見，我們正朝著一個點前進，就是生機的救恩。我們現在所講的這一切點，都是我們法理救贖的一部分，作神救恩的根基。我們要持守這身體的一，就必須接納所有在基督裏的眾信徒。',
+      ],
+      ['h2', '一、以頓號切割的中點標題。'],
+      ['h2', '二，以全形逗點切割的中點標題。'],
+      ['h2', '三,以半形逗點切割的中點標題。'],
+      ['h2', '四.以英文點切割的中點標題。'],
+      ['h2', '五 主耶穌是榜樣，祂享受父最豐富的恩典。'],
     ]);
   });
 
@@ -822,5 +861,112 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       'Completed local PDF parsing',
       'Shipped adaptive speech prosody',
     ]);
+  });
+
+  it('簡報字體樣式感知合併：同樣式折行與置中段落合併、異字族／Fake Bold／鍵值對／右對齊出處與超短置中行切分，粗體短行≤25字升h3', async () => {
+    const pdfBytes = buildPdfBytes([
+      // 第 1 頁：不同字族（黑體標題 → 楷體經文折行 → 細黑體散文折行＋右對齊出處）與超過 25 字粗體不升 h3
+      {
+        width: 960,
+        height: 540,
+        ops: [
+          // 粗體短標（13 字 <= 25 → h3）
+          { text: '脫去舊人觀念，活出新人實際', x: 60, y: 470, fontSize: 24, font: 'cjk-bold' },
+          // 楷體經文（異字族 cjk-serif，2 行折行應合併且不與上下段黏連）
+          { text: '弗四22 在從前的生活樣式上，脫去了舊人，', x: 60, y: 420, fontSize: 24, font: 'cjk-serif' },
+          { text: '而在你們心思的靈裏得以更新。', x: 180, y: 386, fontSize: 24, font: 'cjk-serif' },
+          // 細黑體散文（2 行滿行折行遇詞中斷裂應合併）
+          { text: '我們天然的人和老舊的觀念都需要得更新。惟有神的', x: 84, y: 330, fontSize: 24, font: 'cjk' },
+          { text: '話能更新我們的心思，活出團體的新人生活。', x: 60, y: 296, fontSize: 24, font: 'cjk' },
+          // 同字體右對齊出處（對齊突變應切開）
+          { text: '（以弗所書生命讀經，第九十三篇。）', x: 390, y: 262, fontSize: 24, font: 'cjk' },
+          // 超過 25 字的粗體長句（28 字 > 25 → 維持 body）
+          {
+            text: '含示祂要我們日常的行事為人長得更深，從外面的元素長到裏面的元素',
+            x: 60,
+            y: 200,
+            fontSize: 24,
+            font: 'cjk-bold',
+          },
+        ],
+      },
+      // 第 2 頁：Fake Bold（Tr=2）標題與鍵值對切分、懸掛縮排折行合併
+      {
+        width: 960,
+        height: 540,
+        ops: [
+          { text: '特點', x: 60, y: 450, fontSize: 24, font: 'cjk-serif', fakeBold: true },
+          { text: '羅馬書：從罪人的光景。', x: 60, y: 416, fontSize: 24, font: 'cjk' },
+          { text: '以弗所書：從永遠裏，從諸天界裏，從神的心，', x: 60, y: 382, fontSize: 24, font: 'cjk' },
+          { text: '從神永遠的定旨寫的。', x: 180, y: 348, fontSize: 24, font: 'cjk' },
+          { text: '位置', x: 60, y: 290, fontSize: 24, font: 'cjk-serif', fakeBold: true },
+          { text: '加拉太書：基督與宗教及其律法相對。', x: 60, y: 256, fontSize: 24, font: 'cjk' },
+        ],
+      },
+      // 第 3 頁：置中超短獨立行（≤4 字不合併）、同 Y 遠距異樣式拆行（4a）與置中多行合併（2a 選項 A + 3a 空白串接）
+      {
+        width: 960,
+        height: 540,
+        ops: [
+          // 同 Y 軸中央大字節數「一」與右上小字出處（gap > 3x 且字級差 > 20% → 拆成不同行）
+          { text: '一', x: 462, y: 430, fontSize: 36, font: 'cjk' },
+          { text: '詩歌補充本', x: 740, y: 430, fontSize: 20, font: 'cjk-serif' },
+          // 四行置中詩歌（同字體、非句末強標點 → 合併為 1 塊，不與上方「一」黏連）
+          { text: '從前我們在罪中死了，', x: 300, y: 360, fontSize: 36, font: 'cjk' },
+          { text: '這世界全然一團糟；', x: 318, y: 310, fontSize: 36, font: 'cjk' },
+          { text: '但神使我們一起復活，', x: 300, y: 260, fontSize: 36, font: 'cjk' },
+          { text: '一起與基督升天同坐。', x: 300, y: 210, fontSize: 36, font: 'cjk' },
+          // 置中未滿行無標點短行（大行距切開後，兩行以空白串接）
+          { text: '嘉南藥理大學', x: 372, y: 120, fontSize: 36, font: 'cjk' },
+          { text: '光鹽唱詩社', x: 390, y: 70, fontSize: 36, font: 'cjk' },
+        ],
+      },
+    ]);
+
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'slide-style-merge.pdf'), undefined, {
+      category: 'slides',
+    });
+
+    const p1 = doc.blocks.filter((b) => b.pageNumber === 1 && !b.skipped);
+    expect(p1.map((b) => [b.role, b.text])).toEqual([
+      ['h3', '脫去舊人觀念，活出新人實際'],
+      ['body', '弗四22 在從前的生活樣式上，脫去了舊人，而在你們心思的靈裏得以更新。'],
+      ['body', '我們天然的人和老舊的觀念都需要得更新。惟有神的話能更新我們的心思，活出團體的新人生活。'],
+      ['body', '（以弗所書生命讀經，第九十三篇。）'],
+      ['body', '含示祂要我們日常的行事為人長得更深，從外面的元素長到裏面的元素'],
+    ]);
+
+    const p2 = doc.blocks.filter((b) => b.pageNumber === 2 && !b.skipped);
+    expect(p2.map((b) => [b.role, b.text])).toEqual([
+      ['h3', '特點'],
+      ['body', '羅馬書：從罪人的光景。'],
+      ['body', '以弗所書：從永遠裏，從諸天界裏，從神的心，從神永遠的定旨寫的。'],
+      ['h3', '位置'],
+      ['body', '加拉太書：基督與宗教及其律法相對。'],
+    ]);
+
+    const p3 = doc.blocks.filter((b) => b.pageNumber === 3 && !b.skipped);
+    expect(p3.map((b) => b.text)).toEqual([
+      '一',
+      '詩歌補充本',
+      '從前我們在罪中死了，這世界全然一團糟；但神使我們一起復活，一起與基督升天同坐。',
+      '嘉南藥理大學 光鹽唱詩社',
+    ]);
+  });
+
+  it('全類別 PDF 共用 Fake Bold（Tr=2）偵測：一般文章以描邊模擬粗體亦可辨識為 h3', async () => {
+    const pdfBytes = buildPdfBytes([
+      {
+        ops: [
+          { text: 'Fake Bold Subheading', x: 72, y: 700, fontSize: 13.5, font: 'regular', fakeBold: true },
+          { text: 'Regular body text line one defines the twelve point mode clearly.', x: 72, y: 660, fontSize: 12 },
+          { text: 'Regular body text line two keeps twelve point as dominant body size.', x: 72, y: 642, fontSize: 12 },
+        ],
+      },
+    ]);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'fake-bold-prose.pdf'), undefined, {
+      category: 'prose',
+    });
+    expect(doc.blocks.find((b) => b.text === 'Fake Bold Subheading')?.role).toBe('h3');
   });
 });
