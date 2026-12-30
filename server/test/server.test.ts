@@ -7,7 +7,12 @@ import { describe, it } from 'node:test';
 import { createApp } from '../src/app.js';
 import { verifyPasscode } from '../src/auth.js';
 import { FileQuotaStore } from '../src/file-quota-store.js';
-import { GcpTtsClient, sanitizeSsmlForTier, type ServiceAccountKey } from '../src/gcp-tts.js';
+import {
+  GcpTtsClient,
+  insertSentenceBreaksForRetry,
+  sanitizeSsmlForTier,
+  type ServiceAccountKey,
+} from '../src/gcp-tts.js';
 import { getTaipeiMonthKey, MemoryQuotaStore } from '../src/quota-store.js';
 import { D1QuotaStore, type D1DatabaseLike, type D1PreparedStatementLike } from '../src/d1-quota-store.js';
 import worker from '../src/worker.js';
@@ -921,6 +926,130 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
     const body = (await res.json()) as { source: string; voices: unknown[] };
     assert.equal(body.source, 'fallback');
     assert.ok(body.voices.length > 0);
+  });
+
+  it('inserts break tags at safe boundaries without corrupting inline tags or entities', () => {
+    const bibleLine =
+      '<speak>本篇讀經：創世記二章九至十二節，約翰福音十四章六節上，約翰一書五章十二節，歌羅西書三章四節上，加拉太書二章二十節上，啟示錄二十一章二節，十八至十九節上，二十一節，二十二章一至二節上。<break time="320ms"/></speak>';
+    const splitSsml = insertSentenceBreaksForRetry({
+      inputType: 'ssml',
+      content: bibleLine,
+      voiceName: 'cmn-CN-Chirp3-HD-Achernar',
+      languageCode: 'cmn-CN',
+      tier: 'chirp3_hd',
+    });
+    assert.ok(splitSsml !== null);
+    assert.ok(splitSsml.includes('，<break time="1ms"/>'));
+    assert.ok(splitSsml.endsWith('<break time="320ms"/></speak>'));
+
+    // 純文字模式會自動跳脫並包成 <speak>
+    const fromText = insertSentenceBreaksForRetry({
+      inputType: 'text',
+      content: `A&B ${'這'.repeat(90)}。`,
+      voiceName: 'cmn-CN-Chirp3-HD-Achernar',
+      languageCode: 'cmn-CN',
+      tier: 'chirp3_hd',
+    });
+    assert.ok(fromText !== null);
+    assert.ok(fromText.startsWith('<speak>A&amp;B '));
+    assert.ok(fromText.includes('<break time="1ms"/>'));
+
+    // 不切入 <phoneme> / <sub> 內部，也不會對短句回傳重試 SSML
+    const withPhoneme = insertSentenceBreaksForRetry({
+      inputType: 'ssml',
+      content: `<speak>${'甲'.repeat(45)}<phoneme alphabet="pinyin" ph="hang2">行</phoneme>${'乙'.repeat(45)}。</speak>`,
+      voiceName: 'cmn-CN-Chirp3-HD-Achernar',
+      languageCode: 'cmn-CN',
+      tier: 'chirp3_hd',
+    });
+    assert.ok(withPhoneme !== null);
+    assert.ok(withPhoneme.includes('<phoneme alphabet="pinyin" ph="hang2">行</phoneme>'));
+    assert.ok(withPhoneme.includes('<break time="1ms"/>'));
+
+    assert.equal(
+      insertSentenceBreaksForRetry({
+        inputType: 'ssml',
+        content: '<speak>短句。</speak>',
+        voiceName: 'cmn-CN-Chirp3-HD-Achernar',
+        languageCode: 'cmn-CN',
+        tier: 'chirp3_hd',
+      }),
+      null
+    );
+  });
+
+  it('retries once with inserted break tags on HTTP 400 sentences too long and preserves full error message', async () => {
+    const sentInputs: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('oauth2.googleapis.com')) {
+        return jsonResponse({ access_token: 'tok', expires_in: 3600 });
+      }
+      if (url.includes('/v1/text:synthesize')) {
+        const body = JSON.parse(String(init?.body)) as { input: Record<string, unknown> };
+        sentInputs.push(body.input);
+        if (sentInputs.length === 1) {
+          return jsonResponse(
+            {
+              error: {
+                code: 400,
+                message:
+                  'This request contains sentences that are too long. Consider splitting up long sentences with sentence ending punctuation e.g. periods. Sentence starting with: 本篇讀經',
+              },
+            },
+            400
+          );
+        }
+        return jsonResponse({ audioContent: FAKE_MP3_B64 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const client = new GcpTtsClient(TEST_SA_KEY, mockFetch);
+    const content =
+      '<speak>本篇讀經：創世記二章九至十二節，約翰福音十四章六節上，約翰一書五章十二節，歌羅西書三章四節上，加拉太書二章二十節上，啟示錄二十一章二節，十八至十九節上，二十一節，二十二章一至二節上。<break time="320ms"/></speak>';
+    const audio = await client.synthesize({
+      inputType: 'ssml',
+      content,
+      voiceName: 'cmn-CN-Chirp3-HD-Achernar',
+      languageCode: 'cmn-CN',
+      tier: 'chirp3_hd',
+    });
+
+    assert.equal(Buffer.from(audio).toString(), 'FAKE-MP3-BYTES');
+    assert.equal(sentInputs.length, 2);
+    assert.equal(sentInputs[0].ssml, content);
+    assert.ok(String(sentInputs[1].ssml).includes('<break time="1ms"/>'));
+
+    // 若重試仍失敗（或非句長錯誤），回傳完整 error.message 不被 JSON 截斷
+    const failFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('oauth2.googleapis.com')) {
+        return jsonResponse({ access_token: 'tok', expires_in: 3600 });
+      }
+      return jsonResponse(
+        {
+          error: {
+            code: 400,
+            message:
+              'This request contains sentences that are too long. Consider splitting up long sentences with sentence ending punctuation e.g. periods. Sentence starting with: 測試起頭文字',
+          },
+        },
+        400
+      );
+    };
+    const failClient = new GcpTtsClient(TEST_SA_KEY, failFetch);
+    await assert.rejects(
+      () =>
+        failClient.synthesize({
+          inputType: 'ssml',
+          content: '<speak>短句。</speak>',
+          voiceName: 'cmn-CN-Chirp3-HD-Achernar',
+          languageCode: 'cmn-CN',
+          tier: 'chirp3_hd',
+        }),
+      /Sentence starting with: 測試起頭文字/
+    );
   });
 });
 

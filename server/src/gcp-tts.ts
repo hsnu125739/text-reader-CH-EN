@@ -31,7 +31,190 @@ const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const TTS_ENDPOINT = 'https://texttospeech.googleapis.com/v1/text:synthesize';
 const VOICES_ENDPOINT = 'https://texttospeech.googleapis.com/v1/voices';
 const VOICES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_RETRY_SSML_BYTES = 5000;
+const CJK_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+const NO_SPLIT_TAGS = new Set(['phoneme', 'sub', 'say-as']);
+const RETRY_BREAK_TAG = '<break time="1ms"/>';
 const encoder = new TextEncoder();
+
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function extractGcpErrorMessage(detail: string): string {
+  try {
+    const parsed = JSON.parse(detail) as { error?: { message?: unknown } };
+    if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim().length > 0) {
+      return parsed.error.message.trim().slice(0, 500);
+    }
+  } catch {
+    // 非 JSON 回應時直接回傳原始片段
+  }
+  return detail.trim().slice(0, 300);
+}
+
+function isSentenceTooLongError(status: number, message: string): boolean {
+  return status === 400 && message.includes('sentences that are too long');
+}
+
+/** 避開 XML 實體與 surrogate pair 找出安全的切分上限（字元索引）。 */
+function findSafeCutLimit(text: string, maxBytes: number): number {
+  let bytes = 0;
+  let cut = 0;
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const charBytes = encoder.encode(text.slice(i, i + step)).byteLength;
+    if (bytes + charBytes > maxBytes) break;
+    bytes += charBytes;
+    cut = i + step;
+    i += step;
+  }
+  if (cut === 0) {
+    const cp = text.codePointAt(0)!;
+    cut = cp > 0xffff ? 2 : 1;
+  }
+  // 不切在 XML 實體（如 &amp;）中間
+  const amp = text.lastIndexOf('&', cut - 1);
+  if (amp !== -1) {
+    const semi = text.indexOf(';', amp);
+    if (semi >= cut) return amp > 0 ? amp : semi + 1;
+  }
+  return cut;
+}
+
+function chooseBreakPoint(text: string, maxBytes: number): number {
+  const limit = findSafeCutLimit(text, maxBytes);
+  if (limit >= text.length) return text.length;
+  const minPos = Math.floor(limit * 0.4);
+  for (let i = limit; i >= minPos; i--) {
+    const ch = text[i - 1];
+    if (ch === '，' || ch === '、' || ch === '；' || ch === '：' || ch === ',' || ch === ';' || ch === ':') {
+      return i;
+    }
+  }
+  for (let i = limit; i >= minPos; i--) {
+    if (/\s/.test(text[i - 1])) return i;
+  }
+  return limit;
+}
+
+function isBoundaryResetChar(ch: string): boolean {
+  return ch === '。' || ch === '！' || ch === '？' || ch === '!' || ch === '?' || ch === '.';
+}
+
+/**
+ * 僅於 GCP 回報 sentences that are too long 時呼叫：
+ * 在長子句邊界插入 `<break time="1ms"/>` 重置 Chirp 3: HD 等聲線的內部句長計數，
+ * 避開 `<phoneme>` / `<sub>` / `<say-as>` 內部與 XML 實體。
+ */
+export function insertSentenceBreaksForRetry(req: TtsSynthesizeRequest): string | null {
+  const ssml =
+    req.inputType === 'ssml'
+      ? req.content
+      : `<speak>${escapeXml(req.content)}</speak>`;
+  const isCjk = req.languageCode.startsWith('cmn-') || CJK_RE.test(ssml);
+  // 實測 cmn-CN-Chirp3-HD 上限 201 bytes（67 中文字）、en-US-Chirp3-HD ~500-700 bytes，留安全餘裕。
+  const maxBytes = isCjk ? 160 : 350;
+
+  const tokens = ssml.split(/(<[^>]+>)/g);
+  const out: string[] = [];
+  let protectedDepth = 0;
+  let runningBytes = 0;
+  let inserted = 0;
+
+  for (const token of tokens) {
+    if (!token) continue;
+    if (token.startsWith('<')) {
+      const match = token.match(/^<\s*(\/?)\s*([a-zA-Z0-9_-]+)/);
+      if (match) {
+        const isClosing = match[1] === '/';
+        const tag = match[2].toLowerCase();
+        if (NO_SPLIT_TAGS.has(tag)) {
+          if (isClosing) {
+            protectedDepth = Math.max(0, protectedDepth - 1);
+          } else if (!token.endsWith('/>')) {
+            protectedDepth++;
+          }
+        } else if (tag === 'break') {
+          runningBytes = 0;
+        }
+      }
+      out.push(token);
+      continue;
+    }
+
+    if (protectedDepth > 0) {
+      runningBytes += encoder.encode(token).byteLength;
+      out.push(token);
+      continue;
+    }
+
+    let remaining = token;
+    while (remaining.length > 0) {
+      // 以最後一個可視句末標點重設計數（注意 ； 不會重置 Chirp 3: HD）
+      const remBytes = encoder.encode(remaining).byteLength;
+      if (runningBytes + remBytes <= maxBytes) {
+        let lastReset = -1;
+        for (let i = 0; i < remaining.length; i++) {
+          if (isBoundaryResetChar(remaining[i])) lastReset = i;
+        }
+        runningBytes =
+          lastReset >= 0
+            ? encoder.encode(remaining.slice(lastReset + 1)).byteLength
+            : runningBytes + remBytes;
+        out.push(remaining);
+        break;
+      }
+
+      const budget = Math.max(1, maxBytes - runningBytes);
+      // 若前段已有內容且剩餘預算過少，先在當前邊界插 break，避免硬切在開頭
+      if (runningBytes > 0 && budget < Math.floor(maxBytes * 0.25)) {
+        out.push(RETRY_BREAK_TAG);
+        inserted++;
+        runningBytes = 0;
+        continue;
+      }
+
+      const cut = chooseBreakPoint(remaining, budget);
+      const head = remaining.slice(0, cut);
+      const tail = remaining.slice(cut);
+
+      let lastReset = -1;
+      for (let i = 0; i < head.length; i++) {
+        if (isBoundaryResetChar(head[i])) lastReset = i;
+      }
+      if (lastReset >= 0) {
+        const afterReset = encoder.encode(head.slice(lastReset + 1)).byteLength;
+        const tailBytes = encoder.encode(tail).byteLength;
+        if (afterReset + tailBytes <= maxBytes) {
+          out.push(remaining);
+          runningBytes = afterReset + tailBytes;
+          break;
+        }
+      }
+
+      out.push(head);
+      remaining = tail;
+      if (remaining.length > 0) {
+        out.push(RETRY_BREAK_TAG);
+        inserted++;
+        runningBytes = 0;
+      } else {
+        runningBytes = lastReset >= 0 ? encoder.encode(head.slice(lastReset + 1)).byteLength : runningBytes + encoder.encode(head).byteLength;
+      }
+    }
+  }
+
+  if (inserted === 0) return null;
+  const result = out.join('');
+  return encoder.encode(result).byteLength <= MAX_RETRY_SSML_BYTES ? result : null;
+}
 
 const LANG_ORDER: Record<TtsLanguageCode, number> = {
   'cmn-TW': 0,
@@ -203,13 +386,18 @@ export class GcpTtsClient {
     return this.tokenInFlight;
   }
 
-  async synthesize(req: TtsSynthesizeRequest): Promise<Uint8Array> {
-    const token = await this.getAccessToken();
+  private async callSynthesize(
+    token: string,
+    inputType: 'ssml' | 'text',
+    content: string,
+    voiceName: string,
+    languageCode: string
+  ): Promise<{ ok: true; audio: Uint8Array } | { ok: false; status: number; message: string }> {
     const body = {
-      input: req.inputType === 'ssml' ? { ssml: req.content } : { text: req.content },
+      input: inputType === 'ssml' ? { ssml: content } : { text: content },
       voice: {
-        languageCode: req.languageCode,
-        name: req.voiceName,
+        languageCode,
+        name: voiceName,
       },
       audioConfig: {
         audioEncoding: 'MP3',
@@ -229,14 +417,51 @@ export class GcpTtsClient {
 
     if (!res.ok) {
       const detail = await res.text();
-      throw new HttpError(502, 'UPSTREAM_ERROR', `GCP Cloud TTS 合成失敗（HTTP ${res.status}）：${detail.slice(0, 200)}`);
+      return { ok: false, status: res.status, message: extractGcpErrorMessage(detail) };
     }
 
     const data = (await res.json()) as { audioContent?: string };
     if (!data.audioContent) {
       throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP Cloud TTS 回應缺少 audioContent。');
     }
-    return base64ToBytes(data.audioContent);
+    return { ok: true, audio: base64ToBytes(data.audioContent) };
+  }
+
+  async synthesize(req: TtsSynthesizeRequest): Promise<Uint8Array> {
+    const token = await this.getAccessToken();
+    const first = await this.callSynthesize(
+      token,
+      req.inputType,
+      req.content,
+      req.voiceName,
+      req.languageCode
+    );
+    if (first.ok) return first.audio;
+
+    if (isSentenceTooLongError(first.status, first.message)) {
+      const retrySsml = insertSentenceBreaksForRetry(req);
+      if (retrySsml !== null) {
+        const retried = await this.callSynthesize(
+          token,
+          'ssml',
+          retrySsml,
+          req.voiceName,
+          req.languageCode
+        );
+        if (retried.ok) return retried.audio;
+        throw new HttpError(
+          502,
+          'UPSTREAM_ERROR',
+          `GCP Cloud TTS 合成失敗（HTTP ${retried.status}）：${retried.message}`
+        );
+      }
+    }
+
+    throw new HttpError(
+      502,
+      'UPSTREAM_ERROR',
+      `GCP Cloud TTS 合成失敗（HTTP ${first.status}）：${first.message}`
+    );
   }
 
   async listVoices(): Promise<VoicesResponse> {
