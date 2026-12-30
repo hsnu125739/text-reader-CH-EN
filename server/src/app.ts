@@ -15,9 +15,14 @@ import {
   MAX_CLASSIFY_TEXT_CHARS,
   MAX_PAGE_SAMPLE_CHARS,
   MAX_PAGES_PER_BATCH,
+  MAX_PUA_ITEMS_PER_BATCH,
+  MAX_PUA_SAMPLE_CHARS,
+  MAX_PUA_SAMPLES_PER_ITEM,
+  recognizePuaGlyphsWithGemini,
   type AiClassifyPageInput,
   type AiCleanBlockInput,
   type AiHierarchyItemInput,
+  type PuaOcrItemInput,
 } from './gemini.js';
 import { VOICE_TIERS, type QuotaStore } from './quota-store.js';
 
@@ -28,6 +33,8 @@ export interface AppDeps {
   ttsClient: GcpTtsClient;
   geminiApiKey?: string;
   geminiModel?: string;
+  geminiVisionModel?: string;
+  geminiVisionFallbackModel?: string;
   fetchFn?: typeof fetch;
   resolveHostname?: HostResolver;
   now?: () => Date;
@@ -379,6 +386,79 @@ export function createApp(deps: AppDeps): Hono {
     });
     await deps.quotaStore.incrementAiRequests(nowFn());
     return c.json({ pages: results });
+  });
+
+  app.post('/api/ai-ocr-glyphs', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    if (typeof body.imageBase64 !== 'string' || body.imageBase64.length === 0 || body.imageBase64.length > 300_000) {
+      throw new HttpError(400, 'INVALID_INPUT', 'imageBase64 格式無效或超過大小上限。');
+    }
+    if (body.imageMimeType !== 'image/png' && body.imageMimeType !== 'image/jpeg') {
+      throw new HttpError(400, 'INVALID_INPUT', 'imageMimeType 必須為 image/png 或 image/jpeg。');
+    }
+    if (
+      !Array.isArray(body.items) ||
+      body.items.length === 0 ||
+      body.items.length > MAX_PUA_ITEMS_PER_BATCH
+    ) {
+      throw new HttpError(
+        400,
+        'INVALID_INPUT',
+        `items 必須為 1 至 ${MAX_PUA_ITEMS_PER_BATCH} 筆的陣列。`
+      );
+    }
+
+    const seenNums = new Set<number>();
+    const items: PuaOcrItemInput[] = body.items.map((item) => {
+      if (!item || typeof item !== 'object') {
+        throw new HttpError(400, 'INVALID_INPUT', 'items 元素格式錯誤。');
+      }
+      const { num, samples } = item as Record<string, unknown>;
+      if (
+        typeof num !== 'number' ||
+        !Number.isInteger(num) ||
+        num < 1 ||
+        num > MAX_PUA_ITEMS_PER_BATCH ||
+        seenNums.has(num)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', 'item.num 必須為不重複的正整數。');
+      }
+      seenNums.add(num);
+      if (!Array.isArray(samples) || samples.length > MAX_PUA_SAMPLES_PER_ITEM) {
+        throw new HttpError(
+          400,
+          'INVALID_INPUT',
+          `#${num} 的 samples 必須為最多 ${MAX_PUA_SAMPLES_PER_ITEM} 筆的陣列。`
+        );
+      }
+      const cleanSamples = samples.map((s) => {
+        if (typeof s !== 'string' || s.length > MAX_PUA_SAMPLE_CHARS) {
+          throw new HttpError(
+            400,
+            'INVALID_INPUT',
+            `#${num} 的前後文範例無效或超過 ${MAX_PUA_SAMPLE_CHARS} 字元。`
+          );
+        }
+        return s.trim();
+      });
+      return { num, samples: cleanSamples };
+    });
+
+    const result = await recognizePuaGlyphsWithGemini(
+      {
+        imageBase64: body.imageBase64,
+        imageMimeType: body.imageMimeType,
+        items,
+      },
+      {
+        apiKey: deps.geminiApiKey,
+        visionModel: deps.geminiVisionModel,
+        visionFallbackModel: deps.geminiVisionFallbackModel,
+        fetchFn: deps.fetchFn,
+      }
+    );
+    await deps.quotaStore.incrementAiRequests(nowFn());
+    return c.json(result);
   });
 
   return app;

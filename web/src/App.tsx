@@ -6,6 +6,7 @@ import {
   type DocCategory,
   type DocumentRecord,
   type LexiconEntry,
+  type PuaGlyphSuggestion,
   type QuotaStatus,
   type TemplateFingerprintRecord,
   type TextBlock,
@@ -19,6 +20,7 @@ import {
   getQuota,
   getStoredPasscode,
   getVoices,
+  recognizePuaGlyphs,
   setUnauthorizedHandler,
   verifyPasscode,
   type VoiceOption,
@@ -41,6 +43,11 @@ import {
   updateDocumentBlocks,
   updateDocumentReadingOptions,
 } from './core/pipeline';
+import {
+  buildNumberedPuaContexts,
+  collectPuaGlyphs,
+  renderPuaContactSheet,
+} from './core/pua';
 import {
   clearRawBufferCache,
   evictRawBuffer,
@@ -122,10 +129,14 @@ export function App() {
   const [chunkBusy, setChunkBusy] = useState(false);
   const [missingSourceDocId, setMissingSourceDocId] = useState<string | null>(null);
   const [chunkError, setChunkError] = useState<string | null>(null);
+  const [puaAiBusyDocId, setPuaAiBusyDocId] = useState<string | null>(null);
+  const [puaAiError, setPuaAiError] = useState<{ docId: string; message: string } | null>(null);
 
   const playerRef = useRef<ReaderPlayer | null>(null);
   const aiCooldownUntilRef = useRef(0);
   const aiBusyRef = useRef(false);
+  const puaAiBusyRef = useRef(false);
+  const puaAttemptedRef = useRef(new Map<string, Set<string>>());
   const activeDocRef = useRef<DocumentRecord | null>(null);
   activeDocRef.current = activeDoc;
   const activeDocIdRef = useRef<string | null>(null);
@@ -428,15 +439,119 @@ export function App() {
 
   const handleApplyGlyphMap = async (glyphMap: Record<string, string>) => {
     if (!activeDoc) return;
-    const nextDoc = applyGlyphMapToDocument(
+    const rawNext = applyGlyphMapToDocument(
       activeDoc,
       glyphMap,
       settings.mixedLangMode,
       settings.readingOptions,
     );
+    const allGlyphs = collectPuaGlyphs(rawNext.blocks);
+    const hasUnmapped = allGlyphs.some((g) => !rawNext.glyphMap?.[g.char]?.trim());
+    const nextDoc: DocumentRecord = { ...rawNext };
+    if (!hasUnmapped) delete nextDoc.puaBannerDismissedKey;
     commitActiveDoc(nextDoc);
     await saveDocument(nextDoc);
   };
+
+  const handleDismissPuaBanner = async (dismissedKey: string) => {
+    if (!activeDoc) return;
+    const nextDoc: DocumentRecord = {
+      ...activeDoc,
+      puaBannerDismissedKey: dismissedKey,
+    };
+    commitActiveDoc(nextDoc);
+    await saveDocument(nextDoc);
+  };
+
+  // 開啟 AI 選項時，在背景非同步辨識尚未對映且尚未嘗試過的 PUA 造字（僅預填，不覆寫原文）
+  useEffect(() => {
+    if (
+      !unlocked ||
+      !settings.aiAssistEnabled ||
+      !activeDoc ||
+      activeDoc.sourceFormat !== 'pdf' ||
+      puaAiBusyRef.current
+    ) {
+      return;
+    }
+
+    const docId = activeDoc.id;
+    let attempted = puaAttemptedRef.current.get(docId);
+    if (!attempted) {
+      attempted = new Set<string>();
+      puaAttemptedRef.current.set(docId, attempted);
+    }
+
+    const todo = collectPuaGlyphs(activeDoc.blocks).filter(
+      (g) =>
+        !activeDoc.glyphMap?.[g.char]?.trim() &&
+        !activeDoc.glyphSuggestions?.[g.char] &&
+        !attempted!.has(g.char),
+    );
+    if (todo.length === 0) return;
+
+    for (const g of todo) attempted.add(g.char);
+    puaAiBusyRef.current = true;
+    setPuaAiBusyDocId(docId);
+    setPuaAiError((prev) => (prev?.docId === docId ? null : prev));
+
+    void (async () => {
+      try {
+        const buffer = await resolveSourceBuffer(activeDoc);
+        if (!buffer) return;
+        const batches: typeof todo[] = [];
+        for (let i = 0; i < todo.length; i += 20) {
+          batches.push(todo.slice(i, i + 20));
+        }
+
+        const collected: Record<string, PuaGlyphSuggestion> = {};
+        for (const batch of batches) {
+          if (activeDocIdRef.current !== docId) return;
+          const sheet = await renderPuaContactSheet(buffer, batch);
+          if (!sheet) continue;
+          const items = buildNumberedPuaContexts(
+            activeDoc.blocks,
+            batch,
+            activeDoc.glyphMap,
+          );
+          const { results } = await recognizePuaGlyphs({
+            imageBase64: sheet.base64,
+            imageMimeType: sheet.mimeType,
+            items,
+          });
+          batch.forEach((g, idx) => {
+            const sug = results[String(idx + 1)];
+            if (sug && sug.best) collected[g.char] = sug;
+          });
+        }
+
+        if (activeDocIdRef.current !== docId || Object.keys(collected).length === 0) return;
+        const fresh = activeDocRef.current;
+        if (!fresh || fresh.id !== docId) return;
+        const mergedSuggestions: Record<string, PuaGlyphSuggestion> = {
+          ...(fresh.glyphSuggestions ?? {}),
+          ...collected,
+        };
+        const nextDoc: DocumentRecord = {
+          ...fresh,
+          glyphSuggestions: mergedSuggestions,
+        };
+        commitActiveDoc(nextDoc);
+        await saveDocument(nextDoc);
+        void refreshQuota();
+      } catch (err) {
+        if (activeDocIdRef.current === docId) {
+          setPuaAiError({
+            docId,
+            message: err instanceof Error ? err.message : 'AI 造字預填失敗',
+          });
+        }
+      } finally {
+        puaAiBusyRef.current = false;
+        setPuaAiBusyDocId((prev) => (prev === docId ? null : prev));
+      }
+    })();
+  }, [unlocked, settings.aiAssistEnabled, activeDoc, commitActiveDoc, refreshQuota]);
 
   const handleReanalyzeDoc = async (targetDoc: DocumentRecord, categoryOverride?: DocCategory) => {
     const fullTarget =
@@ -1013,6 +1128,9 @@ export function App() {
           onDismissUnmatchedOverrides={() => void handleDismissUnmatchedOverrides()}
           onUpdateBlocks={(blocks, overrides) => void handleUpdateBlocks(blocks, overrides)}
           onApplyGlyphMap={(glyphMap) => void handleApplyGlyphMap(glyphMap)}
+          onDismissPuaBanner={(key) => void handleDismissPuaBanner(key)}
+          puaAiBusy={puaAiBusyDocId === activeDoc.id}
+          puaAiError={puaAiError?.docId === activeDoc.id ? puaAiError.message : null}
           onChangeCategory={(category) => void handleChangeCategory(category)}
           onPlaySentence={(idx) => void playerRef.current?.playFrom(idx)}
           onTogglePlay={() => playerRef.current?.togglePlay()}

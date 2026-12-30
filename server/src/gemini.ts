@@ -18,13 +18,22 @@ export interface AiCleanDecision {
 export interface GeminiClientOptions {
   apiKey: string | undefined;
   model?: string;
+  visionModel?: string;
+  visionFallbackModel?: string;
   fetchFn?: typeof fetch;
 }
 
 type AiCleanRole = 'heading' | 'numbered' | 'body' | 'quote' | 'noise';
 
 const DEFAULT_MODEL = 'gemini-decision-2';
+const DEFAULT_VISION_MODEL = 'gemini-helium';
+const DEFAULT_VISION_FALLBACK_MODEL = 'gemini-3.6-flash';
 const DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions';
+const GENERATE_CONTENT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const VISION_TIMEOUT_MS = 45_000;
+export const MAX_PUA_ITEMS_PER_BATCH = 20;
+export const MAX_PUA_SAMPLE_CHARS = 80;
+export const MAX_PUA_SAMPLES_PER_ITEM = 2;
 const VALID_ROLES = new Set<AiCleanRole>(['heading', 'numbered', 'body', 'quote', 'noise']);
 const VALID_CATEGORIES = new Set<DocCategory>(DOC_CATEGORIES.map((c) => c.id));
 export const MAX_BLOCKS_PER_BATCH = 80;
@@ -416,4 +425,227 @@ export async function classifyPagesWithGemini(
     throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini Decisions API 未回傳任何有效的分頁類別。');
   }
   return results;
+}
+
+export interface PuaOcrItemInput {
+  num: number;
+  samples: string[];
+}
+
+export interface PuaOcrInput {
+  imageBase64: string;
+  imageMimeType: 'image/png' | 'image/jpeg';
+  items: PuaOcrItemInput[];
+}
+
+export interface PuaOcrSuggestion {
+  best: string;
+  alts: string[];
+}
+
+export interface PuaOcrResult {
+  results: Record<string, PuaOcrSuggestion>;
+  modelUsed: string;
+}
+
+function buildPuaOcrPrompt(items: readonly PuaOcrItemInput[]): string {
+  const n = items.length;
+  const lines = [
+    `附件圖片為一份中文直排書籍（PDF）中無法解碼的私用區（PUA）造字拼圖，共 ${n} 格，每格左上角標有 #1 至 #${n} 編號。`,
+    '請同時依據「字形圖片的實際筆劃／外框」與「前後文語境（文中每一個待辨識字元皆已標記為【#編號】）」判斷每個編號對應的字元或標點。',
+    '',
+    '判斷原則：',
+    '1. 以圖片的實際字形與結構為主要依據，語境僅用於輔助確認；切勿僅因語境順口而忽略圖片筆劃。',
+    '2. 若圖片為直排排版而旋轉的標點符號，請將 `best` 轉為對應的橫排標準標點，並注意區分單線與雙線、左／開與右／關的成對關係。',
+    '3. 若圖片為舊字形或異體字，請在 `best` 提供最適合現代繁體中文閱讀與語音朗讀的標準常用字，並將實際印刷的異體字形放入 `alts`。',
+    '4. 若某編號同時存在合理的其他候選字或候選標點（例如單／雙線、常見異體或形近字），請列於 `alts` 陣列（最多 3 個、不重複、不含 `best`）；若無合理備選則給空陣列 `[]`。',
+    '',
+    '輸出格式：只回傳合法 JSON 物件，不要加任何說明文字。格式如下：',
+    `{"1": {"best": "單一字元", "alts": ["備選1"]}, ..., "${n}": {"best": "單一字元", "alts": []}}`,
+    '',
+    '前後文範例：',
+  ];
+  for (const item of items) {
+    const ctx = item.samples.length > 0 ? item.samples.join(' ／ ') : '（無前後文範例）';
+    lines.push(`#${item.num}: ${ctx}`);
+  }
+  return lines.join('\n');
+}
+
+function parsePuaOcrResponse(
+  rawText: string,
+  items: readonly PuaOcrItemInput[]
+): Record<string, PuaOcrSuggestion> {
+  let clean = rawText.trim();
+  if (clean.startsWith('```')) {
+    clean = clean.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(clean);
+  } catch {
+    throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini 視覺辨識回傳非合法 JSON。');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini 視覺辨識回傳格式無效。');
+  }
+  const obj = parsed as Record<string, unknown>;
+  const results: Record<string, PuaOcrSuggestion> = {};
+  for (const item of items) {
+    const key = String(item.num);
+    const row = obj[key];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const rawBest = (row as Record<string, unknown>).best;
+    if (typeof rawBest !== 'string') continue;
+    const best = rawBest.trim();
+    if (!best) continue;
+    const rawAlts = (row as Record<string, unknown>).alts;
+    const alts: string[] = [];
+    if (Array.isArray(rawAlts)) {
+      for (const a of rawAlts) {
+        if (typeof a !== 'string') continue;
+        const val = a.trim();
+        if (val && val !== best && !alts.includes(val)) {
+          alts.push(val);
+          if (alts.length >= 3) break;
+        }
+      }
+    }
+    results[key] = { best, alts };
+  }
+  if (Object.keys(results).length === 0) {
+    throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini 視覺辨識未回傳任何有效字元結果。');
+  }
+  return results;
+}
+
+class RetryableVisionError extends Error {
+  constructor(
+    readonly causeError: HttpError
+  ) {
+    super(causeError.message);
+  }
+}
+
+async function requestVisionModel(
+  model: string,
+  apiKey: string,
+  input: PuaOcrInput,
+  prompt: string,
+  fetchFn: typeof fetch
+): Promise<Record<string, PuaOcrSuggestion>> {
+  const generationConfig: Record<string, unknown> = {
+    responseMimeType: 'application/json',
+  };
+  // 實測 gemini-helium 在 minimal 下可達 15/15 且 0 思考 token；3.6-flash 須保留預設思考避免誤判
+  if (model === 'gemini-helium') {
+    generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), VISION_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetchFn(`${GENERATE_CONTENT_BASE}/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inline_data: {
+                  mime_type: input.imageMimeType,
+                  data: input.imageBase64,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig,
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new RetryableVisionError(
+        new HttpError(502, 'UPSTREAM_ERROR', `Gemini 視覺辨識逾時（${model}）。`)
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (res.status === 429) {
+    const retryAfterSec = parseRetryAfterSec(res.headers.get('retry-after'));
+    throw new RetryableVisionError(
+      new HttpError(429, 'RATE_LIMITED', 'AI 視覺辨識額度達目前速率限制，請稍後再試。', retryAfterSec)
+    );
+  }
+  if (!res.ok) {
+    const detail = await res.text();
+    const err = new HttpError(
+      502,
+      'UPSTREAM_ERROR',
+      `Gemini 視覺辨識失敗（${model} HTTP ${res.status}）：${detail.slice(0, 160)}`
+    );
+    if (res.status === 503 || res.status === 504) {
+      throw new RetryableVisionError(err);
+    }
+    throw err;
+  }
+
+  const data = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+  };
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const rawText = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('');
+  return parsePuaOcrResponse(rawText, input.items);
+}
+
+/**
+ * 辨識去重後的 PUA 造字編號拼圖（圖文並送）。
+ * 主力模型遇 429 / 503 / 逾時時自動退回備援模型一次。
+ */
+export async function recognizePuaGlyphsWithGemini(
+  input: PuaOcrInput,
+  options: GeminiClientOptions
+): Promise<PuaOcrResult> {
+  if (!options.apiKey || options.apiKey.trim() === '') {
+    throw new HttpError(500, 'CONFIG_MISSING', '尚未設定 GEMINI_API_KEY。');
+  }
+  if (input.items.length === 0 || input.items.length > MAX_PUA_ITEMS_PER_BATCH) {
+    throw new HttpError(400, 'INVALID_INPUT', `items 必須為 1 至 ${MAX_PUA_ITEMS_PER_BATCH} 筆。`);
+  }
+
+  const primary = options.visionModel?.trim() || DEFAULT_VISION_MODEL;
+  const fallback = options.visionFallbackModel?.trim() || DEFAULT_VISION_FALLBACK_MODEL;
+  const fetchFn = options.fetchFn ?? fetch;
+  const prompt = buildPuaOcrPrompt(input.items);
+
+  try {
+    const results = await requestVisionModel(primary, options.apiKey, input, prompt, fetchFn);
+    return { results, modelUsed: primary };
+  } catch (err) {
+    if (!(err instanceof RetryableVisionError)) {
+      throw err;
+    }
+    if (!fallback || fallback === primary) {
+      throw err.causeError;
+    }
+    try {
+      const results = await requestVisionModel(fallback, options.apiKey, input, prompt, fetchFn);
+      return { results, modelUsed: fallback };
+    } catch (fallbackErr) {
+      throw fallbackErr instanceof RetryableVisionError ? fallbackErr.causeError : fallbackErr;
+    }
+  }
 }

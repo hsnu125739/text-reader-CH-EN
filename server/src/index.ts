@@ -69,6 +69,8 @@ const app = createApp({
   ttsClient,
   geminiApiKey: process.env.GEMINI_API_KEY?.trim() || undefined,
   geminiModel: process.env.GEMINI_MODEL?.trim() || undefined,
+  geminiVisionModel: process.env.GEMINI_VISION_MODEL?.trim() || undefined,
+  geminiVisionFallbackModel: process.env.GEMINI_VISION_FALLBACK_MODEL?.trim() || undefined,
   resolveHostname: async (hostname) => {
     const records = await lookup(hostname, { all: true });
     return records.map((r) => r.address);

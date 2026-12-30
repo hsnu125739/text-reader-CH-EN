@@ -12,6 +12,8 @@ migrations_dir = "migrations"
 # 部署前請填入 GitHub Pages 網域（例：https://your-name.github.io）
 ALLOWED_ORIGIN = "https://hsnu125739.github.io"
 GEMINI_MODEL = "gemini-decision-2"
+GEMINI_VISION_MODEL = "gemini-helium"
+GEMINI_VISION_FALLBACK_MODEL = "gemini-3.6-flash"
 TTS_LIMIT_WAVENET = "3600000"
 TTS_LIMIT_NEURAL2 = "900000"
 TTS_LIMIT_CHIRP3_HD = "900000"

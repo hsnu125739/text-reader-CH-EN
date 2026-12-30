@@ -729,6 +729,96 @@ describe('AC-07: Gemini AI clean proxy', () => {
     });
     assert.equal(invalidRes.status, 400);
   });
+
+  it('recognizes PUA glyphs via POST /api/ai-ocr-glyphs with Prompt V2 and 503 fallback', async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const quotaStore = new MemoryQuotaStore();
+    const app = createApp({
+      passcode: PASSCODE,
+      quotaStore,
+      ttsClient: new GcpTtsClient(undefined),
+      geminiApiKey: 'test-gemini-key',
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        calls.push({ url, body });
+        if (calls.length === 1) {
+          return jsonResponse({ error: { code: 503, message: 'busy' } }, 503);
+        }
+        return jsonResponse({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { thought: true, text: 'internal thought' },
+                  {
+                    text: JSON.stringify({
+                      '1': { best: '著', alts: ['着', '著', '着', 'x', 'y'] },
+                      '2': { best: '』', alts: ['」', '﹄'] },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      },
+    });
+
+    const bad = await app.request('/api/ai-ocr-glyphs', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: 'AAAA',
+        imageMimeType: 'image/png',
+        items: [
+          { num: 1, samples: ['a'] },
+          { num: 1, samples: ['b'] },
+        ],
+      }),
+    });
+    assert.equal(bad.status, 400);
+
+    const res = await app.request('/api/ai-ocr-glyphs', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: 'iVBORw0KGgo=',
+        imageMimeType: 'image/png',
+        items: [
+          { num: 1, samples: ['為【#1】主的定旨'] },
+          { num: 2, samples: ['強調【#3】生命【#2】這個辭'] },
+        ],
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      results: {
+        '1': { best: '著', alts: ['着', 'x', 'y'] },
+        '2': { best: '』', alts: ['」', '﹄'] },
+      },
+      modelUsed: 'gemini-3.6-flash',
+    });
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].url.includes('/gemini-helium:generateContent'));
+    assert.deepEqual(
+      (calls[0].body.generationConfig as Record<string, unknown>).thinkingConfig,
+      { thinkingLevel: 'minimal' }
+    );
+    assert.ok(calls[1].url.includes('/gemini-3.6-flash:generateContent'));
+    assert.equal(
+      (calls[1].body.generationConfig as Record<string, unknown>).thinkingConfig,
+      undefined
+    );
+    const promptText = String(
+      ((calls[0].body.contents as Array<{ parts: Array<{ text?: string }> }>)[0].parts[0].text)
+    );
+    assert.ok(promptText.includes('【#1】'));
+    assert.ok(promptText.includes('【#3】生命【#2】'));
+    assert.ok(!promptText.includes('着/著'));
+    assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
+  });
 });
 
 describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () => {

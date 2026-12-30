@@ -30,8 +30,34 @@ export function PuaGlyphDialog({
 
   useEffect(() => {
     if (!open) return;
-    setDraft({ ...(doc.glyphMap ?? {}) });
-  }, [open, doc.id, doc.glyphMap]);
+    const initial: Record<string, string> = {};
+    for (const g of glyphs) {
+      const confirmed = doc.glyphMap?.[g.char];
+      const suggested = doc.glyphSuggestions?.[g.char]?.best;
+      if (confirmed) initial[g.char] = confirmed;
+      else if (suggested) initial[g.char] = suggested;
+    }
+    setDraft(initial);
+    // 僅在開啟對話框或切換文件時重設草稿，避免背景 AI 回傳覆寫使用者輸入
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, doc.id]);
+
+  useEffect(() => {
+    if (!open || !doc.glyphSuggestions) return;
+    setDraft((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const g of glyphs) {
+        if (next[g.char]?.trim()) continue;
+        const suggested = doc.glyphSuggestions?.[g.char]?.best;
+        if (suggested) {
+          next[g.char] = suggested;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [open, doc.glyphSuggestions, glyphs]);
 
   useEffect(() => {
     if (!open || glyphs.length === 0 || doc.sourceFormat !== 'pdf') {
@@ -100,6 +126,9 @@ export function PuaGlyphDialog({
       <div className="pua-glyph-list">
         {glyphs.map((g) => {
           const thumbUrl = thumbs.get(g.char);
+          const suggestion = doc.glyphSuggestions?.[g.char];
+          const isConfirmed = Boolean(doc.glyphMap?.[g.char]?.trim());
+          const altOptions = suggestion ? [suggestion.best, ...suggestion.alts] : [];
           return (
             <div key={g.codePoint} className="pua-glyph-row">
               <div className="pua-glyph-thumb" aria-hidden="true">
@@ -113,6 +142,9 @@ export function PuaGlyphDialog({
                 <div className="pua-glyph-head">
                   <code>{g.codePoint}</code>
                   <span className="badge">{g.count} 次</span>
+                  {!isConfirmed && suggestion?.best && (
+                    <span className="badge pua-ai-badge">AI 預填</span>
+                  )}
                   {g.firstPage !== undefined && (
                     <span className="hint-text">首見 p.{g.firstPage}</span>
                   )}
@@ -122,6 +154,25 @@ export function PuaGlyphDialog({
                     <span key={idx} className="pua-glyph-sample">{s}</span>
                   ))}
                 </div>
+                {altOptions.length > 1 && (
+                  <div className="pua-alts" role="group" aria-label={`${g.codePoint} 候選字元`}>
+                    <span className="hint-text">候選：</span>
+                    {altOptions.map((alt) => {
+                      const active = (draft[g.char] ?? '') === alt;
+                      return (
+                        <button
+                          key={alt}
+                          type="button"
+                          className={`pua-alt-btn${active ? ' pua-alt-btn--active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => setDraft((prev) => ({ ...prev, [g.char]: alt }))}
+                        >
+                          {alt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <input
                 type="text"

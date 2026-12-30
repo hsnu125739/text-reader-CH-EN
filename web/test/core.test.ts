@@ -104,6 +104,7 @@ import {
 } from '../src/core/speech';
 import {
   applyGlyphMapToBlocks,
+  buildNumberedPuaContexts,
   collectPuaGlyphs,
   PUA_CHAR_RE,
 } from '../src/core/pua';
@@ -2944,5 +2945,16 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(reverted.blocks[0].rawText).toBeUndefined();
     expect(reverted.glyphMap).toBeUndefined();
     expect(reverted.features).not.toContain('dialogue');
+
+    // 編號上下文：同句多個造字各自標號，且已確認造字直接代入語境
+    const ctxUnmapped = buildNumberedPuaContexts(baseDoc.blocks, glyphs);
+    expect(ctxUnmapped[0].num).toBe(1);
+    expect(ctxUnmapped[0].samples[0]).toContain('【#1】我們【#3】實看見光。【#2】');
+    const ctxPartial = buildNumberedPuaContexts(
+      baseDoc.blocks,
+      glyphs.filter((g) => g.char !== '\uE5E3'),
+      { '\uE5E3': '著' }
+    );
+    expect(ctxPartial[0].samples[0]).toContain('【#1】我們著實看見光。【#2】');
   });
 });

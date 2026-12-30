@@ -3,6 +3,7 @@ import {
   type ApiError,
   type BlockRole,
   type DocCategory,
+  type PuaGlyphSuggestion,
   type QuotaStatus,
   type TtsLanguageCode,
   type VoiceTier,
@@ -429,4 +430,22 @@ export async function classifyDocumentPages(
     }
   }
   return { categories, confidences };
+}
+
+/**
+ * 呼叫獨立視覺模型辨識 PUA 造字編號拼圖（不共用 gemini-decision-2 TPM 佇列）。
+ */
+export async function recognizePuaGlyphs(req: {
+  imageBase64: string;
+  imageMimeType: 'image/png' | 'image/jpeg';
+  items: Array<{ num: number; samples: string[] }>;
+}): Promise<{ results: Record<string, PuaGlyphSuggestion>; modelUsed: string }> {
+  const res = await apiFetch('/api/ai-ocr-glyphs', {
+    method: 'POST',
+    body: JSON.stringify(req),
+  });
+  return (await res.json()) as {
+    results: Record<string, PuaGlyphSuggestion>;
+    modelUsed: string;
+  };
 }

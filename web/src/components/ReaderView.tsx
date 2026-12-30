@@ -169,6 +169,9 @@ interface ReaderViewProps {
   onDismissUnmatchedOverrides: () => void;
   onUpdateBlocks: (blocks: TextBlock[], overrides?: BlockOverride[]) => void;
   onApplyGlyphMap: (glyphMap: Record<string, string>) => void;
+  onDismissPuaBanner: (dismissedKey: string) => void;
+  puaAiBusy: boolean;
+  puaAiError: string | null;
   onChangeCategory: (category: DocCategory) => void;
   onPlaySentence: (sentenceIndex: number) => void;
   onTogglePlay: () => void;
@@ -206,6 +209,9 @@ export function ReaderView({
   onDismissUnmatchedOverrides,
   onUpdateBlocks,
   onApplyGlyphMap,
+  onDismissPuaBanner,
+  puaAiBusy,
+  puaAiError,
   onChangeCategory,
   onPlaySentence,
   onTogglePlay,
@@ -316,13 +322,30 @@ export function ReaderView({
   const puaGlyphs = useMemo(() => collectPuaGlyphs(doc.blocks), [doc.blocks]);
   const puaSummary = useMemo(() => {
     let total = 0;
+    let unmappedTotal = 0;
     let mapped = 0;
+    let suggested = 0;
+    const unmappedCodes: string[] = [];
     for (const g of puaGlyphs) {
       total += g.count;
-      if (doc.glyphMap?.[g.char]?.trim()) mapped++;
+      if (doc.glyphMap?.[g.char]?.trim()) {
+        mapped++;
+      } else {
+        unmappedTotal += g.count;
+        unmappedCodes.push(g.codePoint);
+        if (doc.glyphSuggestions?.[g.char]?.best) suggested++;
+      }
     }
-    return { total, mapped, unmapped: puaGlyphs.length - mapped };
-  }, [puaGlyphs, doc.glyphMap]);
+    unmappedCodes.sort();
+    return {
+      total,
+      unmappedTotal,
+      mapped,
+      unmapped: puaGlyphs.length - mapped,
+      suggested,
+      unmappedKey: unmappedCodes.join(','),
+    };
+  }, [puaGlyphs, doc.glyphMap, doc.glyphSuggestions]);
   const reviewIdSet = useMemo(() => new Set(reviewQueue.map((b) => b.id)), [reviewQueue]);
   const judgmentReviewQueue = useMemo(
     () => reviewQueue.filter((b) => getBlockFlagGroup(b) === 'judgment'),
@@ -1009,27 +1032,87 @@ export function ReaderView({
         </div>
       )}
 
-      {puaGlyphs.length > 0 && (
-        <div className="reader-toolbar-sub">
-          <div
-            className={`alert ${puaSummary.unmapped > 0 ? 'alert-warn' : 'alert-info'} pua-banner`}
-            role="status"
-          >
-            <span>
-              {puaSummary.unmapped > 0
-                ? `偵測到 ${puaGlyphs.length} 種造字（共 ${puaSummary.total} 處，尚餘 ${puaSummary.unmapped} 種未對映；朗讀時將先略過未對映字元）`
-                : `已套用 ${puaSummary.mapped} / ${puaGlyphs.length} 種造字對映（共 ${puaSummary.total} 處）`}
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setPuaOpen(true)}
-            >
-              {puaSummary.unmapped > 0 ? '查看並替換' : '修改造字對映'}
-            </button>
+      {puaGlyphs.length > 0 &&
+        (puaSummary.unmapped === 0 || doc.puaBannerDismissedKey !== puaSummary.unmappedKey) && (
+          <div className="reader-toolbar-sub">
+            {puaSummary.unmapped === 0 ? (
+              <div className="alert alert-info pua-banner" role="status">
+                <span>
+                  已套用 {puaSummary.mapped} / {puaGlyphs.length} 種造字對映（共 {puaSummary.total} 處）
+                </span>
+                <button type="button" className="btn btn-sm" onClick={() => setPuaOpen(true)}>
+                  修改造字對映
+                </button>
+              </div>
+            ) : !aiAssistEnabled ? (
+              <div className="alert alert-error pua-banner pua-banner--strong" role="alert">
+                <span>
+                  <strong>提醒：</strong>偵測到 {puaSummary.unmapped} 種造字（共 {puaSummary.unmappedTotal} 處）尚未填入。若不填上，朗讀遇到這些造字時會轉成空白。
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setPuaOpen(true)}
+                >
+                  查看並替換
+                </button>
+              </div>
+            ) : puaAiBusy && puaSummary.suggested === 0 ? (
+              <div className="alert alert-info pua-banner" role="status">
+                <span>
+                  偵測到 {puaSummary.unmapped} 種造字，AI 正在背景辨識預填中（不影響閱讀）…
+                </span>
+                <div className="pua-banner-actions">
+                  <button type="button" className="btn btn-sm" onClick={() => setPuaOpen(true)}>
+                    查看
+                  </button>
+                </div>
+              </div>
+            ) : puaSummary.suggested > 0 ? (
+              <div className="alert alert-info pua-banner" role="status">
+                <span>
+                  AI 已在背景預填 {puaSummary.suggested} / {puaSummary.unmapped} 種造字，請查看確認後套用
+                </span>
+                <div className="pua-banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setPuaOpen(true)}
+                  >
+                    查看
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => onDismissPuaBanner(puaSummary.unmappedKey)}
+                  >
+                    忽略
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="alert alert-warn pua-banner" role="status">
+                <span>
+                  偵測到 {puaSummary.unmapped} 種造字未對映（
+                  {puaAiError ? 'AI 背景辨識暫時失敗' : '朗讀遇到這些造字時會轉成空白'}
+                  ）
+                </span>
+                <div className="pua-banner-actions">
+                  <button type="button" className="btn btn-sm" onClick={() => setPuaOpen(true)}>
+                    查看
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => onDismissPuaBanner(puaSummary.unmappedKey)}
+                  >
+                    忽略
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        )}
 
       {reviewBlock && (
         <div ref={reviewStickyRef} className="review-bar-sticky">

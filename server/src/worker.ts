@@ -11,6 +11,8 @@ export interface WorkerEnv {
   GCP_SA_KEY_JSON?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  GEMINI_VISION_MODEL?: string;
+  GEMINI_VISION_FALLBACK_MODEL?: string;
   TTS_LIMIT_WAVENET?: string;
   TTS_LIMIT_NEURAL2?: string;
   TTS_LIMIT_CHIRP3_HD?: string;
@@ -56,6 +58,8 @@ export default {
       ttsClient: getTtsClient(env.GCP_SA_KEY_JSON),
       geminiApiKey: env.GEMINI_API_KEY?.trim() || undefined,
       geminiModel: env.GEMINI_MODEL?.trim() || undefined,
+      geminiVisionModel: env.GEMINI_VISION_MODEL?.trim() || undefined,
+      geminiVisionFallbackModel: env.GEMINI_VISION_FALLBACK_MODEL?.trim() || undefined,
     });
 
     return app.fetch(request);

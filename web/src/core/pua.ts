@@ -123,15 +123,75 @@ export function applyGlyphMapToBlocks(
 }
 
 /**
- * 在瀏覽器端使用 pdf.js 將每個唯一 PUA 字元於首次出現頁面裁切為清晰 PNG 縮圖（data URL）。
- * 依頁碼分批渲染，每個出現頁面僅繪製一次，並在 finally 釋放 pdfDoc。
+ * 建立送給視覺 AI 的編號上下文範例：
+ * - 目標造字清單中每個字元對應唯一 `【#N】`，同一句內若有多個造字亦會逐一標號。
+ * - 若鄰近造字已在使用者 `glyphMap` 中對映，直接代入已確認字元以提供乾淨語境。
  */
-export async function renderPuaGlyphThumbnails(
+export function buildNumberedPuaContexts(
+  blocks: readonly TextBlock[],
+  targetGlyphs: readonly PuaGlyphInfo[],
+  glyphMap?: Record<string, string>,
+  options?: { contextRadius?: number; maxSamples?: number }
+): Array<{ num: number; samples: string[] }> {
+  const charToNum = new Map<string, number>();
+  targetGlyphs.forEach((g, idx) => charToNum.set(g.char, idx + 1));
+
+  const radius = options?.contextRadius ?? 10;
+  const maxSamples = options?.maxSamples ?? 2;
+  const samplesByChar = new Map<string, string[]>();
+  for (const g of targetGlyphs) samplesByChar.set(g.char, []);
+
+  const annotate = (raw: string): string => {
+    let out = '';
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      const cp = ch.codePointAt(0) ?? 0;
+      if (cp >= 0xe000 && cp <= 0xf8ff) {
+        const num = charToNum.get(ch);
+        if (num !== undefined) {
+          out += `【#${num}】`;
+        } else {
+          const mapped = glyphMap?.[ch]?.trim();
+          out += mapped || '□';
+        }
+      } else if (!/\s/.test(ch)) {
+        out += ch;
+      }
+    }
+    return out;
+  };
+
+  for (const block of blocks) {
+    const src = block.rawText ?? block.text;
+    if (!PUA_CHAR_RE.test(src)) continue;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      const num = charToNum.get(ch);
+      if (num === undefined) continue;
+      const list = samplesByChar.get(ch)!;
+      if (list.length >= maxSamples) continue;
+
+      const before = annotate(src.slice(Math.max(0, i - radius), i));
+      const after = annotate(src.slice(i + 1, Math.min(src.length, i + radius + 1)));
+      const snippet = `${before}【#${num}】${after}`.slice(0, 80);
+      if (!list.includes(snippet)) {
+        list.push(snippet);
+      }
+    }
+  }
+
+  return targetGlyphs.map((g, idx) => ({
+    num: idx + 1,
+    samples: samplesByChar.get(g.char) ?? [],
+  }));
+}
+
+async function renderPageGlyphCanvases(
   buffer: ArrayBuffer,
   glyphs: readonly PuaGlyphInfo[],
-  options?: { thumbSize?: number; renderScale?: number }
-): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
+  options: { thumbSize: number; renderScale: number; pad: number }
+): Promise<Map<string, HTMLCanvasElement>> {
+  const result = new Map<string, HTMLCanvasElement>();
   if (typeof document === 'undefined' || glyphs.length === 0) return result;
 
   const byPage = new Map<number, PuaGlyphInfo[]>();
@@ -143,8 +203,7 @@ export async function renderPuaGlyphThumbnails(
   }
   if (byPage.size === 0) return result;
 
-  const thumbSize = options?.thumbSize ?? 48;
-  const renderScale = options?.renderScale ?? 3;
+  const { thumbSize, renderScale, pad } = options;
 
   const pdfjs = await import('pdfjs-dist');
   const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
@@ -199,12 +258,6 @@ export async function renderPuaGlyphThumbnails(
       pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
       await page.render({ canvasContext: pageCtx, viewport }).promise;
 
-      const cropCanvas = document.createElement('canvas');
-      cropCanvas.width = thumbSize;
-      cropCanvas.height = thumbSize;
-      const cropCtx = cropCanvas.getContext('2d');
-      if (!cropCtx) continue;
-
       for (const g of targets) {
         const pt = coords.get(g.char);
         if (!pt) continue;
@@ -220,9 +273,13 @@ export async function renderPuaGlyphThumbnails(
         const sh = Math.min(pageCanvas.height - sy, box);
         if (sw <= 1 || sh <= 1) continue;
 
+        const cropCanvas = document.createElement('canvas');
+        cropCanvas.width = thumbSize;
+        cropCanvas.height = thumbSize;
+        const cropCtx = cropCanvas.getContext('2d');
+        if (!cropCtx) continue;
         cropCtx.fillStyle = '#FFFFFF';
         cropCtx.fillRect(0, 0, thumbSize, thumbSize);
-        const pad = 4;
         cropCtx.drawImage(
           pageCanvas,
           sx,
@@ -234,7 +291,7 @@ export async function renderPuaGlyphThumbnails(
           thumbSize - pad * 2,
           thumbSize - pad * 2
         );
-        result.set(g.char, cropCanvas.toDataURL('image/png'));
+        result.set(g.char, cropCanvas);
       }
     }
   } finally {
@@ -242,4 +299,85 @@ export async function renderPuaGlyphThumbnails(
   }
 
   return result;
+}
+
+/**
+ * 在瀏覽器端使用 pdf.js 將每個唯一 PUA 字元於首次出現頁面裁切為清晰 PNG 縮圖（data URL）。
+ * 依頁碼分批渲染，每個出現頁面僅繪製一次，並在 finally 釋放 pdfDoc。
+ */
+export async function renderPuaGlyphThumbnails(
+  buffer: ArrayBuffer,
+  glyphs: readonly PuaGlyphInfo[],
+  options?: { thumbSize?: number; renderScale?: number }
+): Promise<Map<string, string>> {
+  const canvases = await renderPageGlyphCanvases(buffer, glyphs, {
+    thumbSize: options?.thumbSize ?? 48,
+    renderScale: options?.renderScale ?? 3,
+    pad: 4,
+  });
+  const result = new Map<string, string>();
+  for (const [ch, canvas] of canvases) {
+    result.set(ch, canvas.toDataURL('image/png'));
+  }
+  return result;
+}
+
+/**
+ * 將最多 20 個待辨識 PUA 造字繪製為帶編號（#1..#N）的 5 欄 PNG 拼圖（供視覺 AI 一次辨識）。
+ */
+export async function renderPuaContactSheet(
+  buffer: ArrayBuffer,
+  glyphs: readonly PuaGlyphInfo[]
+): Promise<{ base64: string; mimeType: 'image/png' } | null> {
+  if (typeof document === 'undefined' || glyphs.length === 0) return null;
+  const thumbSize = 96;
+  const canvases = await renderPageGlyphCanvases(buffer, glyphs, {
+    thumbSize,
+    renderScale: 4,
+    pad: 6,
+  });
+  if (canvases.size === 0) return null;
+
+  const cols = Math.min(5, glyphs.length);
+  const rows = Math.ceil(glyphs.length / cols);
+  const cellW = 116;
+  const cellH = 134;
+  const outer = 8;
+
+  const sheet = document.createElement('canvas');
+  sheet.width = cols * cellW + outer * 2;
+  sheet.height = rows * cellH + outer * 2;
+  const ctx = sheet.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#F5F5F5';
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+  ctx.font = 'bold 18px ui-sans-serif, system-ui, sans-serif';
+  ctx.textBaseline = 'top';
+
+  glyphs.forEach((g, idx) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    const ox = outer + c * cellW;
+    const oy = outer + r * cellH;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(ox + 2, oy + 2, cellW - 4, cellH - 4);
+    ctx.strokeStyle = '#B4B4B4';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(ox + 2, oy + 2, cellW - 4, cellH - 4);
+
+    ctx.fillStyle = '#1E3C78';
+    ctx.fillText(`#${idx + 1}`, ox + 10, oy + 7);
+
+    const crop = canvases.get(g.char);
+    if (crop) {
+      ctx.drawImage(crop, ox + (cellW - thumbSize) / 2, oy + 30);
+    }
+  });
+
+  const dataUrl = sheet.toDataURL('image/png');
+  const base64 = dataUrl.split(',', 2)[1] ?? '';
+  if (!base64) return null;
+  return { base64, mimeType: 'image/png' };
 }

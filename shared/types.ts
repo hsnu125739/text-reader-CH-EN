@@ -155,6 +155,11 @@ export interface UnmatchedOverride {
   text: string;
 }
 
+export interface PuaGlyphSuggestion {
+  best: string;
+  alts: string[];
+}
+
 export interface DocumentAnalysis {
   pipelineVersion: number;
   categorySource: 'ai' | 'fingerprint' | 'user' | 'default';
@@ -267,6 +272,10 @@ export interface DocumentRecord {
   skippedImagePages?: number[];
   /** 使用者確認的 PUA 私用區造字對映表（key: 單一 PUA 字元，value: 目標文字） */
   glyphMap?: Record<string, string>;
+  /** AI 背景辨識的 PUA 造字預填建議（key: 單一 PUA 字元，未經確認不直接覆寫原文） */
+  glyphSuggestions?: Record<string, PuaGlyphSuggestion>;
+  /** 使用者按「忽略」時的未對映 PUA 碼位簽章；出現新造字時自動重新提示 */
+  puaBannerDismissedKey?: string;
   /** 確定性特徵偵測結果（可並存） */
   features?: FeatureId[];
   /** 關聯之本機原始檔儲存 ID（IndexedDB sources store） */
