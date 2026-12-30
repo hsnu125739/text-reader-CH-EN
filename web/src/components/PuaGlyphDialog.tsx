@@ -142,8 +142,10 @@ export function PuaGlyphDialog({
                 <div className="pua-glyph-head">
                   <code>{g.codePoint}</code>
                   <span className="badge">{g.count} 次</span>
-                  {!isConfirmed && suggestion?.best && (
-                    <span className="badge pua-ai-badge">AI 預填</span>
+                  {suggestion?.best && (!isConfirmed || doc.glyphMap?.[g.char] === suggestion.best) && (
+                    <span className="badge pua-ai-badge">
+                      {isConfirmed ? 'AI 套用' : 'AI 預填'}
+                    </span>
                   )}
                   {g.firstPage !== undefined && (
                     <span className="hint-text">首見 p.{g.firstPage}</span>

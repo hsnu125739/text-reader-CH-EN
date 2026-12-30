@@ -439,16 +439,23 @@ export function App() {
 
   const handleApplyGlyphMap = async (glyphMap: Record<string, string>) => {
     if (!activeDoc) return;
+    const isRevert = Object.values(glyphMap).every((v) => !v.trim());
     const rawNext = applyGlyphMapToDocument(
       activeDoc,
       glyphMap,
       settings.mixedLangMode,
       settings.readingOptions,
     );
-    const allGlyphs = collectPuaGlyphs(rawNext.blocks);
-    const hasUnmapped = allGlyphs.some((g) => !rawNext.glyphMap?.[g.char]?.trim());
     const nextDoc: DocumentRecord = { ...rawNext };
-    if (!hasUnmapped) delete nextDoc.puaBannerDismissedKey;
+    if (isRevert) {
+      nextDoc.puaAutoPaused = true;
+      delete nextDoc.puaBannerDismissedKey;
+    } else {
+      delete nextDoc.puaAutoPaused;
+      const allGlyphs = collectPuaGlyphs(nextDoc.blocks);
+      const hasUnmapped = allGlyphs.some((g) => !nextDoc.glyphMap?.[g.char]?.trim());
+      if (!hasUnmapped) delete nextDoc.puaBannerDismissedKey;
+    }
     commitActiveDoc(nextDoc);
     await saveDocument(nextDoc);
   };
@@ -463,26 +470,53 @@ export function App() {
     await saveDocument(nextDoc);
   };
 
-  // 開啟 AI 選項時，在背景非同步辨識尚未對映且尚未嘗試過的 PUA 造字（僅預填，不覆寫原文）
+  // 開啟 AI 選項時，在背景辨識 PUA 造字並自動套用（不覆蓋使用者已確認的對映；有誤可隨時修改或還原）
   useEffect(() => {
     if (
       !unlocked ||
       !settings.aiAssistEnabled ||
       !activeDoc ||
       activeDoc.sourceFormat !== 'pdf' ||
+      activeDoc.puaAutoPaused ||
       puaAiBusyRef.current
     ) {
       return;
     }
 
     const docId = activeDoc.id;
+    const allGlyphs = collectPuaGlyphs(activeDoc.blocks);
+    if (allGlyphs.length === 0) return;
+
+    // 若本機已有先前快取的 AI 建議但尚未套用，直接套用（零 API 消耗）
+    const unappliedSuggestions = allGlyphs.filter(
+      (g) =>
+        !activeDoc.glyphMap?.[g.char]?.trim() &&
+        Boolean(activeDoc.glyphSuggestions?.[g.char]?.best),
+    );
+    if (unappliedSuggestions.length > 0) {
+      const mergedMap: Record<string, string> = { ...(activeDoc.glyphMap ?? {}) };
+      for (const g of unappliedSuggestions) {
+        const best = activeDoc.glyphSuggestions?.[g.char]?.best;
+        if (best) mergedMap[g.char] = best;
+      }
+      const applied = applyGlyphMapToDocument(
+        activeDoc,
+        mergedMap,
+        settingsRef.current.mixedLangMode,
+        settingsRef.current.readingOptions,
+      );
+      commitActiveDoc(applied);
+      void saveDocument(applied);
+      return;
+    }
+
     let attempted = puaAttemptedRef.current.get(docId);
     if (!attempted) {
       attempted = new Set<string>();
       puaAttemptedRef.current.set(docId, attempted);
     }
 
-    const todo = collectPuaGlyphs(activeDoc.blocks).filter(
+    const todo = allGlyphs.filter(
       (g) =>
         !activeDoc.glyphMap?.[g.char]?.trim() &&
         !activeDoc.glyphSuggestions?.[g.char] &&
@@ -532,10 +566,22 @@ export function App() {
           ...(fresh.glyphSuggestions ?? {}),
           ...collected,
         };
-        const nextDoc: DocumentRecord = {
+        const mergedMap: Record<string, string> = { ...(fresh.glyphMap ?? {}) };
+        for (const [ch, sug] of Object.entries(collected)) {
+          if (!mergedMap[ch]?.trim()) mergedMap[ch] = sug.best;
+        }
+        const withSuggestions: DocumentRecord = {
           ...fresh,
           glyphSuggestions: mergedSuggestions,
         };
+        const nextDoc = fresh.puaAutoPaused
+          ? withSuggestions
+          : applyGlyphMapToDocument(
+              withSuggestions,
+              mergedMap,
+              settingsRef.current.mixedLangMode,
+              settingsRef.current.readingOptions,
+            );
         commitActiveDoc(nextDoc);
         await saveDocument(nextDoc);
         void refreshQuota();
@@ -543,7 +589,7 @@ export function App() {
         if (activeDocIdRef.current === docId) {
           setPuaAiError({
             docId,
-            message: err instanceof Error ? err.message : 'AI 造字預填失敗',
+            message: err instanceof Error ? err.message : 'AI 造字辨識失敗',
           });
         }
       } finally {

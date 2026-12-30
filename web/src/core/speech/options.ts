@@ -142,13 +142,13 @@ export const READING_OPTIONS: readonly ReadingOption[] = [
   {
     id: 'reading.preset',
     label: '朗讀範圍',
-    hint: '切換完整朗讀、精讀（略過圖表說明、旁註、註腳、程式碼）或速覽（僅唸標題）',
+    hint: '切換完整朗讀、精讀（略過圖表、附註、程式碼）或速覽（僅標題）',
     type: 'select',
     placement: 'reader-common',
     default: 'full',
     choices: [
       { value: 'full', label: '完整' },
-      { value: 'focused', label: '精讀（略過圖表、旁註、註腳、程式碼）' },
+      { value: 'focused', label: '精讀（略過圖表、附註、程式碼）' },
       { value: 'skim', label: '速覽（僅標題）' },
     ],
     appliesWhen: () => true,

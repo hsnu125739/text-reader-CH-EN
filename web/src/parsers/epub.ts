@@ -224,6 +224,61 @@ export async function getEpubChapterCount(buffer: ArrayBuffer): Promise<number> 
     .filter((id): id is string => Boolean(id)).length;
 }
 
+const STRIP_NON_TEXT_RE = /<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>|<[^>]+>|\s+/gi;
+
+/**
+ * 快速估算 EPUB 每個 spine 章節的純文字字數（不建立 DOM），供動態預算切段使用。
+ */
+export async function getEpubChapterCharCounts(buffer: ArrayBuffer): Promise<number[]> {
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(buffer);
+  } catch {
+    throw new Error('無法解壓縮此 EPUB 檔案，檔案可能已損毀或格式不正確。');
+  }
+  if (await detectDrm(zip)) throw new Error(DRM_ERROR);
+  const containerFile = zip.file('META-INF/container.xml');
+  if (!containerFile) {
+    if (zip.file('META-INF/rights.xml')) throw new Error(DRM_ERROR);
+    throw new Error('無效的 EPUB 檔案：缺少 META-INF/container.xml。');
+  }
+  const containerDoc = parseXml(await containerFile.async('string'));
+  const opfPath = getElementsByLocalName(containerDoc, 'rootfile')[0]?.getAttribute('full-path')?.trim();
+  if (!opfPath) throw new Error('無效的 EPUB 檔案：找不到 OPF 目錄定義。');
+  const opfFile = zip.file(opfPath);
+  if (!opfFile) throw new Error(`找不到 EPUB 檔案內容：${opfPath}`);
+  const opfDoc = parseXml(await opfFile.async('string'));
+  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+
+  const manifest = new Map<string, string>();
+  for (const item of getElementsByLocalName(opfDoc, 'item')) {
+    const id = item.getAttribute('id');
+    const href = item.getAttribute('href');
+    if (id && href) manifest.set(id, href);
+  }
+
+  const spineRefs = getElementsByLocalName(opfDoc, 'itemref')
+    .map((el) => el.getAttribute('idref'))
+    .filter((id): id is string => Boolean(id));
+
+  const counts: number[] = [];
+  for (const idref of spineRefs) {
+    const href = manifest.get(idref);
+    if (!href) {
+      counts.push(0);
+      continue;
+    }
+    const file = zip.file(resolveZipPath(opfDir, href));
+    if (!file) {
+      counts.push(0);
+      continue;
+    }
+    const raw = await file.async('string');
+    counts.push(raw.replace(STRIP_NON_TEXT_RE, '').length);
+  }
+  return counts;
+}
+
 /**
  * 解析 `.epub` 電子書：
  * - 偵測 `META-INF/encryption.xml` 非字型加密內容並回報 DRM 友善錯誤

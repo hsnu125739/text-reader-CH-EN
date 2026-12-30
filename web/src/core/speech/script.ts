@@ -24,7 +24,7 @@ import {
   TRAILING_DASH_CITATION_RE,
 } from '../cleaner';
 import { getEffectiveCategory } from '../rule-registry';
-import { PUA_CHAR_RE, stripPuaChars } from '../pua';
+import { PUA_CHAR_RE, PUA_RUN_RE } from '../pua';
 import { applyReplaceLexiconToText, scanLexiconSpans } from './lexicon';
 import { scanNormalizerSpans } from './normalizer';
 import {
@@ -377,6 +377,32 @@ export function annotateText(
   return resolveNonOverlappingSpans(active);
 }
 
+const PUA_PAUSE_TIME = '300ms';
+
+function expandPuaToBreaks(nodes: readonly SsmlNode[]): SsmlNode[] {
+  const out: SsmlNode[] = [];
+  for (const node of nodes) {
+    if (node.type !== 'text' || !PUA_CHAR_RE.test(node.text)) {
+      out.push(node);
+      continue;
+    }
+    let lastIndex = 0;
+    PUA_RUN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = PUA_RUN_RE.exec(node.text)) !== null) {
+      if (m.index > lastIndex) {
+        out.push({ type: 'text', text: node.text.slice(lastIndex, m.index) });
+      }
+      out.push({ type: 'break', time: PUA_PAUSE_TIME });
+      lastIndex = m.index + m[0].length;
+    }
+    if (lastIndex < node.text.length) {
+      out.push({ type: 'text', text: node.text.slice(lastIndex) });
+    }
+  }
+  return out;
+}
+
 function normalizeInlineSsmlNodes(
   rawNodes: readonly SsmlNode[],
   collapseAllWhitespace: boolean
@@ -646,12 +672,13 @@ export function renderSentenceScript(
   }
 
   let spoken = chunks.join('');
+  const hasUnmappedPua = PUA_CHAR_RE.test(spoken);
+  if (hasUnmappedPua) {
+    spoken = spoken.replace(PUA_RUN_RE, ' ');
+  }
   spoken = droppedCitation
     ? spoken.replace(/\s{2,}/g, ' ').trim()
     : spoken.replace(/[ \t]{2,}/g, ' ').trim();
-  if (PUA_CHAR_RE.test(spoken)) {
-    spoken = stripPuaChars(spoken).replace(/[ \t]{2,}/g, ' ').trim();
-  }
 
   if (!hasSpeakableContent(spoken)) {
     return {
@@ -681,11 +708,10 @@ export function renderSentenceScript(
     prosody = { ...prosody, afterBreak: undefined, blockEndBreak: '900ms' };
   }
 
-  const inlineContent: string | readonly SsmlNode[] = hasRichSsmlNodes
-    ? normalizeInlineSsmlNodes(rawInlineNodes, droppedCitation).map((n) =>
-        n.type === 'text' ? { ...n, text: stripPuaChars(n.text) } : n
-      )
-    : spoken;
+  const inlineContent: string | readonly SsmlNode[] =
+    hasRichSsmlNodes || hasUnmappedPua
+      ? expandPuaToBreaks(normalizeInlineSsmlNodes(rawInlineNodes, droppedCitation))
+      : spoken;
   const ssmlNodes = buildRoleSsmlNodes(inlineContent, prosody, sentence.isBlockEnd);
   const billableChars = ssmlEnabled
     ? serializeSsml(ssmlNodes, tier).length

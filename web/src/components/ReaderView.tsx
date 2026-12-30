@@ -237,6 +237,7 @@ export function ReaderView({
   const [puaOpen, setPuaOpen] = useState(false);
   const [expandedSkipped, setExpandedSkipped] = useState<Set<string>>(() => new Set());
   const [autoFollow, setAutoFollow] = useState(true);
+  const [nearBottom, setNearBottom] = useState(false);
   const [renderWindow, setRenderWindow] = useState<{ docId: string; start: number; end: number }>(() => {
     const startIdx = (() => {
       const s = doc.sentences[playerState.currentIndex];
@@ -263,7 +264,9 @@ export function ReaderView({
   const reviewBarHeightRef = useRef(0);
   const autoAttemptedDocsRef = useRef(new Set<string>());
   const lastAutoBlockRef = useRef(new Map<string, number>());
+  const lastAutoAiStartRef = useRef(new Map<string, number>());
   const autoChunkRequestedRef = useRef(new Set<string>());
+  const bottomSentinelRef = useRef<HTMLDivElement>(null);
   const reuploadInputRef = useRef<HTMLInputElement>(null);
   const prevWideRef = useRef(isWide);
 
@@ -324,26 +327,35 @@ export function ReaderView({
     let total = 0;
     let unmappedTotal = 0;
     let mapped = 0;
+    let autoApplied = 0;
     let suggested = 0;
+    const allCodes: string[] = [];
     const unmappedCodes: string[] = [];
     for (const g of puaGlyphs) {
       total += g.count;
-      if (doc.glyphMap?.[g.char]?.trim()) {
+      allCodes.push(g.codePoint);
+      const mappedVal = doc.glyphMap?.[g.char]?.trim();
+      const sugBest = doc.glyphSuggestions?.[g.char]?.best;
+      if (mappedVal) {
         mapped++;
+        if (sugBest) autoApplied++;
       } else {
         unmappedTotal += g.count;
         unmappedCodes.push(g.codePoint);
-        if (doc.glyphSuggestions?.[g.char]?.best) suggested++;
+        if (sugBest) suggested++;
       }
     }
+    allCodes.sort();
     unmappedCodes.sort();
     return {
       total,
       unmappedTotal,
       mapped,
+      autoApplied,
       unmapped: puaGlyphs.length - mapped,
       suggested,
       unmappedKey: unmappedCodes.join(','),
+      appliedKey: `applied:${allCodes.join(',')}`,
     };
   }, [puaGlyphs, doc.glyphMap, doc.glyphSuggestions]);
   const reviewIdSet = useMemo(() => new Set(reviewQueue.map((b) => b.id)), [reviewQueue]);
@@ -499,9 +511,64 @@ export function ReaderView({
   const nextPendingChunk = pendingChunks[0] ?? null;
   const parsedChunkCount = (doc.chunks?.length ?? 0) - pendingChunks.length;
 
+  // 偵測視窗捲動靠近底部（距底部 800px 內）以驅動三層自動續載
+  useEffect(() => {
+    const sentinel = bottomSentinelRef.current;
+    if (!sentinel || mode !== 'read' || typeof IntersectionObserver === 'undefined') {
+      setNearBottom(false);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        setNearBottom(entries.some((e) => e.isIntersecting));
+      },
+      { rootMargin: '0px 0px 800px 0px' },
+    );
+    io.observe(sentinel);
+    return () => {
+      io.disconnect();
+      setNearBottom(false);
+    };
+  }, [doc.id, mode]);
+
+  // 捲動靠近底部時：1) 自動展開 DOM 渲染視窗  2) 展開到底後自動續載下一內容分段
+  useEffect(() => {
+    if (!nearBottom || mode !== 'read') return;
+    if (isWindowed && visibleEnd < doc.blocks.length) {
+      setRenderWindow((prev) => ({
+        docId: doc.id,
+        start: prev.docId === doc.id ? prev.start : visibleStart,
+        end: Math.min(
+          doc.blocks.length,
+          (prev.docId === doc.id ? prev.end : visibleEnd) + RENDER_WINDOW_STEP,
+        ),
+      }));
+      return;
+    }
+    if (!nextPendingChunk || chunkBusy || missingSource || chunkError) return;
+    const key = `${doc.id}:${nextPendingChunk.index}`;
+    if (autoChunkRequestedRef.current.has(key)) return;
+    if (onLoadNextChunk()) {
+      autoChunkRequestedRef.current.add(key);
+    }
+  }, [
+    nearBottom,
+    mode,
+    doc.id,
+    doc.blocks.length,
+    isWindowed,
+    visibleStart,
+    visibleEnd,
+    nextPendingChunk,
+    chunkBusy,
+    missingSource,
+    chunkError,
+    onLoadNextChunk,
+  ]);
+
   // 播放進度靠近目前最後一句（剩餘 <= 15 句，且非剛開書尚未播放）時，自動預載下一個 pending Chunk
   useEffect(() => {
-    if (!nextPendingChunk || chunkBusy || missingSource) return;
+    if (!nextPendingChunk || chunkBusy || missingSource || chunkError) return;
     if (playerState.currentIndex === 0 && !playerState.isPlaying) return;
     const remaining = doc.sentences.length - playerState.currentIndex;
     if (remaining > 15) return;
@@ -518,24 +585,32 @@ export function ReaderView({
     nextPendingChunk,
     chunkBusy,
     missingSource,
+    chunkError,
     onLoadNextChunk,
   ]);
 
-  // 播放進度確實往後推進且接近未整理區段（後方 10 個區塊內）時，自動續跑下一安全視窗（不往回掃、不連鎖觸發）
+  // 播放進度或捲動靠近未整理區段時，自動續跑下一安全 Decision AI 視窗（去重防連鎖／防失敗重打）
   useEffect(() => {
     if (!aiAssistEnabled || !doc.aiAutoRan || doc.aiAutoPaused || aiBusy || nextAiAction.mode === 'done') {
       return;
     }
-    if (
-      nextAiAction.startBlockIndex < currentBlockIndex ||
-      nextAiAction.startBlockIndex > currentBlockIndex + 10
-    ) {
-      return;
-    }
-    const lastBlock = lastAutoBlockRef.current.get(doc.id);
-    if (lastBlock !== undefined && currentBlockIndex <= lastBlock) return;
+    const playbackNear =
+      nextAiAction.startBlockIndex >= currentBlockIndex &&
+      nextAiAction.startBlockIndex <= currentBlockIndex + 10 &&
+      (() => {
+        const lastBlock = lastAutoBlockRef.current.get(doc.id);
+        return lastBlock === undefined || currentBlockIndex > lastBlock;
+      })();
+    const scrollNear =
+      nearBottom &&
+      mode === 'read' &&
+      nextAiAction.startBlockIndex <= visibleEnd + 15 &&
+      lastAutoAiStartRef.current.get(doc.id) !== nextAiAction.startBlockIndex;
+
+    if (!playbackNear && !scrollNear) return;
     if (onAiClean({ auto: true, fromBlockIndex: nextAiAction.startBlockIndex })) {
-      lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
+      lastAutoAiStartRef.current.set(doc.id, nextAiAction.startBlockIndex);
+      if (playbackNear) lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
     }
   }, [
     aiAssistEnabled,
@@ -545,6 +620,9 @@ export function ReaderView({
     aiBusy,
     nextAiAction,
     currentBlockIndex,
+    nearBottom,
+    mode,
+    visibleEnd,
     onAiClean,
   ]);
 
@@ -1033,21 +1111,36 @@ export function ReaderView({
       )}
 
       {puaGlyphs.length > 0 &&
-        (puaSummary.unmapped === 0 || doc.puaBannerDismissedKey !== puaSummary.unmappedKey) && (
+        (puaSummary.unmapped === 0
+          ? doc.puaBannerDismissedKey !== puaSummary.appliedKey
+          : doc.puaBannerDismissedKey !== puaSummary.unmappedKey) && (
           <div className="reader-toolbar-sub">
             {puaSummary.unmapped === 0 ? (
               <div className="alert alert-info pua-banner" role="status">
                 <span>
-                  已套用 {puaSummary.mapped} / {puaGlyphs.length} 種造字對映（共 {puaSummary.total} 處）
+                  {aiAssistEnabled && puaSummary.autoApplied > 0
+                    ? `AI 已自動套用 ${puaSummary.autoApplied} / ${puaGlyphs.length} 種造字（共 ${puaSummary.total} 處），若有誤可隨時修改`
+                    : `已套用 ${puaSummary.mapped} / ${puaGlyphs.length} 種造字對映（共 ${puaSummary.total} 處）`}
                 </span>
-                <button type="button" className="btn btn-sm" onClick={() => setPuaOpen(true)}>
-                  修改造字對映
-                </button>
+                <div className="pua-banner-actions">
+                  <button type="button" className="btn btn-sm" onClick={() => setPuaOpen(true)}>
+                    {aiAssistEnabled && puaSummary.autoApplied > 0 ? '查看／修改' : '修改造字對映'}
+                  </button>
+                  {aiAssistEnabled && puaSummary.autoApplied > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => onDismissPuaBanner(puaSummary.appliedKey)}
+                    >
+                      忽略
+                    </button>
+                  )}
+                </div>
               </div>
             ) : !aiAssistEnabled ? (
               <div className="alert alert-error pua-banner pua-banner--strong" role="alert">
                 <span>
-                  <strong>提醒：</strong>偵測到 {puaSummary.unmapped} 種造字（共 {puaSummary.unmappedTotal} 處）尚未填入。若不填上，朗讀遇到這些造字時會轉成空白。
+                  <strong>提醒：</strong>偵測到 {puaSummary.unmapped} 種造字（共 {puaSummary.unmappedTotal} 處）尚未填入。若不填上，畫面保留原字，朗讀遇到這些造字時會改以停頓帶過。
                 </span>
                 <button
                   type="button"
@@ -1094,7 +1187,7 @@ export function ReaderView({
               <div className="alert alert-warn pua-banner" role="status">
                 <span>
                   偵測到 {puaSummary.unmapped} 種造字未對映（
-                  {puaAiError ? 'AI 背景辨識暫時失敗' : '朗讀遇到這些造字時會轉成空白'}
+                  {puaAiError ? 'AI 背景辨識暫時失敗' : '畫面保留原字，朗讀時會改以停頓帶過'}
                   ）
                 </span>
                 <div className="pua-banner-actions">
@@ -1765,23 +1858,28 @@ export function ReaderView({
                 style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
               >
                 <span className="field-hint" style={{ margin: 0 }}>
-                  已載入 {parsedChunkCount} / {doc.chunks?.length ?? 0} 段
+                  {chunkBusy
+                    ? `正在自動載入下一段（${nextPendingChunk.label}）…`
+                    : `已載入 ${parsedChunkCount} / ${doc.chunks?.length ?? 0} 段・捲動或朗讀到底將自動載入`}
                   {!saveSourceLocally
                     ? '・未保存原始檔，重開頁面後需重新上傳同一檔案才能載入後續內容'
                     : ''}
                 </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={chunkBusy}
-                  onClick={() => onLoadNextChunk()}
-                >
-                  {chunkBusy ? '載入中…' : `載入下一段（${nextPendingChunk.label}）`}
-                </button>
+                {chunkError && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={chunkBusy}
+                    onClick={() => onLoadNextChunk()}
+                  >
+                    重試載入下一段
+                  </button>
+                )}
               </div>
             )}
           </section>
         )}
+        <div ref={bottomSentinelRef} aria-hidden="true" style={{ height: 1 }} />
       </article>
       )}
 

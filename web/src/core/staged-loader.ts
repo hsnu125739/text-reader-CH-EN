@@ -1,9 +1,12 @@
 import type { DocChunkMeta, DocumentRecord } from '@reader/shared';
 import { getSourceByDocumentId, saveSource } from '../db/storage';
 
-// ponytail: 目前僅對 >20 頁 PDF 與 >10 章 EPUB 啟用分段解析；若日後出現數十 MB 純文字/DOCX 再擴充。
-export const PDF_STAGED_PAGE_THRESHOLD = 20;
-export const PDF_STAGED_CHUNK_PAGES = 10;
+// 依真實 20 本中文 PDF 與 6 本中文 EPUB 實測反推（單段目標 <= ~1 MB JSON）：
+// - PDF：19/20 本在 100 頁內皆 <= 0.95 MB、桌機 <= 1s；4091 PUA 呼叫由 11 次降為 2 次。
+// - EPUB：各書每章差異達 6 倍（123–736 KB/章），改以純文字 150K 字動態切段。
+export const PDF_STAGED_PAGE_THRESHOLD = 100;
+export const PDF_STAGED_CHUNK_PAGES = 100;
+export const EPUB_STAGED_CHAR_BUDGET = 150_000;
 export const EPUB_STAGED_CHAPTER_THRESHOLD = 10;
 
 const rawBufferCache = new Map<string, ArrayBuffer>();
@@ -35,7 +38,65 @@ export async function computeSha256Hex(data: ArrayBuffer | Uint8Array): Promise<
 }
 
 /**
- * 依總頁數／總章數建立分段解析清單（Chunk 0 為已解析，其餘標為 pending）。
+ * 依 EPUB 各章純文字字數與預算動態切分章節區間（1-based 含端點）。
+ * - 每段至少包含 1 章（避免單章超預算時卡死）。
+ * - 空章（封面／版權／短目錄）會自動併入鄰近區間，不會浪費成獨立分段。
+ */
+export function planEpubRanges(
+  chapterCharCounts: readonly number[],
+  charBudget: number = EPUB_STAGED_CHAR_BUDGET
+): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let start = 1;
+  let accChars = 0;
+
+  for (let i = 0; i < chapterCharCounts.length; i++) {
+    const chNum = i + 1;
+    const chChars = Math.max(0, chapterCharCounts[i]);
+    if (accChars > 0 && accChars + chChars > charBudget) {
+      ranges.push({ start, end: chNum - 1 });
+      start = chNum;
+      accChars = chChars;
+    } else {
+      accChars += chChars;
+    }
+  }
+  if (chapterCharCounts.length > 0 && start <= chapterCharCounts.length) {
+    ranges.push({ start, end: chapterCharCounts.length });
+  }
+  return ranges;
+}
+
+/**
+ * 依明確的頁碼／章節區間建立分段解析清單（Chunk 0 為已解析，其餘標為 pending）。
+ */
+export function buildChunkMetasFromRanges(
+  format: 'pdf' | 'epub',
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+  firstChunkStats: { blockCount: number; sentenceCount: number }
+): DocChunkMeta[] {
+  return ranges.map((range, index) => {
+    const unit = format === 'epub' ? '章' : '頁';
+    const label =
+      range.start === range.end
+        ? `第 ${range.start} ${unit}`
+        : `第 ${range.start}–${range.end} ${unit}`;
+    const isFirst = index === 0;
+    return {
+      index,
+      label,
+      pageStart: range.start,
+      pageEnd: range.end,
+      parseStatus: isFirst ? 'parsed' : 'pending',
+      blockCount: isFirst ? firstChunkStats.blockCount : 0,
+      sentenceCount: isFirst ? firstChunkStats.sentenceCount : 0,
+      sentenceStart: isFirst ? 0 : firstChunkStats.sentenceCount,
+    };
+  });
+}
+
+/**
+ * 依總頁數／總章數建立固定尺寸分段解析清單（Chunk 0 為已解析，其餘標為 pending）。
  */
 export function buildStagedChunkMetas(
   format: 'pdf' | 'epub',
@@ -43,30 +104,11 @@ export function buildStagedChunkMetas(
   firstChunkStats: { blockCount: number; sentenceCount: number }
 ): DocChunkMeta[] {
   const chunkSize = format === 'epub' ? 1 : PDF_STAGED_CHUNK_PAGES;
-  const metas: DocChunkMeta[] = [];
-  let index = 0;
+  const ranges: Array<{ start: number; end: number }> = [];
   for (let start = 1; start <= totalUnits; start += chunkSize) {
-    const end = Math.min(totalUnits, start + chunkSize - 1);
-    const label =
-      format === 'epub'
-        ? `第 ${start} 章`
-        : start === end
-          ? `第 ${start} 頁`
-          : `第 ${start}–${end} 頁`;
-    const isFirst = index === 0;
-    metas.push({
-      index,
-      label,
-      pageStart: start,
-      pageEnd: end,
-      parseStatus: isFirst ? 'parsed' : 'pending',
-      blockCount: isFirst ? firstChunkStats.blockCount : 0,
-      sentenceCount: isFirst ? firstChunkStats.sentenceCount : 0,
-      sentenceStart: isFirst ? 0 : firstChunkStats.sentenceCount,
-    });
-    index++;
+    ranges.push({ start, end: Math.min(totalUnits, start + chunkSize - 1) });
   }
-  return metas;
+  return buildChunkMetasFromRanges(format, ranges, firstChunkStats);
 }
 
 function readBlobArrayBuffer(blob: Blob): Promise<ArrayBuffer> {

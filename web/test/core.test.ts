@@ -46,10 +46,12 @@ import {
   toDocumentSummary,
 } from '../src/db/storage';
 import {
+  buildChunkMetasFromRanges,
   buildStagedChunkMetas,
   computeSha256Hex,
   evictRawBuffer,
   getCachedRawBuffer,
+  planEpubRanges,
   verifyAndCacheReupload,
 } from '../src/core/staged-loader';
 import { buildPdfBytes } from './pdf-builder';
@@ -1017,7 +1019,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       (o) => o.id === 'reading.preset'
     );
     expect(presetOpt?.choices?.find((c) => c.value === 'focused')?.label).toBe(
-      '精讀（略過圖表、旁註、註腳、程式碼）'
+      '精讀（略過圖表、附註、程式碼）'
     );
 
     // 3. 動態閱讀頁選項查詢：只含通用與類別專屬，文字處理與角色朗讀改由設定頁管理
@@ -2639,40 +2641,42 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
         skipped: false,
       }));
 
-    // PDF 15 頁：第一窗僅涵蓋第 1–10 頁，動態文字為「整理後十頁」
-    const pdfDoc = { ...base, sourceFormat: 'pdf' as const, blocks: makeBlocks(15) };
+    // PDF 25 頁：第一窗僅涵蓋第 1–20 頁，動態文字為「整理後二十頁」
+    const pdfDoc = { ...base, sourceFormat: 'pdf' as const, blocks: makeBlocks(25) };
     const pdfWin = selectAiWindow(pdfDoc, 0);
-    expect(pdfWin.candidates.map((c) => c.pageNumber)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    expect(describeNextAiAction(pdfDoc, 0).label).toBe('整理後十頁');
+    expect(pdfWin.candidates.map((c) => c.pageNumber)).toEqual(
+      Array.from({ length: 20 }, (_, i) => i + 1)
+    );
+    expect(describeNextAiAction(pdfDoc, 0).label).toBe('整理後二十頁');
 
-    // 標記前 10 頁完成後，剩餘 5 頁可一次完成 → 動態文字切換為「整理全文」
-    const afterTen = applyAiDecisions(
+    // 標記前 20 頁完成後，剩餘 5 頁可一次完成 → 動態文字切換為「整理全文」
+    const afterTwenty = applyAiDecisions(
       pdfDoc,
       pdfWin.candidates.map((c) => ({ id: c.id, role: 'body' as const, confidence: 0.9 })),
       'auto_per_sentence',
       { autoCheckedIds: pdfWin.autoCheckedIds }
     );
-    expect(afterTen.blocks.slice(0, 10).every((b) => b.aiChecked)).toBe(true);
-    expect(describeNextAiAction(afterTen, 0).label).toBe('整理全文');
+    expect(afterTwenty.blocks.slice(0, 20).every((b) => b.aiChecked)).toBe(true);
+    expect(describeNextAiAction(afterTwenty, 0).label).toBe('整理全文');
 
-    // 繞回前段未檢時明確標示頁碼範圍
+    // 繞回前段未檢時明確標示頁碼範圍（20 頁視窗）
     const onlyLaterDone = applyAiDecisions(
       pdfDoc,
-      pdfDoc.blocks.slice(10).map((b) => ({ id: b.id, role: 'body' as const, confidence: 0.9 })),
+      pdfDoc.blocks.slice(20).map((b) => ({ id: b.id, role: 'body' as const, confidence: 0.9 })),
       'auto_per_sentence'
     );
-    const wrapped = describeNextAiAction(onlyLaterDone, 12);
+    const wrapped = describeNextAiAction(onlyLaterDone, 22);
     expect(wrapped.label).toBe('整理全文');
-    const longWrappedDoc = { ...base, sourceFormat: 'pdf' as const, blocks: makeBlocks(20) };
+    const longWrappedDoc = { ...base, sourceFormat: 'pdf' as const, blocks: makeBlocks(35) };
     const longWrapped = describeNextAiAction(
       applyAiDecisions(
         longWrappedDoc,
-        longWrappedDoc.blocks.slice(15).map((b) => ({ id: b.id, role: 'body' as const, confidence: 0.9 })),
+        longWrappedDoc.blocks.slice(25).map((b) => ({ id: b.id, role: 'body' as const, confidence: 0.9 })),
         'auto_per_sentence'
       ),
-      18
+      30
     );
-    expect(longWrapped.label).toBe('整理第 1–10 頁');
+    expect(longWrapped.label).toBe('整理第 1–20 頁');
 
     // 只有 autoCheckedIds 時不應誤標 aiCleaned=true
     const autoOnly = applyAiDecisions(pdfDoc, [], 'auto_per_sentence', {
@@ -2811,17 +2815,28 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(reassembled.map((s) => s.id)).toEqual(['m-1-s0', 'm-70-s0', 'm-1-rep1-s0']);
   });
 
-  it('Phase 3 分段解析：長 PDF 建檔、續載 pending Chunk 與 SHA-256 重傳核對', async () => {
-    // buildStagedChunkMetas
-    const pdfMetas = buildStagedChunkMetas('pdf', 25, { blockCount: 10, sentenceCount: 20 });
+  it('Phase 3 分段解析：PDF 固定 100 頁、EPUB 動態字數預算切段與 SHA-256 重傳核對', async () => {
+    // buildStagedChunkMetas (PDF 100 頁/段)
+    const pdfMetas = buildStagedChunkMetas('pdf', 208, { blockCount: 300, sentenceCount: 1900 });
     expect(pdfMetas.map((m) => [m.label, m.parseStatus])).toEqual([
-      ['第 1–10 頁', 'parsed'],
-      ['第 11–20 頁', 'pending'],
-      ['第 21–25 頁', 'pending'],
+      ['第 1–100 頁', 'parsed'],
+      ['第 101–200 頁', 'pending'],
+      ['第 201–208 頁', 'pending'],
     ]);
 
-    // 真實 21 頁 PDF 分段匯入
-    const pages = Array.from({ length: 21 }, (_, i) => ({
+    // planEpubRanges (EPUB 動態字數預算，空章合併、單章超預算保底 1 章)
+    const epubRanges = planEpubRanges([0, 100, 60_000, 70_000, 80_000, 200_000, 10_000], 150_000);
+    expect(epubRanges).toEqual([
+      { start: 1, end: 4 },
+      { start: 5, end: 5 },
+      { start: 6, end: 6 },
+      { start: 7, end: 7 },
+    ]);
+    const epubMetas = buildChunkMetasFromRanges('epub', epubRanges, { blockCount: 50, sentenceCount: 100 });
+    expect(epubMetas.map((m) => m.label)).toEqual(['第 1–4 章', '第 5 章', '第 6 章', '第 7 章']);
+
+    // 真實 105 頁 PDF 分段匯入（1–100、101–105）
+    const pages = Array.from({ length: 105 }, (_, i) => ({
       ops: [
         {
           text: `Page ${i + 1} content paragraph for staged loading test.`,
@@ -2835,14 +2850,14 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const file = new File([bytes], 'long-book.pdf', { type: 'application/pdf' });
     const doc = await parseLocalFile(file);
 
-    expect(doc.chunks?.length).toBe(3);
-    expect(doc.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'pending', 'pending']);
+    expect(doc.chunks?.length).toBe(2);
+    expect(doc.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'pending']);
     expect(doc.sourceSha256).toBe(await computeSha256Hex(bytes));
-    expect(doc.sourceTotalUnits).toBe(21);
-    expect(doc.blocks.every((b) => (b.pageNumber ?? 0) <= 10)).toBe(true);
+    expect(doc.sourceTotalUnits).toBe(105);
+    expect(doc.blocks.every((b) => (b.pageNumber ?? 0) <= 100)).toBe(true);
     expect(getCachedRawBuffer(doc.id)).toBeDefined();
 
-    // 續載第 2 段（第 11–20 頁）：保留舊區塊 ID / 進度，新區塊前綴不撞 ID，句子 index 連續
+    // 續載第 2 段（第 101–105 頁）：保留舊區塊 ID / 進度，新區塊前綴不撞 ID，句子 index 連續
     const withProgress = { ...doc, lastSentenceIndex: 2 };
     const cachedBuf = getCachedRawBuffer(doc.id)!;
     const { doc: afterChunk1, newChunkRecord } = await loadPendingChunk(
@@ -2852,7 +2867,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       'auto_per_sentence'
     );
     expect(afterChunk1.lastSentenceIndex).toBe(2);
-    expect(afterChunk1.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'parsed', 'pending']);
+    expect(afterChunk1.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'parsed']);
     expect(newChunkRecord.blocks.every((b) => b.id.startsWith('c1-'))).toBe(true);
     expect(new Set(afterChunk1.blocks.map((b) => b.id)).size).toBe(afterChunk1.blocks.length);
     expect(afterChunk1.sentences.map((s) => s.index)).toEqual(
@@ -2874,8 +2889,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(getCachedRawBuffer(doc.id)).toBeDefined();
     evictRawBuffer(doc.id);
 
-    // 長篇純掃描 PDF（21 頁無文字層）於建檔首段仍須擋下
-    const scannedBytes = buildPdfBytes(Array.from({ length: 21 }, () => ({ ops: [] })));
+    // 長篇純掃描 PDF（105 頁無文字層）於建檔首段仍須擋下
+    const scannedBytes = buildPdfBytes(Array.from({ length: 105 }, () => ({ ops: [] })));
     const scannedFile = new File([scannedBytes], 'scanned-book.pdf', { type: 'application/pdf' });
     await expect(parseLocalFile(scannedFile)).rejects.toThrow('OCR');
   });
@@ -2909,7 +2924,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const rendered = renderSentenceScript(baseDoc.sentences[0], profile, 'wavenet', true);
     expect(rendered.display).toBe('他說：\uE609我們\uE5E3實看見光。');
     expect(PUA_CHAR_RE.test(rendered.spoken)).toBe(false);
-    expect(rendered.spoken).toContain('我們實看見光');
+    expect(rendered.spoken).toBe('他說： 我們 實看見光。');
 
     const puaOnlyRendered = renderSentenceScript(baseDoc.sentences[1], profile, 'wavenet', true);
     expect(puaOnlyRendered.spoken).toBe('');
@@ -2922,6 +2937,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       true
     );
     expect(PUA_CHAR_RE.test(unmappedPayload.content)).toBe(false);
+    expect(unmappedPayload.content).toBe(
+      '<speak>他說：<break time="300ms"/>我們<break time="300ms"/>實看見光。</speak>'
+    );
 
     const mapped = applyGlyphMapToDocument(
       baseDoc,

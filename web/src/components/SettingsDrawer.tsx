@@ -594,7 +594,7 @@ export function SettingsDrawer({
                 </button>
               </div>
               <p className="field-hint" style={{ marginBottom: 10 }}>
-                於「完整」朗讀範圍下套用；切換為「精讀」或「速覽」時會依該範圍略過附屬角色。
+                以下選項僅於「完整」朗讀範圍生效；「精讀」會固定略過以下所有角色；「速覽」則僅朗讀標題與有序編號（所以也會略過所有角色）。
               </p>
               {roleReadingOptions.map((opt) => {
                 const choices = opt.choices ?? [];

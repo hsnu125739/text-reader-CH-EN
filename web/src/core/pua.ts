@@ -3,6 +3,7 @@ import type { TextBlock } from '@reader/shared';
 /** Unicode 私用區（BMP Private Use Area） */
 export const PUA_CHAR_RE = /[\uE000-\uF8FF]/;
 export const PUA_GLOBAL_RE = /[\uE000-\uF8FF]/g;
+export const PUA_RUN_RE = /[\uE000-\uF8FF]+/g;
 
 export interface PuaGlyphInfo {
   /** 單一 PUA 字元（如 "\uE5E3"） */

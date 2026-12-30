@@ -14,18 +14,20 @@ import {
   type TextBlock,
 } from '@reader/shared';
 import { parseDocxFile } from '../parsers/docx';
-import { getEpubChapterCount, parseEpubFile } from '../parsers/epub';
+import { getEpubChapterCharCounts, parseEpubFile } from '../parsers/epub';
 import { parseHtmlString } from '../parsers/html';
 import { parseMarkdown } from '../parsers/md';
 import { getPdfPageCount, parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import {
+  buildChunkMetasFromRanges,
   buildStagedChunkMetas,
   cacheRawBuffer,
   computeSha256Hex,
-  EPUB_STAGED_CHAPTER_THRESHOLD,
+  EPUB_STAGED_CHAR_BUDGET,
   PDF_STAGED_CHUNK_PAGES,
   PDF_STAGED_PAGE_THRESHOLD,
+  planEpubRanges,
 } from './staged-loader';
 import { BIBLE_VERSE_LINE_RE } from './cleaner';
 import { detectBlockQualityFlags, LOW_CONFIDENCE_THRESHOLD } from './confidence';
@@ -322,6 +324,7 @@ export async function parseLocalFile(
 
   let stagedFormat: 'pdf' | 'epub' | null = null;
   let stagedTotalUnits = 0;
+  let stagedEpubRanges: Array<{ start: number; end: number }> | null = null;
   const allowStaged = options?.stagedLoading !== false;
 
   if (ext === 'pdf') {
@@ -363,16 +366,19 @@ export async function parseLocalFile(
         parsed = await parseDocxFile(buffer, fileName);
         break;
       case 'epub': {
-        const chapterCount = allowStaged ? await getEpubChapterCount(buffer) : 0;
-        if (allowStaged && chapterCount > EPUB_STAGED_CHAPTER_THRESHOLD) {
+        const charCounts = allowStaged ? await getEpubChapterCharCounts(buffer) : [];
+        const epubRanges = allowStaged ? planEpubRanges(charCounts, EPUB_STAGED_CHAR_BUDGET) : [];
+        if (allowStaged && epubRanges.length > 1) {
           stagedFormat = 'epub';
-          stagedTotalUnits = chapterCount;
+          stagedTotalUnits = charCounts.length;
+          stagedEpubRanges = epubRanges;
+          const first = epubRanges[0];
           onProgress?.({
             stage: 'parsing',
-            message: `長篇 EPUB（共 ${chapterCount} 章），優先解析第 1 章…`,
+            message: `長篇 EPUB（共 ${charCounts.length} 章），優先解析第 ${first.start}–${first.end} 章…`,
           });
           parsed = await parseEpubFile(buffer, fileName, onProgress, {
-            chapterRange: { start: 1, end: 1 },
+            chapterRange: first,
           });
         } else {
           parsed = await parseEpubFile(buffer, fileName, onProgress);
@@ -392,10 +398,14 @@ export async function parseLocalFile(
 
   if (stagedFormat) {
     const sourceSha256 = await computeSha256Hex(buffer);
-    const chunks = buildStagedChunkMetas(stagedFormat, stagedTotalUnits, {
+    const stats = {
       blockCount: record.blocks.length,
       sentenceCount: record.sentences.length,
-    });
+    };
+    const chunks =
+      stagedFormat === 'epub' && stagedEpubRanges
+        ? buildChunkMetasFromRanges('epub', stagedEpubRanges, stats)
+        : buildStagedChunkMetas(stagedFormat, stagedTotalUnits, stats);
     record = {
       ...record,
       chunks,
@@ -762,7 +772,7 @@ export function updateDocumentCategory(
 
 const AI_PREVIEW_CHARS = 50;
 const AI_PREV_TAIL_CHARS = 25;
-const AI_PDF_WINDOW_PAGES = 10;
+const AI_PDF_WINDOW_PAGES = 20;
 const AI_SECTION_MAX_BLOCKS = 60;
 const AI_SECTION_MAX_CHARS = 5_000;
 const AI_WINDOW_MAX_CANDIDATES = 120;
@@ -920,7 +930,7 @@ export interface AiWindowPlan {
 /**
  * 依文件格式規劃單次安全 AI 整理視窗（避免 50K TPM 爆量）：
  * - EPUB（含章節 pageNumber）：1 章
- * - PDF（含頁碼 pageNumber）：10 頁
+ * - PDF（含頁碼 pageNumber）：20 頁（受 AI_WINDOW_MAX_CANDIDATES=120 保護，實測密集書峰值僅 ~38% of 50K TPM）
  * - 其他格式：約 60 區塊或 5,000 字
  * - 無論何種格式，單窗未命中快取之候選代表最多 120 筆
  */
@@ -1099,7 +1109,7 @@ export function describeNextAiAction(doc: DocumentRecord, fromBlockIndex = 0): N
       label:
         wrappedBack && startPage !== undefined && endPage !== undefined
           ? `整理第 ${startPage}–${endPage} 頁`
-          : '整理後十頁',
+          : '整理後二十頁',
       remainingCount: plan.remainingCount,
       startBlockIndex: plan.startBlockIndex,
     };

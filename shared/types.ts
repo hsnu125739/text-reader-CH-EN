@@ -276,6 +276,8 @@ export interface DocumentRecord {
   glyphSuggestions?: Record<string, PuaGlyphSuggestion>;
   /** 使用者按「忽略」時的未對映 PUA 碼位簽章；出現新造字時自動重新提示 */
   puaBannerDismissedKey?: string;
+  /** 使用者手動「還原原文」後設為 true，避免重開文章又自動套回 AI 造字 */
+  puaAutoPaused?: boolean;
   /** 確定性特徵偵測結果（可並存） */
   features?: FeatureId[];
   /** 關聯之本機原始檔儲存 ID（IndexedDB sources store） */
