@@ -242,6 +242,8 @@ export interface DocumentRecord {
   totalEstimatedSeconds: number;
   /** 是否曾套用過 Gemini AI 智慧整理 */
   aiCleaned: boolean;
+  /** 是否已在編輯模式自動執行過一次 AI 整理（防呆，避免重複觸發） */
+  aiAutoRan?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -260,6 +262,8 @@ export interface AudioCacheEntry {
 }
 
 export interface UserSettings {
+  /** 設定資料結構版本號（供一次性預設值遷移使用） */
+  settingsVersion?: number;
   theme: ThemeMode;
   fontSizePx: number;
   lineHeight: number;
@@ -352,7 +356,11 @@ export const TIER_HARD_LIMITS: Record<VoiceTier, number> = {
   chirp3_hd: 900_000,
 };
 
+/** 目前設定結構版本號 */
+export const CURRENT_SETTINGS_VERSION = 2;
+
 export const DEFAULT_SETTINGS: UserSettings = {
+  settingsVersion: CURRENT_SETTINGS_VERSION,
   theme: 'paper',
   fontSizePx: 18,
   lineHeight: 1.85,
@@ -369,6 +377,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     'reading.preset': 'full',
     'bible.skipCitations': false,
     'bible.expandRefs': true,
+    'prose.dialogueProsody': true,
     'speech.normalize': true,
     'speech.lexicon': true,
   },

@@ -1,7 +1,7 @@
 # 文字朗讀器（中英文 PWA）— 驗收標準
 
 > 對應規格：[DESIGN.md](./DESIGN.md)  
-> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-18。
+> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-19。
 
 ---
 
@@ -154,3 +154,17 @@
 - **小說／散文（`prose` + `dialogue`）**：裝飾分隔線（`***`/`---` 等）於前段末句標記 `sceneBreakAfter: true` 並輸出 `900ms` 停頓；`prose.dialogueProsody` 預設 `true`，引號對白套用 `{ beforeBreak: '160ms', afterBreak: '160ms', rate: '103%' }`（無 `pitch`，Chirp 3 相容）；設定 `dialogueVoiceName` 時自動切換聲線並推斷語系與等級。
 - **經文綱目（`bible_outline`）**：`bible.headingStyle` 預設 `'original'`（保留原樣並於序號後插入 `<break time="220ms"/>`），切換 `'spoken_level'` 時展開為 `第一大點，`／`第二中點，`／`第N小點，`；行首 `讀經：` 於朗讀稿層轉為 `本篇讀經：`（畫面原文不變）。
 - **合法性與測試**：全部 P8 SSML 均通過 `validateSsmlWellFormed`，並涵蓋對應單元測試與黃金測試集驗證。
+
+## AC-19：閱讀／編輯職責分離、選項去重與 AI 信心合併
+- **AI 信心合併規則**：
+  - AI 與規則判定一致時不標記任何旗標（不再單獨觸發 `low_confidence`）。
+  - AI 與規則不一致且 `confidence >= LOW_CONFIDENCE_THRESHOLD` 時，以 AI 為準且不標記待確認，保留 `ruleRole` 供還原。
+  - AI 與規則不一致且 `confidence < LOW_CONFIDENCE_THRESHOLD` 時，維持規則判斷並標記 `ai_rule_disagree`。
+  - AI 回覆 `none` 時維持規則判斷並標記 `none_answer`。
+- **確認狀態保留**：按下「確認沒問題」設 `roleSource: 'user'` 並寫入 anchor 覆寫後，無論有原檔或無原檔（含切換分類）重新分析皆維持已確認狀態，不再跳回待確認佇列。
+- **閱讀頁與編輯頁分離**：
+  - 閱讀頁工具列僅顯示唯讀分類徽章、「朗讀範圍」與 `<fieldset>` 包裹的類別專屬控制群組，**完全不顯示待確認、AI 整理與還原按鈕**。
+  - 「僅讀經文」已移除；「附經文」（`role.verse`）與「行內出處」（`bible.skipCitations`，僅限括號內出處）職責正交；「速覽（僅標題）」模式下停用經文控制項並顯示原因提示。
+  - 編輯模式集中放置分類選單、AI 整理（設定開啟時每份文件首次進入編輯模式自動執行一次，含還原後與失敗防重試）、還原規則／上一版與待確認導覽。
+- **Sticky 待確認提示框**：採 `position: sticky` 固定於頂部操作列下方、具 AI 判斷／結構異常分類篩選與分色徽章、預覽限 2 行且點擊即跳至區塊，並透過 `ResizeObserver` 更新 `--review-bar-h` 確保跳轉後區塊不被遮蓋；具備 `aria-live="polite"` 狀態播報。
+- **設定抽屜與遷移**：四項文字處理（`prose.dialogueProsody`、`speech.normalize`、`speech.lexicon`、`bible.expandRefs`）與五項 `role.*` 移至設定抽屜並提供「已自訂」標記與「恢復預設」；`migrateSettings` 升至 `settingsVersion = 2`，將舊版 `verses_only` 轉為 `full` 並一次性把四項文字處理預設重設為 `true`（v2 後保留使用者手動關閉）。

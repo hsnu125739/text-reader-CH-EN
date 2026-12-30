@@ -734,7 +734,7 @@ export function renderDocumentScript(
     const category = getEffectiveCategory(doc, sentence.blockId);
     let profile = profileCache.get(category);
     if (!profile) {
-      profile = resolveReadingProfile(category, settings, features, userLexicon, docCtx);
+      profile = resolveReadingProfile(category, settings, features, userLexicon);
       profileCache.set(category, profile);
     }
     const pageNumber = blockPageMap.get(sentence.blockId);

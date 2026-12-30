@@ -1,17 +1,40 @@
 import type { DocCategory, TextBlock } from '@reader/shared';
 import { parseChineseNumber } from './features';
 
-/** AI 判定低信心門檻初值（待黃金測試集校準微調） */
+/** AI 判定低信心門檻（已由 10 份黃金語料 227 候選區塊校準：一致 p50=0.751、不一致 p50=0.631，0.70–0.75 區間平滑） */
 export const LOW_CONFIDENCE_THRESHOLD = 0.72;
+
+/** 待確認旗標分類：判斷類（AI 信心不足／無法確定）與結構類（編號跳號／標題過長） */
+export type ReviewFlagGroup = 'judgment' | 'structure';
 
 /** 待確認區塊審計旗標的繁體中文說明標籤 */
 export const BLOCK_FLAG_LABELS: Record<string, string> = {
-  low_confidence: 'AI 判定信心偏低',
-  ai_rule_disagree: 'AI 與規則判定不一致',
+  ai_rule_disagree: 'AI 與規則不一致（信心不足）',
   none_answer: 'AI 無法確定角色',
   outline_sequence_break: '綱目編號序列不連續',
   heading_too_long: '標題文字過長',
 };
+
+/** 各旗標所屬分類（供編輯頁分頁籤與配色區分） */
+export const BLOCK_FLAG_GROUP: Record<string, ReviewFlagGroup> = {
+  ai_rule_disagree: 'judgment',
+  none_answer: 'judgment',
+  outline_sequence_break: 'structure',
+  heading_too_long: 'structure',
+};
+
+/** 判斷單一旗標是否為判斷類，未知旗標預設歸為結構類 */
+export function getFlagGroup(flag: string): ReviewFlagGroup {
+  return BLOCK_FLAG_GROUP[flag] ?? 'structure';
+}
+
+/** 取得區塊的主要待確認分類（同時包含兩類時優先歸為判斷類） */
+export function getBlockFlagGroup(block: Pick<TextBlock, 'flags'>): ReviewFlagGroup | null {
+  const flags = block.flags;
+  if (!flags || flags.length === 0) return null;
+  if (flags.some((f) => getFlagGroup(f) === 'judgment')) return 'judgment';
+  return 'structure';
+}
 
 const MANAGED_QUALITY_FLAGS = new Set([
   'low_confidence',
@@ -66,10 +89,9 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[] 
 }
 
 /**
- * 針對非雜訊區塊計算確定性品質旗標（不覆寫既有 AI 旗標 `none_answer` / `ai_rule_disagree`）：
- * - `low_confidence`：`roleSource === 'ai'` 且 `roleConfidence < LOW_CONFIDENCE_THRESHOLD`
+ * 針對非雜訊區塊計算確定性品質旗標（不覆寫既有 AI 旗標 `none_answer` / `ai_rule_disagree`，並清除舊版遺留的 `low_confidence`）：
  * - `heading_too_long`：標題字數過長（一般文件 > 50 字；經文綱目 > 220 字）
- * - `outline_sequence_break`：經文綱目大點（壹貳參）、中點（一二三）、小點（1 2 3）跳號或倒退
+ * - `outline_sequence_break`：經文綱目大點（壹貳參）、中點（一二三）、小點（1 2 3）或一般標題編號跳號／倒退
  */
 export function detectBlockQualityFlags(
   blocks: TextBlock[],
@@ -86,9 +108,17 @@ export function detectBlockQualityFlags(
   const lastSubByTop = new Map<number, number>();
 
   return blocks.map((block) => {
+    // 使用者手動編輯或確認過的區塊清除所有待確認旗標
+    if (block.roleSource === 'user') {
+      if (!block.flags || block.flags.length === 0) return block;
+      const next = { ...block };
+      delete next.flags;
+      return next;
+    }
+
     const preserved = (block.flags ?? []).filter((f) => !MANAGED_QUALITY_FLAGS.has(f));
 
-    if (block.role === 'noise' || block.roleSource === 'user') {
+    if (block.role === 'noise') {
       if (sameStringArray(block.flags, preserved)) return block;
       if (preserved.length === 0) {
         const next = { ...block };
@@ -100,14 +130,6 @@ export function detectBlockQualityFlags(
 
     const nextFlags = [...preserved];
     const trimmed = block.text.trim();
-
-    if (
-      block.roleSource === 'ai' &&
-      block.roleConfidence !== undefined &&
-      block.roleConfidence < LOW_CONFIDENCE_THRESHOLD
-    ) {
-      nextFlags.push('low_confidence');
-    }
 
     if (
       (block.role === 'h1' || block.role === 'h2' || block.role === 'h3') &&

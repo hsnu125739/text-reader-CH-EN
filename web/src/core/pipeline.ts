@@ -18,11 +18,11 @@ import { parseMarkdown } from '../parsers/md';
 import { parsePdfFile } from '../parsers/pdf';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import { BIBLE_VERSE_LINE_RE } from './cleaner';
-import { detectBlockQualityFlags } from './confidence';
+import { detectBlockQualityFlags, LOW_CONFIDENCE_THRESHOLD } from './confidence';
 import { detectDocumentFeatures } from './features';
 import { applyRulesForBlocksByPage, applyRulesForCategory } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
-import { getDocOptionContext, isPolicyOverridableSkippedRole, resolveRolePolicy } from './speech';
+import { isPolicyOverridableSkippedRole, resolveRolePolicy } from './speech';
 
 export interface DocumentSample {
   sampleText: string;
@@ -370,6 +370,7 @@ function rebuildDocument(
     Pick<
       DocumentRecord,
       | 'aiCleaned'
+      | 'aiAutoRan'
       | 'category'
       | 'categorySource'
       | 'categoryConfidence'
@@ -380,22 +381,10 @@ function rebuildDocument(
   readingOptions?: Record<string, boolean | string>
 ): DocumentRecord {
   const effectiveCategory = patch?.category ?? doc.category ?? 'prose';
-  const effectivePageCategories =
-    patch && 'pageCategories' in patch ? patch.pageCategories : doc.pageCategories;
   const flaggedBlocks = detectBlockQualityFlags(blocks, effectiveCategory);
   const features = detectDocumentFeatures(flaggedBlocks, effectiveCategory);
   const rolePolicy =
-    readingOptions !== undefined
-      ? resolveRolePolicy(
-          { readingOptions },
-          getDocOptionContext({
-            category: effectiveCategory,
-            pageCategories: effectivePageCategories,
-            features,
-            blocks: flaggedBlocks,
-          })
-        )
-      : undefined;
+    readingOptions !== undefined ? resolveRolePolicy({ readingOptions }) : undefined;
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
     flaggedBlocks,
     doc.primaryLang,
@@ -651,8 +640,10 @@ export function expandAiDecisions(
 /**
  * 套用 Gemini AI 智慧整理的區塊分類決策：
  * - 100% 保留原有 TextBlock.text 與 ruleRole 不改寫
- * - 'none' 回應保留原有 role / skipped，僅記錄 roleConfidence 與 'none_answer' 旗標
- * - 有效 BlockRole 更新 role、skipped（role === 'noise'）、roleSource: 'ai'、roleConfidence 與旗標
+ * - 'none' 回應：維持規則判斷，記錄 roleConfidence 與 'none_answer' 待確認旗標
+ * - AI 與規則一致：採納結果、清除待確認旗標
+ * - AI 與規則不一致且信心 >= LOW_CONFIDENCE_THRESHOLD：以 AI 為準，不標記待確認（保留 ruleRole 供還原）
+ * - AI 與規則不一致且信心 < LOW_CONFIDENCE_THRESHOLD：維持規則判斷，標記 'ai_rule_disagree' 待確認
  */
 export function applyAiDecisions(
   doc: DocumentRecord,
@@ -674,17 +665,39 @@ export function applyAiDecisions(
       decision.confidence !== undefined ? { roleConfidence: decision.confidence } : {};
 
     if (decision.role === 'none') {
-      const nextFlags = toggleFlag(block.flags, 'none_answer', true);
-      return {
+      let nextFlags = toggleFlag(block.flags, 'ai_rule_disagree', false);
+      nextFlags = toggleFlag(nextFlags, 'none_answer', true);
+      const nextBlock: TextBlock = {
         ...block,
         ...confidencePatch,
-        ...(nextFlags ? { flags: nextFlags } : {}),
       };
+      if (nextFlags) nextBlock.flags = nextFlags;
+      else delete nextBlock.flags;
+      return nextBlock;
     }
 
     const nextRole = decision.role;
+    const isAgree = nextRole === block.ruleRole;
+    const isConfident =
+      decision.confidence === undefined || decision.confidence >= LOW_CONFIDENCE_THRESHOLD;
+
+    if (!isAgree && !isConfident) {
+      let nextFlags = toggleFlag(block.flags, 'none_answer', false);
+      nextFlags = toggleFlag(nextFlags, 'ai_rule_disagree', true);
+      const nextBlock: TextBlock = {
+        ...block,
+        role: block.ruleRole,
+        skipped: isDefaultSkippedRole(block.ruleRole),
+        roleSource: 'rule',
+        ...confidencePatch,
+      };
+      if (nextFlags) nextBlock.flags = nextFlags;
+      else delete nextBlock.flags;
+      return nextBlock;
+    }
+
     let nextFlags = toggleFlag(block.flags, 'none_answer', false);
-    nextFlags = toggleFlag(nextFlags, 'ai_rule_disagree', nextRole !== block.ruleRole);
+    nextFlags = toggleFlag(nextFlags, 'ai_rule_disagree', false);
     const nextBlock: TextBlock = {
       ...block,
       role: nextRole,
@@ -697,7 +710,7 @@ export function applyAiDecisions(
     return nextBlock;
   });
 
-  return rebuildDocument(doc, updatedBlocks, mixedLangMode, { aiCleaned: true });
+  return rebuildDocument(doc, updatedBlocks, mixedLangMode, { aiCleaned: true, aiAutoRan: true });
 }
 
 /**
@@ -709,7 +722,7 @@ export function restoreRuleRoles(
 ): DocumentRecord {
   const restoredBlocks: TextBlock[] = doc.blocks.map((block) => {
     const nextFlags = block.flags?.filter(
-      (f) => f !== 'none_answer' && f !== 'ai_rule_disagree'
+      (f) => f !== 'none_answer' && f !== 'ai_rule_disagree' && f !== 'low_confidence'
     );
     const nextBlock: TextBlock = {
       ...block,
@@ -723,5 +736,5 @@ export function restoreRuleRoles(
     return nextBlock;
   });
 
-  return rebuildDocument(doc, restoredBlocks, mixedLangMode, { aiCleaned: false });
+  return rebuildDocument(doc, restoredBlocks, mixedLangMode, { aiCleaned: false, aiAutoRan: true });
 }

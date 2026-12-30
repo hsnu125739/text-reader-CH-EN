@@ -14,6 +14,8 @@
   --danger-bg: rgba(180, 67, 59, 0.1);
   --warning: #8C5A1E;
   --warning-bg: rgba(181, 121, 34, 0.12);
+  --info: #2B5F75;
+  --info-bg: rgba(43, 95, 117, 0.11);
   --shadow-sm: 0 2px 8px rgba(43, 38, 33, 0.06);
   --shadow-md: 0 8px 28px rgba(43, 38, 33, 0.12);
   --reader-font-size: 18px;
@@ -43,6 +45,8 @@ html[data-theme="dark"] {
   --danger-bg: rgba(224, 122, 112, 0.14);
   --warning: #DFAD68;
   --warning-bg: rgba(223, 173, 104, 0.14);
+  --info: #85BED6;
+  --info-bg: rgba(133, 190, 214, 0.16);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
@@ -614,14 +618,25 @@ progress.app-progress::-moz-progress-bar {
   }
 }
 
+.reader-toolbar-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .reader-toolbar-sub {
   max-width: 680px;
+  width: 100%;
   margin: 0 auto;
   padding: 10px 18px 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.reader-toolbar-sub--category {
+  padding-top: 0;
 }
 
 .reader-toolbar-sub .category-select {
@@ -635,6 +650,80 @@ progress.app-progress::-moz-progress-bar {
   border-color: var(--accent);
 }
 
+.reader-toolbar-sub .category-select:disabled {
+  border-color: var(--border);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.option-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.option-chip--disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.category-option-group {
+  width: 100%;
+  margin: 0;
+  padding: 6px 10px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--bg-surface) 75%, var(--bg-page));
+}
+
+.category-option-legend {
+  padding: 0 6px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.02em;
+}
+
+.category-option-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.option-disabled-note {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.settings-opt-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge-modified {
+  background: var(--highlight-bg);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  font-size: 0.72rem;
+  padding: 1px 6px;
+}
+
+.badge-judgment {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+}
+
+.badge-structure {
+  background: var(--info-bg);
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 35%, transparent);
+}
+
 .reader-article {
   max-width: 680px;
   margin: 0 auto;
@@ -646,7 +735,7 @@ progress.app-progress::-moz-progress-bar {
 
 .reader-block {
   margin: 0 0 1.05em;
-  scroll-margin-top: calc(var(--topbar-h) + 18px);
+  scroll-margin-top: calc(var(--topbar-h) + var(--review-bar-h, 0px) + 18px);
 }
 
 .reader-block--h1 {
@@ -747,11 +836,21 @@ progress.app-progress::-moz-progress-bar {
   border-radius: var(--radius-sm);
   padding: 10px;
   margin-bottom: 12px;
+  scroll-margin-top: calc(var(--topbar-h) + var(--review-bar-h, 0px) + 18px);
 }
 
 .edit-block--current {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--highlight-bg) 55%, var(--bg-surface));
+}
+
+.edit-block--review {
+  border-color: color-mix(in srgb, var(--warning) 48%, var(--border));
+}
+
+.edit-block--review-active {
+  border-color: var(--warning);
+  background: color-mix(in srgb, var(--warning-bg) 55%, var(--bg-surface));
 }
 
 .edit-block-controls {
@@ -1233,7 +1332,19 @@ progress.app-progress::-moz-progress-bar {
   font-size: 0.78rem;
 }
 
-/* Review queue bar (待確認導覽條) & template list */
+/* Review queue bar (待確認 sticky 導覽條) & template list */
+.review-bar-sticky {
+  position: sticky;
+  top: var(--topbar-h);
+  z-index: 18;
+  max-width: 680px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 8px 18px;
+  background: color-mix(in srgb, var(--bg-page) 94%, transparent);
+  backdrop-filter: blur(8px);
+}
+
 .review-bar {
   width: 100%;
   display: flex;
@@ -1241,8 +1352,9 @@ progress.app-progress::-moz-progress-bar {
   gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  background: var(--warning-bg);
-  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  background: var(--bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--border));
+  box-shadow: var(--shadow-sm);
 }
 
 .review-bar-head {
@@ -1253,12 +1365,35 @@ progress.app-progress::-moz-progress-bar {
   font-size: 0.88rem;
 }
 
+.review-bar-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
 .review-bar-nav,
 .review-bar-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.review-bar-preview-btn {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.review-bar-preview-btn:hover {
+  border-color: var(--accent);
+  background: var(--highlight-bg);
 }
 
 .review-bar-preview {

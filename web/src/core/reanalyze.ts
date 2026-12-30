@@ -134,10 +134,13 @@ export function applyOverridesToBlocks(
     const block = result[idx];
     if (ov.role !== undefined) {
       block.role = ov.role;
-      block.roleSource = 'user';
     }
     if (ov.skipped !== undefined) {
       block.skipped = ov.skipped;
+    }
+    if (ov.role !== undefined || ov.skipped !== undefined) {
+      block.roleSource = 'user';
+      delete block.flags;
     }
     if (ov.text !== undefined) {
       block.text = ov.text;
@@ -172,10 +175,13 @@ export function applyOverridesToBlocks(
       const block = result[matchedIdx];
       if (ov.role !== undefined) {
         block.role = ov.role;
-        block.roleSource = 'user';
       }
       if (ov.skipped !== undefined) {
         block.skipped = ov.skipped;
+      }
+      if (ov.role !== undefined || ov.skipped !== undefined) {
+        block.roleSource = 'user';
+        delete block.flags;
       }
       if (ov.text !== undefined) {
         unmatchedOverrides.push({
@@ -349,6 +355,7 @@ export async function reanalyzeDocument(
       },
       ...(doc.overrides?.length ? { overrides: doc.overrides } : {}),
       ...(unmatchedOverrides.length > 0 ? { unmatchedOverrides } : {}),
+      ...(doc.aiAutoRan !== undefined ? { aiAutoRan: doc.aiAutoRan } : {}),
       previousSnapshot,
       primaryLang,
       blocks,
@@ -368,14 +375,32 @@ export async function reanalyzeDocument(
   // 無原始檔：退回階段 ③～⑤ 重套規則
   let updated: DocumentRecord;
   if (options.category) {
-    updated = updateDocumentCategory(doc, options.category, options.mixedLangMode);
+    const baseUpdated = updateDocumentCategory(doc, options.category, options.mixedLangMode);
+    const { blocks: merged } = applyOverridesToBlocks(baseUpdated.blocks, doc.overrides ?? []);
+    const blocks = detectBlockQualityFlags(merged, options.category);
+    const features = detectDocumentFeatures(blocks, options.category);
+    const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
+      blocks,
+      baseUpdated.primaryLang,
+      options.mixedLangMode
+    );
+    updated = {
+      ...baseUpdated,
+      blocks,
+      features,
+      sentences,
+      totalEstimatedSeconds,
+      lastSentenceIndex: Math.min(doc.lastSentenceIndex, Math.max(0, sentences.length - 1)),
+      updatedAt: now,
+    };
   } else {
     const category = doc.category ?? 'prose';
     const initialFeatures = detectDocumentFeatures(doc.blocks, category);
     const ruled = assignBlockAnchors(
       applyRulesForBlocksByPage(doc.blocks, category, doc.pageCategories, initialFeatures)
     );
-    const { blocks } = applyOverridesToBlocks(ruled, doc.overrides ?? []);
+    const { blocks: merged } = applyOverridesToBlocks(ruled, doc.overrides ?? []);
+    const blocks = detectBlockQualityFlags(merged, category);
     const features = detectDocumentFeatures(blocks, category);
     const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
       blocks,

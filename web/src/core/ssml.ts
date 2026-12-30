@@ -124,7 +124,7 @@ export function buildSpeakingPayload(
     category: options?.skipBibleCitations || options?.expandBibleRefs ? 'bible_outline' : 'prose',
     spanPolicy: {
       citation_paren: options?.skipBibleCitations ? 'drop' : 'keep',
-      citation_dash: options?.skipBibleCitations ? 'drop' : 'keep',
+      citation_dash: 'keep',
       bible_ref: options?.expandBibleRefs ? 'replace' : 'keep',
       url: 'drop',
       footnote_mark: 'drop',
@@ -160,7 +160,7 @@ export function prepareSentenceSpeech(
 ): PreparedSentenceSpeech | null {
   const category = getEffectiveCategory(doc, sentence.blockId);
   const docCtx = getDocOptionContext(doc);
-  const profile = resolveReadingProfile(category, settings, docCtx.features, userLexicon, docCtx);
+  const profile = resolveReadingProfile(category, settings, docCtx.features, userLexicon);
   const isAnnounce = profile.rolePolicy[sentence.role] === 'announce';
   const useDialogueVoice =
     !isAnnounce &&

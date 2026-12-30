@@ -23,6 +23,7 @@ import {
 import {
   BLOCK_FLAG_LABELS,
   detectBlockQualityFlags,
+  getBlockFlagGroup,
   getReviewQueueBlocks,
   LOW_CONFIDENCE_THRESHOLD,
 } from '../src/core/confidence';
@@ -70,6 +71,7 @@ import {
   annotateText,
   getApplicableReadingOptions,
   getReadingOption,
+  getSettingsReadingOptions,
   renderDocumentScript,
   renderSentenceScript,
   resolveReadingProfile,
@@ -213,9 +215,19 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(endBody.content).toBe('<speak>段落結尾。<break time="320ms"/></speak>');
   });
 
-  it('applyAiDecisions 100% 保留原文不改寫，restoreRuleRoles 完整還原', () => {
+  it('applyAiDecisions 依信心合併、100% 保留原文，restoreRuleRoles 完整還原並記錄 aiAutoRan', () => {
     const doc = parsePastedText(
-      ['導覽列雜訊文字', '', '真正的文章標題', '', '這是正文第一句。這是第二句。'].join('\n')
+      [
+        '導覽列雜訊文字',
+        '',
+        '真正的文章標題',
+        '',
+        '這是正文第一句。這是第二句。',
+        '',
+        '第四段低信心不同意見段落。',
+        '',
+        '第五段低信心但與規則一致段落。',
+      ].join('\n')
     );
     const originalTexts = doc.blocks.map((b) => b.text);
     const originalRuleRoles = doc.blocks.map((b) => b.ruleRole);
@@ -223,14 +235,21 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const cleaned = applyAiDecisions(
       doc,
       [
+        // 高信心且與規則不一致 → 直接採納 AI，不標待確認，保留 ruleRole 供還原
         { id: doc.blocks[0].id, role: 'noise', confidence: 0.97 },
         { id: doc.blocks[1].id, role: 'h1', confidence: 0.91 },
+        // 'none' → 維持規則判斷，標記 none_answer 待確認
         { id: doc.blocks[2].id, role: 'none', confidence: 0.42 },
+        // 低信心且與規則不一致 → 維持規則判斷，標記 ai_rule_disagree 待確認
+        { id: doc.blocks[3].id, role: 'h2', confidence: 0.55 },
+        // 低信心但與規則一致 → 不標記待確認
+        { id: doc.blocks[4].id, role: originalRuleRoles[4], confidence: 0.51 },
       ],
       'auto_per_sentence'
     );
 
     expect(cleaned.aiCleaned).toBe(true);
+    expect(cleaned.aiAutoRan).toBe(true);
     // 100% 保留原文一字不差
     expect(cleaned.blocks.map((b) => b.text)).toEqual(originalTexts);
     expect(cleaned.blocks.map((b) => b.ruleRole)).toEqual(originalRuleRoles);
@@ -238,33 +257,51 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(cleaned.blocks[0].skipped).toBe(true);
     expect(cleaned.blocks[0].roleSource).toBe('ai');
     expect(cleaned.blocks[0].roleConfidence).toBe(0.97);
-    expect(cleaned.blocks[0].flags).toEqual(['ai_rule_disagree']);
+    expect(cleaned.blocks[0].flags).toBeUndefined();
     expect(cleaned.blocks[1].role).toBe('h1');
     expect(cleaned.blocks[1].roleSource).toBe('ai');
     expect(cleaned.blocks[1].roleConfidence).toBe(0.91);
-    expect(cleaned.blocks[1].flags).toEqual(['ai_rule_disagree']);
+    expect(cleaned.blocks[1].flags).toBeUndefined();
     // 'none' 回應保留原有角色與 skipped，僅記信心度與 none_answer 旗標
     expect(cleaned.blocks[2].role).toBe(originalRuleRoles[2]);
     expect(cleaned.blocks[2].skipped).toBe(false);
     expect(cleaned.blocks[2].roleConfidence).toBe(0.42);
     expect(cleaned.blocks[2].flags).toEqual(['none_answer']);
+    // 不一致且信心 < 0.72 → 維持規則判斷並標記 ai_rule_disagree
+    expect(cleaned.blocks[3].role).toBe(originalRuleRoles[3]);
+    expect(cleaned.blocks[3].roleSource).toBe('rule');
+    expect(cleaned.blocks[3].roleConfidence).toBe(0.55);
+    expect(cleaned.blocks[3].flags).toEqual(['ai_rule_disagree']);
+    // 與規則一致即使信心偏低也不標記
+    expect(cleaned.blocks[4].role).toBe(originalRuleRoles[4]);
+    expect(cleaned.blocks[4].roleSource).toBe('ai');
+    expect(cleaned.blocks[4].flags).toBeUndefined();
+    expect(getReviewQueueBlocks(cleaned.blocks).map((b) => b.id)).toEqual([
+      doc.blocks[2].id,
+      doc.blocks[3].id,
+    ]);
     expect(cleaned.sentences.some((s) => s.text.includes('導覽列雜訊文字'))).toBe(false);
 
-    // 再次套用相同 role 應移除 none_answer 且不重複 flags；與 ruleRole 一致則移除 ai_rule_disagree
+    // 再次套用相同 role 應移除 none_answer 與 ai_rule_disagree
     const cleanedAgain = applyAiDecisions(
       cleaned,
       [
         { id: doc.blocks[2].id, role: originalRuleRoles[2], confidence: 0.88 },
+        { id: doc.blocks[3].id, role: 'h2', confidence: 0.85 },
       ],
       'auto_per_sentence'
     );
     expect(cleanedAgain.blocks[2].roleSource).toBe('ai');
     expect(cleanedAgain.blocks[2].roleConfidence).toBe(0.88);
     expect(cleanedAgain.blocks[2].flags).toBeUndefined();
+    expect(cleanedAgain.blocks[3].role).toBe('h2');
+    expect(cleanedAgain.blocks[3].roleSource).toBe('ai');
+    expect(cleanedAgain.blocks[3].flags).toBeUndefined();
 
-    // 一鍵還原規則判斷（清除 roleConfidence 與 AI flags）
+    // 一鍵還原規則判斷（清除 roleConfidence 與 AI flags，並保留 aiAutoRan 防呆）
     const restored = restoreRuleRoles(cleaned, 'auto_per_sentence');
     expect(restored.aiCleaned).toBe(false);
+    expect(restored.aiAutoRan).toBe(true);
     expect(restored.blocks.map((b) => b.text)).toEqual(originalTexts);
     expect(restored.blocks.map((b) => b.role)).toEqual(originalRuleRoles);
     expect(restored.blocks[0].skipped).toBe(false);
@@ -273,6 +310,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(restored.blocks[0].flags).toBeUndefined();
     expect(restored.blocks[2].roleConfidence).toBeUndefined();
     expect(restored.blocks[2].flags).toBeUndefined();
+    expect(restored.blocks[3].flags).toBeUndefined();
     expect(restored.sentences.some((s) => s.text.includes('導覽列雜訊文字'))).toBe(true);
   });
 
@@ -406,27 +444,35 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     // 確認版權行偵測
     expect(isCopyrightLineNoise('© 2026 Living Stream Ministry')).toBe(true);
 
-    // SSML 整合驗證：skipBibleCitations false 照唸 vs true 略過
-    const s = {
+    // SSML 整合驗證：skipBibleCitations 僅略過括號內出處，括號外破折號出處保留照唸
+    const sParen = {
       id: 'b-1-s0',
       blockId: 'b-1',
       index: 0,
-      text: '主耶穌是榜樣─約六 57，賽七 14～15。',
+      text: '主耶穌是榜樣（約六 57，賽七 14～15）。',
       lang: 'zh' as const,
       role: 'h2' as const,
       isBlockEnd: true,
       estimatedSeconds: 3,
     };
-    const keep = buildSpeakingPayload(s, 'cmn-TW-Wavenet-A', 'wavenet', false, {
+    const sDash = {
+      ...sParen,
+      text: '主耶穌是榜樣─約六 57，賽七 14～15。',
+    };
+    const keep = buildSpeakingPayload(sParen, 'cmn-TW-Wavenet-A', 'wavenet', false, {
       skipBibleCitations: false,
     });
-    const skip = buildSpeakingPayload(s, 'cmn-TW-Wavenet-A', 'wavenet', false, {
+    const skip = buildSpeakingPayload(sParen, 'cmn-TW-Wavenet-A', 'wavenet', false, {
+      skipBibleCitations: true,
+    });
+    const keepDash = buildSpeakingPayload(sDash, 'cmn-TW-Wavenet-A', 'wavenet', false, {
       skipBibleCitations: true,
     });
     expect(keep.content).toContain('約六 57');
     expect(skip.content).toBe('主耶穌是榜樣。');
+    expect(keepDash.content).toContain('約六 57');
 
-    // prepareSentenceSpeech：多類別文件僅於 bible_outline 頁省略引用經文，純出處句回傳 null
+    // prepareSentenceSpeech：多類別文件僅於 bible_outline 頁省略括號內出處，純出處句回傳 null
     const multiDoc = {
       category: 'prose' as const,
       pageCategories: { 1: 'prose' as const, 2: 'bible_outline' as const },
@@ -443,11 +489,11 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       enVoiceName: 'en-US-Wavenet-D',
       defaultTier: 'wavenet' as const,
     };
-    const proseRes = prepareSentenceSpeech(multiDoc, { ...s, blockId: 'b-p1' }, baseSettings);
-    const outlineRes = prepareSentenceSpeech(multiDoc, { ...s, blockId: 'b-p2' }, baseSettings);
+    const proseRes = prepareSentenceSpeech(multiDoc, { ...sParen, blockId: 'b-p1' }, baseSettings);
+    const outlineRes = prepareSentenceSpeech(multiDoc, { ...sParen, blockId: 'b-p2' }, baseSettings);
     const emptyCiteRes = prepareSentenceSpeech(
       multiDoc,
-      { ...s, blockId: 'b-p2', text: '（約六 57，林後一 9。）' },
+      { ...sParen, blockId: 'b-p2', text: '（約六 57，林後一 9。）' },
       baseSettings
     );
     expect(proseRes?.content).toContain('約六 57');
@@ -470,10 +516,10 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       '使徒的行事為人扮演重要角色：'
     );
 
-    // 脫鉤 aiAssistEnabled：關閉 AI 整理時，bible_outline 仍會套用 skipBibleCitations
+    // 脫鉤 aiAssistEnabled：關閉 AI 整理時，bible_outline 仍會套用 skipBibleCitations（括號內）
     const outlineNoAi = prepareSentenceSpeech(
       multiDoc,
-      { ...s, blockId: 'b-p2' },
+      { ...sParen, blockId: 'b-p2' },
       { ...baseSettings, skipBibleCitations: true }
     );
     expect(outlineNoAi?.content).toBe('主耶穌是榜樣。');
@@ -495,7 +541,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     // skipBibleCitations 為 false 時，bible_outline 仍自動展開破折號出處
     const expandedNoSkip = prepareSentenceSpeech(
       multiDoc,
-      { ...s, blockId: 'b-p2' },
+      { ...sDash, blockId: 'b-p2' },
       { ...baseSettings, skipBibleCitations: false }
     );
     expect(expandedNoSkip?.content).toBe('主耶穌是榜樣─約翰福音六章57節，以賽亞書七章14到15節。');
@@ -734,17 +780,24 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     });
     expect(expanded.billableChars).toBe(expectedSsml.content.length);
 
-    // 2. skipCitations=true：略過破折號出處與註腳
+    // 2. skipCitations=true：僅略過括號內出處與註腳；括號外破折號出處維持照唸並展開書卷
     const skipProfile = resolveReadingProfile('bible_outline', {
       readingOptions: { 'bible.skipCitations': true, 'bible.expandRefs': true },
     });
-    const skipped = renderSentenceScript(sentence, skipProfile, {
+    const skippedParen = renderSentenceScript(
+      { ...sentence, text: '主耶穌是榜樣（約六 57，賽七 14～15）。[1]' },
+      skipProfile,
+      { ssmlEnabled: false, tier: 'wavenet' }
+    );
+    expect(skippedParen.spoken).toBe('主耶穌是榜樣。');
+    expect(skippedParen.edits.map((e) => e.spanType)).toEqual(['citation_paren', 'footnote_mark']);
+    expect(skippedParen.billableChars).toBe('主耶穌是榜樣。'.length);
+
+    const keepDash = renderSentenceScript(sentence, skipProfile, {
       ssmlEnabled: false,
       tier: 'wavenet',
     });
-    expect(skipped.spoken).toBe('主耶穌是榜樣。');
-    expect(skipped.edits.map((e) => e.spanType)).toEqual(['citation_dash', 'footnote_mark']);
-    expect(skipped.billableChars).toBe('主耶穌是榜樣。'.length);
+    expect(keepDash.spoken).toBe('主耶穌是榜樣─約翰福音六章57節，以賽亞書七章14到15節。');
 
     // 3. expandRefs=false：不展開書卷簡稱（bible_outline 仍轉為「本篇讀經：」）
     const noExpandProfile = resolveReadingProfile('bible_outline', {
@@ -851,46 +904,55 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(validateSsmlWellFormed('<speak><unclosed></speak>').valid).toBe(false);
   });
 
-  it('設定遷移（migrateSettings）與選項註冊表（getApplicableReadingOptions / getReadingOption）', () => {
-    // 1. 舊版 skipBibleCitations: true 且無 readingOptions → 自動遷移
-    const migrated = migrateSettings({ skipBibleCitations: true });
+  it('設定遷移（migrateSettings）與選項註冊表（getApplicableReadingOptions / getSettingsReadingOptions）', () => {
+    // 1. 舊版（缺 settingsVersion）skipBibleCitations: true → 遷移且文字處理四項重設為 true，升至 v2
+    const migrated = migrateSettings({
+      skipBibleCitations: true,
+      readingOptions: {
+        'reading.preset': 'verses_only',
+        'bible.expandRefs': false,
+        'speech.normalize': false,
+        'speech.lexicon': false,
+        'prose.dialogueProsody': false,
+      },
+    });
+    expect(migrated.settingsVersion).toBe(2);
+    expect(migrated.readingOptions['reading.preset']).toBe('full');
     expect(migrated.readingOptions['bible.skipCitations']).toBe(true);
     expect(migrated.readingOptions['bible.expandRefs']).toBe(true);
+    expect(migrated.readingOptions['speech.normalize']).toBe(true);
+    expect(migrated.readingOptions['speech.lexicon']).toBe(true);
+    expect(migrated.readingOptions['prose.dialogueProsody']).toBe(true);
     expect(migrated.skipBibleCitations).toBe(true);
     expect(getReadingOption(migrated, 'bible.skipCitations')).toBe(true);
 
-    // 2. 部分 readingOptions 缺 bible.skipCitations 但舊欄位為 true → 補齊
-    const partial = migrateSettings({
+    // 2. 已升至 v2 的設定手動關閉文字處理項目 → 不再被遷移覆蓋
+    const v2Custom = migrateSettings({
+      settingsVersion: 2,
       skipBibleCitations: true,
-      readingOptions: { 'bible.expandRefs': false },
+      readingOptions: {
+        'bible.skipCitations': false,
+        'bible.expandRefs': false,
+        'speech.normalize': false,
+      },
     });
-    expect(partial.readingOptions['bible.skipCitations']).toBe(true);
-    expect(partial.readingOptions['bible.expandRefs']).toBe(false);
+    expect(v2Custom.readingOptions['bible.skipCitations']).toBe(false);
+    expect(v2Custom.readingOptions['bible.expandRefs']).toBe(false);
+    expect(v2Custom.readingOptions['speech.normalize']).toBe(false);
+    expect(v2Custom.skipBibleCitations).toBe(false);
+    expect(getReadingOption(v2Custom, 'bible.skipCitations')).toBe(false);
 
-    // 3. 新版已顯式將 readingOptions['bible.skipCitations'] 設為 false → 不被舊欄位覆蓋
-    const explicitOff = migrateSettings({
-      skipBibleCitations: true,
-      readingOptions: { 'bible.skipCitations': false },
-    });
-    expect(explicitOff.readingOptions['bible.skipCitations']).toBe(false);
-    expect(explicitOff.skipBibleCitations).toBe(false);
-    expect(getReadingOption(explicitOff, 'bible.skipCitations')).toBe(false);
-
-    // 4. 動態適用選項查詢（prose 具備朗讀模式、通用正規化與發音詞典，bible_outline 額外具備經文選項）
+    // 3. 動態閱讀頁選項查詢：只含通用與類別專屬，文字處理與角色朗讀改由設定頁管理
     expect(getApplicableReadingOptions({ category: 'prose' }).map((o) => o.id)).toEqual([
       'reading.preset',
-      'speech.normalize',
-      'speech.lexicon',
     ]);
     expect(
       getApplicableReadingOptions({ category: 'bible_outline' }).map((o) => o.id)
     ).toEqual([
       'reading.preset',
-      'bible.skipCitations',
-      'bible.expandRefs',
       'bible.headingStyle',
-      'speech.normalize',
-      'speech.lexicon',
+      'role.verse',
+      'bible.skipCitations',
     ]);
     expect(
       getApplicableReadingOptions({
@@ -899,11 +961,22 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       }).map((o) => o.id)
     ).toEqual([
       'reading.preset',
-      'bible.skipCitations',
-      'bible.expandRefs',
       'bible.headingStyle',
+      'role.verse',
+      'bible.skipCitations',
+    ]);
+    expect(getSettingsReadingOptions('settings-text').map((o) => o.id)).toEqual([
+      'prose.dialogueProsody',
       'speech.normalize',
       'speech.lexicon',
+      'bible.expandRefs',
+    ]);
+    expect(getSettingsReadingOptions('settings-role').map((o) => o.id)).toEqual([
+      'role.caption',
+      'role.footnote',
+      'role.code',
+      'role.sidenote',
+      'role.meta',
     ]);
   });
 
@@ -912,11 +985,11 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       category: 'bible_outline' as const,
       blocks: [
         { id: 'b-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 讀經：羅一1', skipped: false },
-        { id: 'b-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '神是愛——約三16。（18～20。）', skipped: false },
+        { id: 'b-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '神是愛（約三16）。（18～20。）', skipped: false },
       ],
       sentences: [
         { id: 'b-1-s0', blockId: 'b-1', index: 0, text: '壹 讀經：羅一1', lang: 'zh' as const, role: 'h1' as const, isBlockEnd: true, estimatedSeconds: 2 },
-        { id: 'b-2-s0', blockId: 'b-2', index: 1, text: '神是愛——約三16。', lang: 'zh' as const, role: 'body' as const, isBlockEnd: false, estimatedSeconds: 2 },
+        { id: 'b-2-s0', blockId: 'b-2', index: 1, text: '神是愛（約三16）。', lang: 'zh' as const, role: 'body' as const, isBlockEnd: false, estimatedSeconds: 2 },
         { id: 'b-2-s1', blockId: 'b-2', index: 2, text: '（18～20。）', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
       ],
     };
@@ -993,9 +1066,6 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(getApplicableReadingOptions(proseWithRef).map((o) => o.id)).toEqual([
       'reading.preset',
       'bible.skipCitations',
-      'bible.expandRefs',
-      'speech.normalize',
-      'speech.lexicon',
     ]);
     const proseScript = renderDocumentScript(proseWithRef, {
       ...DEFAULT_SETTINGS,
@@ -1164,7 +1234,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(migrateSettings({ saveSourceLocally: false }).saveSourceLocally).toBe(false);
   });
 
-  it('信心與品質旗標（P4）：detectBlockQualityFlags 精準抓出綱目跳號、低信心與過長標題且不誤報', () => {
+  it('信心與品質旗標（P4）：detectBlockQualityFlags 精準抓出綱目跳號、旗標分組與確認保留', async () => {
     expect(LOW_CONFIDENCE_THRESHOLD).toBe(0.72);
     expect(BLOCK_FLAG_LABELS.outline_sequence_break).toBeTruthy();
 
@@ -1201,22 +1271,46 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(brokenOutline[5].flags).toContain('outline_sequence_break');
     expect(brokenOutline[0].flags).toBeUndefined();
 
-    // 3. low_confidence 與 heading_too_long（且 roleSource === 'user' 不進待確認佇列）
+    // 3. 不再單獨觸發 low_confidence；確認過（roleSource='user'）的區塊會清除所有旗標且不進佇列；驗證旗標分組
     const longHeading = '這是一個超過五十個字元的一般文章副標題用來驗證標題過長旗標是否正確觸發並納入待確認清單當中供使用者檢閱。';
     const proseFlagged = detectBlockQualityFlags(
       [
-        { id: 'p1', order: 0, role: 'h2', ruleRole: 'body', text: '短標題', skipped: false, roleSource: 'ai', roleConfidence: 0.55 },
-        { id: 'p2', order: 1, role: 'h2', ruleRole: 'body', text: '高信心標題', skipped: false, roleSource: 'ai', roleConfidence: 0.91 },
+        { id: 'p1', order: 0, role: 'h2', ruleRole: 'body', text: '短標題', skipped: false, roleSource: 'ai', roleConfidence: 0.55, flags: ['low_confidence'] },
+        { id: 'p2', order: 1, role: 'body', ruleRole: 'body', text: '不一致低信心', skipped: false, roleSource: 'rule', roleConfidence: 0.55, flags: ['ai_rule_disagree'] },
         { id: 'p3', order: 2, role: 'h2', ruleRole: 'h2', text: longHeading, skipped: false, roleSource: 'rule' },
-        { id: 'p4', order: 3, role: 'h2', ruleRole: 'h2', text: longHeading, skipped: false, roleSource: 'user' },
+        { id: 'p4', order: 3, role: 'h2', ruleRole: 'h2', text: longHeading, skipped: false, roleSource: 'user', flags: ['ai_rule_disagree'] },
       ],
       'prose'
     );
-    expect(proseFlagged[0].flags).toEqual(['low_confidence']);
-    expect(proseFlagged[1].flags).toBeUndefined();
+    expect(proseFlagged[0].flags).toBeUndefined();
+    expect(proseFlagged[1].flags).toEqual(['ai_rule_disagree']);
+    expect(getBlockFlagGroup(proseFlagged[1])).toBe('judgment');
     expect(proseFlagged[2].flags).toEqual(['heading_too_long']);
+    expect(getBlockFlagGroup(proseFlagged[2])).toBe('structure');
     expect(proseFlagged[3].flags).toBeUndefined();
-    expect(getReviewQueueBlocks(proseFlagged).map((b) => b.id)).toEqual(['p1', 'p3']);
+    expect(getReviewQueueBlocks(proseFlagged).map((b) => b.id)).toEqual(['p2', 'p3']);
+
+    // 4. 確認過的區塊在無原始檔重新分析（含切換分類）後仍保持已確認、不跳回待確認佇列
+    const docWithFlag = parsePastedText(`${longHeading}\n\n正常正文段落內容。`, '確認保留測試');
+    const flaggedH = docWithFlag.blocks.map((b, i) =>
+      i === 0 ? { ...b, role: 'h2' as const, ruleRole: 'h2' as const, flags: ['heading_too_long'] } : b
+    );
+    const confirmedOverrides = recordUserOverride(
+      { ...docWithFlag, blocks: flaggedH },
+      flaggedH[0].id,
+      { role: 'h2', skipped: false }
+    );
+    const confirmedDoc = {
+      ...docWithFlag,
+      blocks: flaggedH.map((b, i) => (i === 0 ? { ...b, roleSource: 'user' as const, flags: undefined } : b)),
+      overrides: confirmedOverrides,
+    };
+    const { doc: reanalyzedNoSource } = await reanalyzeDocument(confirmedDoc, undefined, {
+      category: 'prose',
+      mixedLangMode: 'auto_per_sentence',
+    });
+    expect(reanalyzedNoSource.blocks[0].roleSource).toBe('user');
+    expect(getReviewQueueBlocks(reanalyzedNoSource.blocks)).toEqual([]);
   });
 
   it('範本指紋與自適應逐頁升級（P4）：連續兩次無人修正自動建立、命中跳過 AI、手動改判解除與低信心升級', async () => {
@@ -1511,7 +1605,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(pickedRoles.has('meta')).toBe(false);
   });
 
-  it('P6 角色政策、朗讀模式預設（full / focused / skim / verses_only）與動態選項過濾', () => {
+  it('P6 角色政策、朗讀範圍（full / focused / skim）與閱讀頁／設定頁選項分層', () => {
     const baseDoc = parsePastedText('第一章 測試\n\n正文一句。', '測試', {
       category: 'bible_outline',
     });
@@ -1519,7 +1613,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       ...baseDoc,
       category: 'bible_outline' as const,
       blocks: [
-        { id: 'b-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 主標題——創一 1。', skipped: false },
+        { id: 'b-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 主標題（創一 1）。', skipped: false },
         { id: 'b-2', order: 1, role: 'verse' as const, ruleRole: 'verse' as const, text: '羅1:1 附經文內容。', skipped: false },
         { id: 'b-3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '一般正文說明。', skipped: false },
         { id: 'b-4', order: 3, role: 'caption' as const, ruleRole: 'caption' as const, text: '圖 1：示意圖。', skipped: false },
@@ -1530,31 +1624,25 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       ],
     };
 
-    // 動態選項與 choices 過濾：plain prose 隱藏 verses_only 與無關角色選項
+    // 閱讀頁選項僅含通用朗讀範圍（無 verses_only）與該類別專屬；其餘角色選項全移至設定頁
     const plainProse = parsePastedText('一般文章正文內容。', '散文', { category: 'prose' });
     const plainOpts = getApplicableReadingOptions(plainProse);
     const plainPreset = plainOpts.find((o) => o.id === 'reading.preset');
     expect(plainPreset?.choices?.map((c) => c.value)).toEqual(['full', 'focused', 'skim']);
     expect(plainOpts.some((o) => o.id.startsWith('role.'))).toBe(false);
 
-    // 豐富文件顯示對應角色選項與 verses_only
     const richOpts = getApplicableReadingOptions(doc);
     expect(richOpts.find((o) => o.id === 'reading.preset')?.choices?.map((c) => c.value)).toEqual([
       'full',
       'focused',
       'skim',
-      'verses_only',
     ]);
-    expect(richOpts.map((o) => o.id)).toEqual(
-      expect.arrayContaining([
-        'role.verse',
-        'role.caption',
-        'role.footnote',
-        'role.code',
-        'role.sidenote',
-        'role.meta',
-      ])
-    );
+    expect(richOpts.map((o) => o.id)).toEqual([
+      'reading.preset',
+      'bible.headingStyle',
+      'role.verse',
+      'bible.skipCitations',
+    ]);
 
     const makeSettings = (readingOptions: Record<string, boolean | string>) => ({
       ...DEFAULT_SETTINGS,
@@ -1577,18 +1665,25 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(fullScript.plainText).not.toContain('補充註腳');
     expect(fullScript.plainText).not.toContain('王小明');
 
-    // 2. focused（精讀）：略過 caption / sidenote / footnote / code / meta 並強制省略引用經文出處
-    const focusedSettings = makeSettings({ 'reading.preset': 'focused' });
+    // 2. focused（精讀）：略過 caption / sidenote / footnote / code / meta，不干涉行內出處選項
+    const focusedSettings = makeSettings({ 'reading.preset': 'focused', 'bible.skipCitations': false });
     const focusedScript = renderDocumentScript(fullDoc, focusedSettings);
-    expect(focusedScript.plainText).toContain('壹 主標題。');
-    expect(focusedScript.plainText).not.toContain('創世記');
+    expect(focusedScript.plainText).toContain('創世記');
     expect(focusedScript.plainText).toContain('附經文內容');
     expect(focusedScript.plainText).toContain('一般正文說明');
     expect(focusedScript.plainText).not.toContain('圖 1');
     expect(focusedScript.plainText).not.toContain('神格的奧秘');
 
-    // 3. skim（速覽）：僅唸 h1 / h2 / h3
-    const skimSettings = makeSettings({ 'reading.preset': 'skim' });
+    // 獨立開啟行內出處略過（限括號內）才省略括號出處
+    const focusedSkipScript = renderDocumentScript(
+      fullDoc,
+      makeSettings({ 'reading.preset': 'focused', 'bible.skipCitations': true })
+    );
+    expect(focusedSkipScript.plainText).toContain('壹 主標題。');
+    expect(focusedSkipScript.plainText).not.toContain('創世記');
+
+    // 3. skim（速覽）：僅唸 h1 / h2 / h3，且停用附經文與行內出處略過
+    const skimSettings = makeSettings({ 'reading.preset': 'skim', 'bible.skipCitations': true });
     const skimScript = renderDocumentScript(fullDoc, skimSettings);
     expect(skimScript.plainText).toContain('壹 主標題');
     expect(skimScript.plainText).not.toContain('附經文內容');
@@ -1602,12 +1697,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       )
     ).toBeNull();
 
-    // 4. verses_only（僅讀經文）：僅唸 verse
-    const versesSettings = makeSettings({ 'reading.preset': 'verses_only' });
-    const versesScript = renderDocumentScript(fullDoc, versesSettings);
-    expect(versesScript.plainText).toBe('羅馬書1章1節 附經文內容。');
-
-    // 5. 角色細部覆寫：code='announce'、caption='announce'、footnote='read'、meta='read'、verse='soft'
+    // 4. 角色細部覆寫：code='announce'、caption='announce'、footnote='read'、meta='read'、verse='soft'
     const customOptions = {
       'reading.preset': 'full',
       'role.code': 'announce',
@@ -1682,22 +1772,15 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     );
     expect(rebuiltUserSkip.sentences.some((s) => s.blockId === 'b-7')).toBe(false);
 
-    // 8. 非經文 prose 文件遇到全域 reading.preset='verses_only' 時自動退回 'full' 不鎖死
+    // 7. 未遷移的舊值 reading.preset='verses_only' 在 resolveRolePolicy 退回 'full' 不鎖死
     const proseWithBodySkip = parsePastedText(
       ['第一章 標題', '', '保留正文段落。', '', '被手動跳過的段落。'].join('\n'),
       '一般文章',
       { category: 'prose' }
     );
-    const versesOnProseSettings = makeSettings({ 'reading.preset': 'verses_only' });
-    const versesOnProseScript = renderDocumentScript(proseWithBodySkip, versesOnProseSettings);
-    expect(versesOnProseScript.plainText).toContain('保留正文段落。');
-    expect(
-      prepareSentenceSpeech(
-        proseWithBodySkip,
-        proseWithBodySkip.sentences.find((s) => s.role === 'body')!,
-        versesOnProseSettings
-      )
-    ).not.toBeNull();
+    const legacyPresetSettings = makeSettings({ 'reading.preset': 'verses_only' });
+    const legacyPresetScript = renderDocumentScript(proseWithBodySkip, legacyPresetSettings);
+    expect(legacyPresetScript.plainText).toContain('保留正文段落。');
 
     // 9. 非預設跳過角色（body）若 skipped=true（即使 roleSource 為 'rule' 或 undefined）仍須維持跳過
     const skippedBodyDoc = {
@@ -1944,7 +2027,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       { category: 'prose' }
     );
     expect(novelDoc.features).toContain('dialogue');
-    expect(getApplicableReadingOptions(novelDoc).map((o) => o.id)).toContain('prose.dialogueProsody');
+    expect(getSettingsReadingOptions('settings-text').map((o) => o.id)).toContain('prose.dialogueProsody');
 
     // 場景分隔前一句標記 sceneBreakAfter=true 並輸出 900ms 長停頓
     const beforeScene = novelDoc.sentences.find((s) => s.text.includes('到站後我立刻聯絡你'))!;

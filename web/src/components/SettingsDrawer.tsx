@@ -10,7 +10,12 @@ import {
   type VoiceTier,
 } from '@reader/shared';
 import type { VoiceOption } from '../api/client';
-import { BUILTIN_LEXICON } from '../core/speech';
+import {
+  BUILTIN_LEXICON,
+  getDefaultReadingOptionValue,
+  getReadingOption,
+  getSettingsReadingOptions,
+} from '../core/speech';
 import { Dialog } from './Dialog';
 import { IconMoon, IconSun } from './icons';
 
@@ -208,6 +213,37 @@ export function SettingsDrawer({
   const enOptions = enGroups.flatMap((g) => g.voices.map((v) => v.name));
   const allVoiceOptions = [...zhOptions, ...enOptions];
 
+  const textProcessingOptions = getSettingsReadingOptions('settings-text');
+  const roleReadingOptions = getSettingsReadingOptions('settings-role');
+  const hasModifiedTextOptions = textProcessingOptions.some(
+    (opt) => getReadingOption(settings, opt.id) !== getDefaultReadingOptionValue(opt.id),
+  );
+  const hasModifiedRoleOptions = roleReadingOptions.some(
+    (opt) => getReadingOption(settings, opt.id) !== getDefaultReadingOptionValue(opt.id),
+  );
+
+  const updateReadingOption = (id: string, value: boolean | string) => {
+    onChange({
+      ...settings,
+      readingOptions: {
+        ...settings.readingOptions,
+        [id]: value,
+      },
+    });
+  };
+
+  const resetOptionGroup = (ids: readonly string[]) => {
+    const nextReadingOptions = { ...settings.readingOptions };
+    for (const id of ids) {
+      const def = getDefaultReadingOptionValue(id);
+      if (def !== undefined) nextReadingOptions[id] = def;
+    }
+    onChange({
+      ...settings,
+      readingOptions: nextReadingOptions,
+    });
+  };
+
   return (
     <Dialog open={open} onClose={onClose} title="閱讀與語音設定" variant="drawer-right">
       <section className="settings-section">
@@ -393,7 +429,7 @@ export function SettingsDrawer({
             />
           </label>
           <p className="field-hint">
-            開啟時：匯入會自動辨識文件類別並套用專屬規則，且閱讀頁可使用「AI 智慧整理」。關閉後僅套用通用規則，不會呼叫 AI。
+            開啟時：匯入會自動辨識文件類別並套用專屬規則，且進入編輯模式時會自動執行一次 AI 智慧整理。關閉後僅套用通用規則，不會呼叫 AI。
           </p>
         </div>
 
@@ -440,6 +476,88 @@ export function SettingsDrawer({
             <option value="3">預載後 3 句</option>
           </select>
         </div>
+      </section>
+
+      <section className="settings-section">
+        <div className="switch-row">
+          <h3 className="settings-heading" style={{ margin: 0 }}>朗讀文字處理</h3>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!hasModifiedTextOptions}
+            onClick={() => resetOptionGroup(textProcessingOptions.map((o) => o.id))}
+          >
+            恢復預設
+          </button>
+        </div>
+        {textProcessingOptions.map((opt) => {
+          const checked = Boolean(getReadingOption(settings, opt.id));
+          const isModified = checked !== Boolean(getDefaultReadingOptionValue(opt.id));
+          const inputId = `setting-opt-${opt.id.replace(/\./g, '-')}`;
+          return (
+            <div className="field" key={opt.id}>
+              <label className="switch-row" htmlFor={inputId}>
+                <span className="field-label settings-opt-label">
+                  {opt.label}
+                  {isModified && <span className="badge badge-modified">已自訂</span>}
+                </span>
+                <input
+                  id={inputId}
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => updateReadingOption(opt.id, e.target.checked)}
+                />
+              </label>
+              {opt.hint && <p className="field-hint">{opt.hint}</p>}
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="settings-section">
+        <div className="switch-row">
+          <h3 className="settings-heading" style={{ margin: 0 }}>進階：各角色朗讀</h3>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!hasModifiedRoleOptions}
+            onClick={() => resetOptionGroup(roleReadingOptions.map((o) => o.id))}
+          >
+            恢復預設
+          </button>
+        </div>
+        <p className="field-hint" style={{ marginBottom: 10 }}>
+          於「完整」朗讀範圍下套用；切換為「精讀」或「速覽」時會依該範圍略過附屬角色。
+        </p>
+        {roleReadingOptions.map((opt) => {
+          const choices = opt.choices ?? [];
+          const currentVal = String(getReadingOption(settings, opt.id) ?? opt.default);
+          const selectVal = choices.some((c) => c.value === currentVal)
+            ? currentVal
+            : String(opt.default);
+          const isModified = selectVal !== String(getDefaultReadingOptionValue(opt.id));
+          const selectId = `setting-opt-${opt.id.replace(/\./g, '-')}`;
+          return (
+            <div className="field" key={opt.id}>
+              <label htmlFor={selectId} className="field-label settings-opt-label">
+                {opt.label}
+                {isModified && <span className="badge badge-modified">已自訂</span>}
+              </label>
+              <select
+                id={selectId}
+                className="select"
+                value={selectVal}
+                onChange={(e) => updateReadingOption(opt.id, e.target.value)}
+              >
+                {choices.map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          );
+        })}
       </section>
 
       <section className="settings-section">

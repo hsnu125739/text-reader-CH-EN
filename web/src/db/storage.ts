@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
+  CURRENT_SETTINGS_VERSION,
   DEFAULT_SETTINGS,
   type AudioCacheEntry,
   type DocumentRecord,
@@ -269,10 +270,21 @@ export async function getCachedDocumentIds(): Promise<Set<string>> {
   return ids;
 }
 
+const TEXT_PROCESSING_OPTION_IDS = [
+  'prose.dialogueProsody',
+  'speech.normalize',
+  'speech.lexicon',
+  'bible.expandRefs',
+] as const;
+
 /**
- * 合併預設設定並遷移舊版欄位（skipBibleCitations → readingOptions['bible.skipCitations']）。
+ * 合併預設設定並執行版本遷移：
+ * - 舊欄位 skipBibleCitations → readingOptions['bible.skipCitations']
+ * - 已移除之 reading.preset='verses_only' → 'full'
+ * - settingsVersion < 2 時一次性將四項朗讀文字處理重設為預設開啟（true）
  */
 export function migrateSettings(saved?: Partial<UserSettings>): UserSettings {
+  const savedVersion = saved?.settingsVersion ?? 1;
   const readingOptions: Record<string, boolean | string> = {
     ...DEFAULT_SETTINGS.readingOptions,
     ...(saved?.readingOptions ?? {}),
@@ -283,9 +295,18 @@ export function migrateSettings(saved?: Partial<UserSettings>): UserSettings {
   if (!hasSavedSkipOption && saved?.skipBibleCitations === true) {
     readingOptions['bible.skipCitations'] = true;
   }
+  if (readingOptions['reading.preset'] === 'verses_only') {
+    readingOptions['reading.preset'] = 'full';
+  }
+  if (savedVersion < CURRENT_SETTINGS_VERSION) {
+    for (const id of TEXT_PROCESSING_OPTION_IDS) {
+      readingOptions[id] = true;
+    }
+  }
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
+    settingsVersion: CURRENT_SETTINGS_VERSION,
     dialogueVoiceName: saved?.dialogueVoiceName ?? DEFAULT_SETTINGS.dialogueVoiceName,
     skipBibleCitations: Boolean(readingOptions['bible.skipCitations']),
     readingOptions,
@@ -296,7 +317,11 @@ export function migrateSettings(saved?: Partial<UserSettings>): UserSettings {
 export async function getSettings(): Promise<UserSettings> {
   const db = await getDb();
   const saved = await db.get('settings', 'user');
-  return migrateSettings(saved);
+  const migrated = migrateSettings(saved);
+  if (saved && (saved.settingsVersion ?? 1) < CURRENT_SETTINGS_VERSION) {
+    await db.put('settings', migrated, 'user');
+  }
+  return migrated;
 }
 
 export async function saveSettings(settings: UserSettings): Promise<void> {

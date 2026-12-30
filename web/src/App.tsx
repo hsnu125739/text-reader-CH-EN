@@ -34,7 +34,7 @@ import {
   updateDocumentBlocks,
   updateDocumentReadingOptions,
 } from './core/pipeline';
-import { getDocOptionContext, resolveRolePolicy } from './core/speech';
+import { resolveRolePolicy } from './core/speech';
 import {
   buildSourceBlobRecord,
   reanalyzeDocument,
@@ -254,11 +254,10 @@ export function App() {
 
   const handleSettingsChange = (next: UserSettings) => {
     const mixedChanged = next.mixedLangMode !== settings.mixedLangMode;
-    const ctx = activeDoc ? getDocOptionContext(activeDoc) : undefined;
     const rolePolicyChanged =
       next.readingOptions !== settings.readingOptions &&
-      JSON.stringify(resolveRolePolicy(settings, ctx)) !==
-        JSON.stringify(resolveRolePolicy(next, ctx));
+      JSON.stringify(resolveRolePolicy(settings)) !==
+        JSON.stringify(resolveRolePolicy(next));
     const repeatChorusChanged =
       Boolean(settings.readingOptions['sheet.repeatChorus']) !==
       Boolean(next.readingOptions['sheet.repeatChorus']);
@@ -390,11 +389,18 @@ export function App() {
     setDocs((prev) => prev.map((d) => (d.id === nextDoc.id ? nextDoc : d)));
   };
 
-  const handleAiClean = async () => {
+  const handleAiClean = async (options?: { auto?: boolean }) => {
     if (!activeDoc || aiBusy) return;
     const { candidates, duplicateGroups } = selectBlocksForAiClean(activeDoc.blocks);
     if (candidates.length === 0) {
-      setAiNotice({ type: 'info', message: '所有區塊皆已明確分類，無需呼叫 AI 整理。' });
+      if (!activeDoc.aiAutoRan) {
+        const marked: DocumentRecord = { ...activeDoc, aiAutoRan: true };
+        await saveDocument(marked);
+        setDocs((prev) => prev.map((d) => (d.id === marked.id ? marked : d)));
+      }
+      if (!options?.auto) {
+        setAiNotice({ type: 'info', message: '所有區塊皆已明確分類，無需呼叫 AI 整理。' });
+      }
       return;
     }
     setAiBusy(true);
@@ -413,7 +419,9 @@ export function App() {
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       setAiNotice({
         type: 'info',
-        message: `AI 智慧整理完成（僅判斷 ${candidates.length} / ${activeDoc.blocks.length} 個關鍵區塊，原文內容未變動，可隨時還原規則判斷）。`,
+        message: options?.auto
+          ? `已自動完成 AI 智慧整理（判斷 ${candidates.length} / ${activeDoc.blocks.length} 個關鍵區塊，可隨時還原規則判斷）。`
+          : `AI 智慧整理完成（僅判斷 ${candidates.length} / ${activeDoc.blocks.length} 個關鍵區塊，原文內容未變動，可隨時還原規則判斷）。`,
       });
       void refreshQuota();
     } catch (err) {
@@ -542,7 +550,7 @@ export function App() {
             void refreshQuota();
             void refreshCacheStats();
           }}
-          onAiClean={() => void handleAiClean()}
+          onAiClean={(options) => void handleAiClean(options)}
           onRestoreRules={() => void handleRestoreRules()}
           onRestorePreviousSnapshot={() => void handleRestorePreviousSnapshot()}
           onDismissUnmatchedOverrides={() => void handleDismissUnmatchedOverrides()}

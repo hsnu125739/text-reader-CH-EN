@@ -21,20 +21,26 @@ import {
   type TextBlock,
   type UserSettings,
 } from '@reader/shared';
-import { BLOCK_FLAG_LABELS, getReviewQueueBlocks } from '../core/confidence';
+import {
+  BLOCK_FLAG_LABELS,
+  getBlockFlagGroup,
+  getFlagGroup,
+  getReviewQueueBlocks,
+  type ReviewFlagGroup,
+} from '../core/confidence';
 import type { PlayerState, SleepTimerMode } from '../core/player';
 import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
 import { isDefaultSkippedRole } from '../core/pipeline';
 import { getDistinctDocCategories } from '../core/rule-registry';
 import {
   getApplicableReadingOptions,
-  getDocOptionContext,
   getReadingOption,
   inferVoiceTier,
   isBlockIncludedByPolicy,
   renderDocumentScript,
   resolveRolePolicy,
   SPAN_TYPE_LABELS,
+  type ReadingOption,
   type SpanEdit,
 } from '../core/speech';
 import {
@@ -142,7 +148,7 @@ interface ReaderViewProps {
   onDismissAiNotice: () => void;
   onBack: () => void;
   onOpenSettings: () => void;
-  onAiClean: () => void;
+  onAiClean: (options?: { auto?: boolean }) => void;
   onRestoreRules: () => void;
   onRestorePreviousSnapshot: () => void;
   onDismissUnmatchedOverrides: () => void;
@@ -196,6 +202,7 @@ export function ReaderView({
   const [fixAction, setFixAction] = useState<LexiconEntry['action']>('replace');
   const [fixValue, setFixValue] = useState('');
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewTab, setReviewTab] = useState<'all' | ReviewFlagGroup>('all');
   const [reviewIndex, setReviewIndex] = useState(0);
   const [expandedSkipped, setExpandedSkipped] = useState<Set<string>>(() => new Set());
   const [autoFollow, setAutoFollow] = useState(true);
@@ -208,6 +215,9 @@ export function ReaderView({
   const headerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const playerRef = useRef<HTMLDivElement>(null);
+  const reviewStickyRef = useRef<HTMLDivElement>(null);
+  const reviewBarHeightRef = useRef(0);
+  const autoAttemptedDocsRef = useRef(new Set<string>());
   const prevWideRef = useRef(isWide);
 
   const sentenceRefs = useRef(new Map<number, HTMLSpanElement>());
@@ -248,14 +258,75 @@ export function ReaderView({
   }, [doc.sentences]);
 
   const applicableOptions = useMemo(() => getApplicableReadingOptions(doc), [doc]);
-  const rolePolicy = useMemo(
-    () => resolveRolePolicy(settings, getDocOptionContext(doc)),
-    [settings, doc],
+  const commonOptions = useMemo(
+    () => applicableOptions.filter((opt) => opt.placement === 'reader-common'),
+    [applicableOptions],
   );
+  const categoryOptions = useMemo(
+    () => applicableOptions.filter((opt) => opt.placement === 'reader-category'),
+    [applicableOptions],
+  );
+  const rolePolicy = useMemo(() => resolveRolePolicy(settings), [settings]);
+  const isSkimMode = getReadingOption(settings, 'reading.preset') === 'skim';
 
   const reviewQueue = useMemo(() => getReviewQueueBlocks(doc.blocks), [doc.blocks]);
-  const safeReviewIndex = Math.min(reviewIndex, Math.max(0, reviewQueue.length - 1));
-  const reviewBlock = reviewOpen ? (reviewQueue[safeReviewIndex] ?? null) : null;
+  const reviewIdSet = useMemo(() => new Set(reviewQueue.map((b) => b.id)), [reviewQueue]);
+  const judgmentReviewQueue = useMemo(
+    () => reviewQueue.filter((b) => getBlockFlagGroup(b) === 'judgment'),
+    [reviewQueue],
+  );
+  const structureReviewQueue = useMemo(
+    () => reviewQueue.filter((b) => getBlockFlagGroup(b) === 'structure'),
+    [reviewQueue],
+  );
+  const effectiveReviewTab: 'all' | ReviewFlagGroup =
+    reviewTab === 'judgment' && judgmentReviewQueue.length === 0
+      ? 'all'
+      : reviewTab === 'structure' && structureReviewQueue.length === 0
+        ? 'all'
+        : reviewTab;
+  const activeReviewQueue =
+    effectiveReviewTab === 'judgment'
+      ? judgmentReviewQueue
+      : effectiveReviewTab === 'structure'
+        ? structureReviewQueue
+        : reviewQueue;
+  const safeReviewIndex = Math.min(reviewIndex, Math.max(0, activeReviewQueue.length - 1));
+  const reviewBlock = editMode && reviewOpen ? (activeReviewQueue[safeReviewIndex] ?? null) : null;
+
+  // 進入編輯模式且設定開啟 AI 時，每份文件自動執行一次 AI 整理（含失敗防重試）
+  useEffect(() => {
+    if (!editMode || !aiAssistEnabled || doc.aiCleaned || doc.aiAutoRan || aiBusy) return;
+    if (autoAttemptedDocsRef.current.has(doc.id)) return;
+    autoAttemptedDocsRef.current.add(doc.id);
+    onAiClean({ auto: true });
+  }, [editMode, aiAssistEnabled, doc.id, doc.aiCleaned, doc.aiAutoRan, aiBusy, onAiClean]);
+
+  // 以 ResizeObserver 同步 sticky 待確認提示框高度至 --review-bar-h，避免跳轉時區塊被遮住
+  useEffect(() => {
+    const mainEl = mainRef.current;
+    const barEl = reviewStickyRef.current;
+    if (!mainEl) return;
+    if (!barEl || !reviewBlock) {
+      reviewBarHeightRef.current = 0;
+      mainEl.style.setProperty('--review-bar-h', '0px');
+      return;
+    }
+    const updateHeight = () => {
+      const h = Math.ceil(barEl.getBoundingClientRect().height);
+      reviewBarHeightRef.current = h;
+      mainEl.style.setProperty('--review-bar-h', `${h}px`);
+    };
+    updateHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(barEl);
+    return () => {
+      ro.disconnect();
+      reviewBarHeightRef.current = 0;
+      mainEl.style.setProperty('--review-bar-h', '0px');
+    };
+  }, [reviewBlock]);
 
   const script = useMemo(
     () => (scriptMode ? renderDocumentScript(doc, settings, userLexicon) : null),
@@ -277,7 +348,8 @@ export function ReaderView({
     if (!el) return;
     programmaticScrollUntil.current = Date.now() + 900;
     const rect = el.getBoundingClientRect();
-    const topOffset = Math.max(72, window.innerHeight * 0.25);
+    const minTop = 72 + reviewBarHeightRef.current;
+    const topOffset = Math.max(minTop, window.innerHeight * 0.25);
     const targetTop = Math.max(0, window.scrollY + rect.top - topOffset);
     window.scrollTo({ top: targetTop, behavior: 'smooth' });
   }
@@ -413,13 +485,71 @@ export function ReaderView({
     onUpdateBlocks(nextBlocks, nextOverrides);
   }
 
-  function jumpToReviewBlock(idx: number) {
-    const clamped = Math.min(Math.max(0, idx), Math.max(0, reviewQueue.length - 1));
+  function jumpToReviewBlock(idx: number, queue: readonly TextBlock[] = activeReviewQueue) {
+    const clamped = Math.min(Math.max(0, idx), Math.max(0, queue.length - 1));
     setReviewIndex(clamped);
-    const target = reviewQueue[clamped];
+    const target = queue[clamped];
     if (target) {
       requestAnimationFrame(() => scrollToElement(blockRefs.current.get(target.id)));
     }
+  }
+
+  function renderOptionControl(opt: ReadingOption, disabled = false, disabledReason?: string) {
+    const titleText = disabled && disabledReason ? disabledReason : opt.hint;
+    if (opt.type === 'toggle') {
+      return (
+        <label
+          key={opt.id}
+          className={`badge option-chip${disabled ? ' option-chip--disabled' : ''}`}
+          title={titleText}
+        >
+          <input
+            type="checkbox"
+            checked={Boolean(getReadingOption(settings, opt.id))}
+            disabled={disabled}
+            onChange={(e) => onChangeReadingOption(opt.id, e.target.checked)}
+          />
+          <span>{opt.label}</span>
+        </label>
+      );
+    }
+
+    const choices = opt.choices ?? [];
+    const isBooleanBacked = typeof opt.default === 'boolean';
+    const rawValue = isBooleanBacked
+      ? String(Boolean(getReadingOption(settings, opt.id)))
+      : String(getReadingOption(settings, opt.id) ?? opt.default);
+    const selectValue = choices.some((c) => c.value === rawValue)
+      ? rawValue
+      : String(opt.default);
+
+    return (
+      <label
+        key={opt.id}
+        className={`badge option-chip${disabled ? ' option-chip--disabled' : ''}`}
+        title={titleText}
+      >
+        <span>{opt.label}</span>
+        <select
+          className="select category-select"
+          aria-label={opt.label}
+          value={selectValue}
+          disabled={disabled}
+          onChange={(e) =>
+            onChangeReadingOption(
+              opt.id,
+              isBooleanBacked ? e.target.value === 'true' : e.target.value,
+            )
+          }
+        >
+          {choices.map((choice) => (
+            <option key={choice.value} value={choice.value}>
+              {choice.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
   }
 
   function toggleSkippedPeek(blockId: string) {
@@ -507,132 +637,142 @@ export function ReaderView({
 
         <main ref={mainRef} className="reader-main">
 
-      <div className="reader-toolbar-sub">
-        {doc.aiCleaned ? (
-          <button type="button" className="btn btn-sm" onClick={onRestoreRules}>
-            還原規則判斷
-          </button>
-        ) : aiAssistEnabled ? (
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={aiBusy}
-            onClick={onAiClean}
-          >
-            <IconSparkle width={15} height={15} />
-            {aiBusy ? 'AI 整理中…' : 'AI 智慧整理'}
-          </button>
-        ) : (
-          <span className="badge">AI 整理已關閉（僅通用規則）</span>
-        )}
-        {doc.previousSnapshot && (
-          <button type="button" className="btn btn-sm" onClick={onRestorePreviousSnapshot}>
-            還原上一版分析
-          </button>
-        )}
-        {reviewQueue.length > 0 && (
-          <button
-            type="button"
-            className={`btn btn-sm${reviewOpen ? ' btn-active' : ''}`}
-            onClick={() => {
-              const nextOpen = !reviewOpen;
-              setReviewOpen(nextOpen);
-              if (nextOpen) jumpToReviewBlock(safeReviewIndex);
-            }}
-          >
-            待確認 {reviewQueue.length} 處
-          </button>
-        )}
-        {(() => {
-          const distinctCategories = getDistinctDocCategories(doc);
-          const isMixed = distinctCategories.length > 1;
+      {(() => {
+        const distinctCategories = getDistinctDocCategories(doc);
+        const isMixed = distinctCategories.length > 1;
+        const ownerCats = Array.from(
+          new Set(
+            categoryOptions
+              .map((o) => o.ownerCategory)
+              .filter((c): c is DocCategory => Boolean(c)),
+          ),
+        );
+        const categoryGroupLabel =
+          ownerCats.length === 1
+            ? `${DOC_CATEGORY_LABELS[ownerCats[0]]}專屬`
+            : `${DOC_CATEGORY_LABELS[doc.category ?? 'prose']}專屬`;
+        const hasDisabledVerseOptions =
+          isSkimMode &&
+          categoryOptions.some((o) => o.id === 'role.verse' || o.id === 'bible.skipCitations');
+
+        if (editMode) {
           return (
-            <>
-              {editMode ? (
-                <select
-                  className="select category-select"
-                  aria-label="文章分類"
-                  title="強制切換文章分類"
-                  value={isMixed ? '__mixed__' : (doc.category ?? 'prose')}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val !== '__mixed__') onChangeCategory(val as DocCategory);
+            <div className="reader-toolbar-sub reader-toolbar-sub--edit" role="toolbar" aria-label="編輯工具列">
+              <select
+                className="select category-select"
+                aria-label="文章分類"
+                title="強制切換文章分類"
+                value={isMixed ? '__mixed__' : (doc.category ?? 'prose')}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val !== '__mixed__') onChangeCategory(val as DocCategory);
+                }}
+              >
+                {isMixed && (
+                  <option value="__mixed__" disabled>
+                    逐頁分類（{distinctCategories.length} 類）
+                  </option>
+                )}
+                {DOC_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+              {doc.aiCleaned ? (
+                <>
+                  <button type="button" className="btn btn-sm" onClick={onRestoreRules}>
+                    還原規則判斷
+                  </button>
+                  {aiAssistEnabled && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={aiBusy}
+                      onClick={() => onAiClean()}
+                    >
+                      <IconSparkle width={15} height={15} />
+                      {aiBusy ? 'AI 整理中…' : '重新 AI 整理'}
+                    </button>
+                  )}
+                </>
+              ) : aiAssistEnabled ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={aiBusy}
+                  onClick={() => onAiClean()}
+                >
+                  <IconSparkle width={15} height={15} />
+                  {aiBusy ? 'AI 整理中…' : 'AI 智慧整理'}
+                </button>
+              ) : (
+                <span className="badge">AI 整理已關閉（僅通用規則）</span>
+              )}
+              {doc.previousSnapshot && (
+                <button type="button" className="btn btn-sm" onClick={onRestorePreviousSnapshot}>
+                  還原上一版分析
+                </button>
+              )}
+              {reviewQueue.length > 0 && (
+                <button
+                  type="button"
+                  className={`btn btn-sm${reviewOpen ? ' btn-active' : ''}`}
+                  onClick={() => {
+                    const nextOpen = !reviewOpen;
+                    setReviewOpen(nextOpen);
+                    if (nextOpen) jumpToReviewBlock(safeReviewIndex);
                   }}
                 >
-                  {isMixed && (
-                    <option value="__mixed__" disabled>
-                      逐頁分類（{distinctCategories.length} 類）
-                    </option>
-                  )}
-                  {DOC_CATEGORIES.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="badge">
-                  {isMixed
-                    ? `逐頁分類（${distinctCategories.length} 類）`
-                    : formatCategoryBadge(doc)}
+                  待確認 {reviewQueue.length} 處
+                </button>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div className="reader-toolbar-stack">
+            <div className="reader-toolbar-sub">
+              <span className="badge">
+                {isMixed
+                  ? `逐頁分類（${distinctCategories.length} 類）`
+                  : formatCategoryBadge(doc)}
+              </span>
+              {commonOptions.map((opt) => renderOptionControl(opt))}
+              {doc.sourceFormat === 'pdf' && doc.detectedLayout !== 'horizontal' && (
+                <span className="badge badge-accent">
+                  {doc.detectedLayout === 'vertical' ? '已還原直排順序' : '直橫混排已還原'}
                 </span>
               )}
-              {applicableOptions.map((opt) =>
-                opt.type === 'toggle' ? (
-                  <label
-                    key={opt.id}
-                    className="badge"
-                    title={opt.hint}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(getReadingOption(settings, opt.id))}
-                      onChange={(e) => onChangeReadingOption(opt.id, e.target.checked)}
-                    />
-                    {opt.label}
-                  </label>
-                ) : (
-                  <label
-                    key={opt.id}
-                    className="badge"
-                    title={opt.hint}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-                  >
-                    <span>{opt.label}</span>
-                    {(() => {
-                      const choices = opt.choices ?? [];
-                      const rawValue = String(getReadingOption(settings, opt.id) ?? opt.default);
-                      const selectValue = choices.some((c) => c.value === rawValue)
-                        ? rawValue
-                        : String(opt.default);
-                      return (
-                        <select
-                          className="select category-select"
-                          aria-label={opt.label}
-                          value={selectValue}
-                          onChange={(e) => onChangeReadingOption(opt.id, e.target.value)}
-                        >
-                          {choices.map((choice) => (
-                            <option key={choice.value} value={choice.value}>
-                              {choice.label}
-                            </option>
-                          ))}
-                        </select>
+            </div>
+            {categoryOptions.length > 0 && (
+              <div className="reader-toolbar-sub reader-toolbar-sub--category">
+                <fieldset className="category-option-group">
+                  <legend className="category-option-legend">{categoryGroupLabel}</legend>
+                  <div className="category-option-row">
+                    {categoryOptions.map((opt) => {
+                      const isVerseControl =
+                        opt.id === 'role.verse' || opt.id === 'bible.skipCitations';
+                      const disabled = isSkimMode && isVerseControl;
+                      return renderOptionControl(
+                        opt,
+                        disabled,
+                        disabled ? '速覽模式僅朗讀標題，此經文選項暫時停用' : undefined,
                       );
-                    })()}
-                  </label>
-                ),
-              )}
-            </>
-          );
-        })()}
-        {doc.sourceFormat === 'pdf' && doc.detectedLayout !== 'horizontal' && (
-          <span className="badge badge-accent">
-            {doc.detectedLayout === 'vertical' ? '已還原直排順序' : '直橫混排已還原'}
-          </span>
-        )}
-      </div>
+                    })}
+                  </div>
+                  {hasDisabledVerseOptions && (
+                    <p className="option-disabled-note">
+                      速覽模式僅朗讀標題，附經文與行內出處已停用。
+                    </p>
+                  )}
+                </fieldset>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {doc.skippedImagePages && doc.skippedImagePages.length > 0 && (
         <div className="reader-toolbar-sub">
@@ -643,11 +783,11 @@ export function ReaderView({
       )}
 
       {reviewBlock && (
-        <div className="reader-toolbar-sub">
-          <div className="review-bar" role="status">
+        <div ref={reviewStickyRef} className="review-bar-sticky">
+          <div className="review-bar" role="region" aria-label="待確認區塊導覽">
             <div className="review-bar-head">
-              <strong>
-                待確認 {safeReviewIndex + 1} / {reviewQueue.length}
+              <strong role="status" aria-live="polite">
+                待確認 {safeReviewIndex + 1} / {activeReviewQueue.length}
               </strong>
               <div className="review-bar-nav">
                 <button
@@ -661,7 +801,7 @@ export function ReaderView({
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={safeReviewIndex >= reviewQueue.length - 1}
+                  disabled={safeReviewIndex >= activeReviewQueue.length - 1}
                   onClick={() => jumpToReviewBlock(safeReviewIndex + 1)}
                 >
                   下一項
@@ -675,40 +815,74 @@ export function ReaderView({
                 </button>
               </div>
             </div>
+            {judgmentReviewQueue.length > 0 && structureReviewQueue.length > 0 && (
+              <div className="review-bar-tabs" role="tablist" aria-label="待確認篩選">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveReviewTab === 'all'}
+                  className={`btn btn-sm${effectiveReviewTab === 'all' ? ' btn-active' : ' btn-ghost'}`}
+                  onClick={() => {
+                    setReviewTab('all');
+                    jumpToReviewBlock(0, reviewQueue);
+                  }}
+                >
+                  全部 ({reviewQueue.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveReviewTab === 'judgment'}
+                  className={`btn btn-sm${effectiveReviewTab === 'judgment' ? ' btn-active' : ' btn-ghost'}`}
+                  onClick={() => {
+                    setReviewTab('judgment');
+                    jumpToReviewBlock(0, judgmentReviewQueue);
+                  }}
+                >
+                  AI 判斷 ({judgmentReviewQueue.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveReviewTab === 'structure'}
+                  className={`btn btn-sm${effectiveReviewTab === 'structure' ? ' btn-active' : ' btn-ghost'}`}
+                  onClick={() => {
+                    setReviewTab('structure');
+                    jumpToReviewBlock(0, structureReviewQueue);
+                  }}
+                >
+                  結構異常 ({structureReviewQueue.length})
+                </button>
+              </div>
+            )}
             <div className="badge-row">
-              {(reviewBlock.flags ?? []).map((flag) => (
-                <span key={flag} className="badge">
-                  {BLOCK_FLAG_LABELS[flag] ?? flag}
-                </span>
-              ))}
+              {(reviewBlock.flags ?? []).map((flag) => {
+                const group = getFlagGroup(flag);
+                return (
+                  <span
+                    key={flag}
+                    className={`badge ${group === 'judgment' ? 'badge-judgment' : 'badge-structure'}`}
+                  >
+                    {BLOCK_FLAG_LABELS[flag] ?? flag}
+                  </span>
+                );
+              })}
             </div>
-            <p className="review-bar-preview">{reviewBlock.text}</p>
+            <button
+              type="button"
+              className="review-bar-preview-btn"
+              onClick={() => scrollToElement(blockRefs.current.get(reviewBlock.id))}
+              title="點擊捲動至此區塊"
+            >
+              <span className="review-bar-preview">{reviewBlock.text}</span>
+            </button>
             <div className="review-bar-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => scrollToElement(blockRefs.current.get(reviewBlock.id))}
-              >
-                跳至區塊
-              </button>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => confirmReviewBlock(reviewBlock)}
               >
                 確認沒問題
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setMode('edit');
-                  requestAnimationFrame(() =>
-                    scrollToElement(blockRefs.current.get(reviewBlock.id)),
-                  );
-                }}
-              >
-                進入編輯
               </button>
             </div>
           </div>
@@ -744,7 +918,7 @@ export function ReaderView({
         </div>
       )}
 
-      {aiNotice && (
+      {editMode && aiNotice && (
         <div className="reader-toolbar-sub">
           <div
             className={`alert ${aiNotice.type === 'error' ? 'alert-error' : 'alert-info'}`}
@@ -969,10 +1143,12 @@ export function ReaderView({
 
           if (editMode) {
             const isCurrentBlock = block.id === currentSentence?.blockId;
+            const needsReview = reviewIdSet.has(block.id);
+            const isFocusedReview = reviewBlock?.id === block.id;
             return (
               <div
                 ref={registerRef}
-                className={`edit-block${isCurrentBlock ? ' edit-block--current' : ''}`}
+                className={`edit-block${isCurrentBlock ? ' edit-block--current' : ''}${needsReview ? ' edit-block--review' : ''}${isFocusedReview ? ' edit-block--review-active' : ''}`}
                 key={block.id}
               >
                 <div className="edit-block-controls">
@@ -1004,6 +1180,27 @@ export function ReaderView({
                   >
                     {block.skipped ? '已跳過（點此恢復）' : '跳過此段'}
                   </button>
+                  {needsReview &&
+                    (block.flags ?? []).map((flag) => {
+                      const group = getFlagGroup(flag);
+                      return (
+                        <span
+                          key={flag}
+                          className={`badge ${group === 'judgment' ? 'badge-judgment' : 'badge-structure'}`}
+                        >
+                          {BLOCK_FLAG_LABELS[flag] ?? flag}
+                        </span>
+                      );
+                    })}
+                  {needsReview && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => confirmReviewBlock(block)}
+                    >
+                      確認沒問題
+                    </button>
+                  )}
                   {isCurrentBlock && (
                     <span className="badge badge-accent">目前朗讀處</span>
                   )}
