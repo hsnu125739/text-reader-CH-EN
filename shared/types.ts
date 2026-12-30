@@ -9,14 +9,13 @@ export type SourceFormat =
   | 'paste';
 
 /** 目前解析管線版本號（供文件庫偵測舊版文件並提示重新分析） */
-export const CURRENT_PIPELINE_VERSION = 3;
+export const CURRENT_PIPELINE_VERSION = 4;
 
 export type LayoutDirection = 'horizontal' | 'vertical' | 'mixed';
 
 export type BlockRole =
-  | 'h1'
-  | 'h2'
-  | 'h3'
+  | 'heading'
+  | 'numbered'
   | 'body'
   | 'quote'
   | 'noise'
@@ -28,6 +27,17 @@ export type BlockRole =
   | 'sidenote'
   | 'meta'
   | 'toc';
+
+/** 結構化編號中繼資料（僅 role === 'numbered' 具備） */
+export interface BlockNumberingMeta {
+  sig: string;
+  tokenType: string;
+  value: number;
+  interval: number;
+  prefixLen: number;
+  rawToken: string;
+  isBullet: boolean;
+}
 
 export type DocCategory = 'prose' | 'academic' | 'sheet_music' | 'slides' | 'bible_outline';
 
@@ -111,6 +121,16 @@ export interface TextBlock {
   roleSource?: 'rule' | 'ai' | 'user';
   /** AI 角色判定信心度（0~1） */
   roleConfidence?: number;
+  /** 標題或編號的階層（1-based，僅 heading / numbered 有值，不限 3 層） */
+  level?: number;
+  /** 規則引擎原始判定的階層，供 AI 整理後一鍵還原 */
+  ruleLevel?: number;
+  /** 階層最終來源 */
+  levelSource?: 'rule' | 'ai' | 'user';
+  /** AI 階層判定信心度（0~1） */
+  levelConfidence?: number;
+  /** 編號結構中繼資料（僅 numbered 有值） */
+  numbering?: BlockNumberingMeta;
   /** 審計旗標（例如 none_answer、ai_rule_disagree） */
   flags?: string[];
   /** 區塊穩定錨點（頁碼|正規化前24字|同錨重複序號），供重跑管線轉移使用者覆寫 */
@@ -120,6 +140,7 @@ export interface TextBlock {
 export interface BlockOverride {
   anchor: string;
   role?: BlockRole;
+  level?: number;
   skipped?: boolean;
   text?: string;
 }
@@ -189,6 +210,10 @@ export interface SentenceItem {
   text: string;
   lang: SentenceLang;
   role: BlockRole;
+  /** 標題或編號的階層（1-based，僅 heading / numbered 有值） */
+  level?: number;
+  /** 編號結構中繼資料（供朗讀稿前綴展開與速覽排除項目符號） */
+  numbering?: BlockNumberingMeta;
   /** 若為段落最後一句則為 true，供 SSML 加上段落停頓 */
   isBlockEnd: boolean;
   /** 若此句之後緊鄰場景分隔線（如 ***），於 SSML 輸出長留白停頓 */

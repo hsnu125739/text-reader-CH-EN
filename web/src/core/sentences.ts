@@ -127,6 +127,11 @@ function isProtectedPeriod(text: string, dotIndex: number): boolean {
     return true;
   }
 
+  // 段首清單／綱目編號前綴（如 1.、10.、1.1.）不斷句（單字母如 a. 已由下方縮寫規則保護）
+  if (/^\s*\d{1,2}(?:\.\d{1,2})*\.$/.test(text.slice(0, dotIndex + 1))) {
+    return true;
+  }
+
   // 英文省略號（...）交由迴圈往後吃掉
   if (next === '.') {
     return true;
@@ -355,6 +360,8 @@ export function buildSentencesFromBlocks(
         text: part,
         lang,
         role: block.role,
+        ...(block.level !== undefined ? { level: block.level } : {}),
+        ...(partIndex === 0 && block.numbering ? { numbering: block.numbering } : {}),
         isBlockEnd: isLast,
         ...(isLast && sceneBreakAfter ? { sceneBreakAfter: true } : {}),
         estimatedSeconds,
@@ -407,7 +414,7 @@ export function buildSentencesFromBlocks(
 
     const trimmed = block.text.trim();
     if (repeatChorus) {
-      if (block.role === 'h1') {
+      if (block.role === 'heading' && block.level === 1) {
         if (inLaterVerse) appendChorusRepeat();
         inLaterVerse = false;
         collectingChorus = false;

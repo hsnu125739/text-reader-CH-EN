@@ -7,8 +7,8 @@
     "category": "bible_outline",
     "features": ["bible_refs"],
     "roles": [
-      { "startsWith": "壹 信徒（二）", "role": "h1" },
-      { "startsWith": "一 耶和華是我的牧者", "role": "h2" }
+      { "startsWith": "壹 信徒（二）", "role": "numbered" },
+      { "startsWith": "一 耶和華是我的牧者", "role": "numbered" }
     ],
     "noise": [
       "© 2026 Public Domain Corpus"

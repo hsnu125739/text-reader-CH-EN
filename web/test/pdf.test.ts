@@ -60,7 +60,8 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const fullText = activeTexts.join('\n');
 
     // 確認頂標最前，左欄完整出現在右欄之前
-    expect(doc.blocks[0].role).toBe('h1');
+    expect(doc.blocks[0].role).toBe('heading');
+    expect(doc.blocks[0].level).toBe(1);
     expect(doc.blocks[0].text).toContain('Annual Technical Review');
 
     const idxLeftStart = fullText.indexOf('Left column opens');
@@ -211,10 +212,10 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const doc = await parseLocalFile(makeFile(pdfBytes, 'mixed-headings.pdf'));
 
     expect(doc.detectedLayout).toBe('mixed');
-    const rolesByText = new Map(doc.blocks.map((b) => [b.text, b.role]));
-    expect(rolesByText.get('Main Document Title')).toBe('h1');
-    expect(rolesByText.get('Section Overview')).toBe('h2');
-    expect(rolesByText.get('1.1 Core Architecture')).toBe('h3');
+    const rolesByText = new Map(doc.blocks.map((b) => [b.text, [b.role, b.level]]));
+    expect(rolesByText.get('Main Document Title')).toEqual(['heading', 1]);
+    expect(rolesByText.get('Section Overview')).toEqual(['heading', 2]);
+    expect(rolesByText.get('1.1 Core Architecture')).toEqual(['heading', 3]);
   });
 
   it('歌譜 PDF：寬字距不誤判雙欄、濾除和弦與調號、跨和弦接回斷詞且段首標記分段', async () => {
@@ -316,8 +317,8 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(doc.title).toBe('Slide One Title');
     expect(doc.skippedImagePages).toEqual([2]);
     const rolesByText = new Map(doc.blocks.map((b) => [b.text, b.role]));
-    expect(rolesByText.get('Slide One Title')).toBe('h1');
-    expect(rolesByText.get('Why is this heading a question?')).toBe('h1');
+    expect(rolesByText.get('Slide One Title')).toBe('heading');
+    expect(rolesByText.get('Why is this heading a question?')).toBe('heading');
     expect(
       doc.blocks.some(
         (b) => b.text === '2:7 Body row one explains context without ending yet on the first wrapped line.'
@@ -357,24 +358,26 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(noise.some((b) => b.text.includes('Living Stream Ministry'))).toBe(true);
 
     // 封面獨立不黏成一行
-    expect(active[0].role).toBe('h1');
+    expect(active[0].role).toBe('heading');
+    expect(active[0].level).toBe(1);
     expect(active[0].text).toBe('二○二六年訓練信息綱目');
-    expect(active[1].role).toBe('h1');
+    expect(active[1].role).toBe('heading');
+    expect(active[1].level).toBe(1);
     expect(active[1].text).toBe('第七篇');
 
     // 附經文各自獨立分塊且標記為 verse 角色（即使前一節以分號結尾也不併入）
     expect(active.some((b) => b.role === 'verse' && b.text === '帖前 2:2 第二節經文前半；')).toBe(true);
     expect(active.some((b) => b.role === 'verse' && b.text === '帖前 2:3 第三節經文內容。')).toBe(true);
 
-    // 大點／中點／小點正確分級且多行完整合併
+    // 大點／中點／小點正確分級（level 1 / 2 / 3）且多行完整合併
     expect(
-      active.some((b) => b.role === 'h1' && b.text.includes('奉獻給主作信徒榜樣—帖後三 9：'))
+      active.some((b) => b.role === 'numbered' && b.level === 1 && b.text.includes('奉獻給主作信徒榜樣—帖後三 9：'))
     ).toBe(true);
     expect(
-      active.some((b) => b.role === 'h2' && b.text.includes('而因父活著使父得榮耀─約六 57。'))
+      active.some((b) => b.role === 'numbered' && b.level === 2 && b.text.includes('而因父活著使父得榮耀─約六 57。'))
     ).toBe(true);
     expect(
-      active.some((b) => b.role === 'h3' && b.text === '1 使徒一面爭戰一面放膽講說—2 節。')
+      active.some((b) => b.role === 'numbered' && b.level === 3 && b.text === '1 使徒一面爭戰一面放膽講說—2 節。')
     ).toBe(true);
   });
 
@@ -454,12 +457,12 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       'First bullet point',
       'Second bullet point',
     ]);
-    expect(p2.find((b) => b.text === 'Workshop Slides')?.role).toBe('h1');
+    expect(p2.find((b) => b.text === 'Workshop Slides')?.role).toBe('heading');
 
-    // 第 3 頁：版權行濾除、附經文（verse）與大點 h1 獨立保留
+    // 第 3 頁：版權行濾除、附經文（verse）與大點 numbered L1 獨立保留
     expect(p3.some((b) => b.skipped && b.role === 'noise' && b.text.includes('Living Stream Ministry'))).toBe(true);
     expect(p3.some((b) => !b.skipped && b.role === 'verse' && b.text === '帖前 2:1 弟兄們親自曉得。')).toBe(true);
-    expect(p3.some((b) => !b.skipped && b.role === 'h1' && b.text === '壹 牧養人作榜樣—帖後三 9：')).toBe(true);
+    expect(p3.some((b) => !b.skipped && b.role === 'numbered' && b.level === 1 && b.text === '壹 牧養人作榜樣—帖後三 9：')).toBe(true);
   });
 
   it('窄間距（~16pt）雙欄論文與左側 90° 旋轉 arXiv 浮水印隔離不誤殺正文', async () => {
@@ -611,10 +614,10 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(doc.title).toBe('2025 夏季訓練（聽抄）');
     const active = doc.blocks.filter((b) => !b.skipped);
     expect(active.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '2025 夏季訓練（聽抄）'],
-      ['h2', '週 一'],
-      ['h1', '叁 聖經中有五大奧祕：'],
-      ['h2', '一 宇宙的奧祕就是神——創一 1。'],
+      ['heading', '2025 夏季訓練（聽抄）'],
+      ['heading', '週 一'],
+      ['numbered', '叁 聖經中有五大奧祕：'],
+      ['numbered', '一 宇宙的奧祕就是神——創一 1。'],
       ['sidenote', '神格的奧秘'],
       ['body', '啟示錄四章說到一切受造之物都是出於神心裏的奧祕。'],
       ['body', '2004 夏季訓練標語'],
@@ -666,12 +669,12 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     });
     const active = doc.blocks.filter((b) => !b.skipped);
     expect(active.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '壹 羅馬書啟示在創造裏的神：'],
-      ['h2', '一 有神具體的創造給人確鑿的啟示。'],
+      ['numbered', '壹 羅馬書啟示在創造裏的神：'],
+      ['numbered', '一 有神具體的創造給人確鑿的啟示。'],
       ['body', '第三中點說，有神具體的創造給人這樣確鑿的啟示，人就沒有藉口說他不能曉得神。'],
-      ['h1', '貳 羅馬書啟示在定罪裏的神：'],
+      ['numbered', '貳 羅馬書啟示在定罪裏的神：'],
       ['body', '第三中點說，審判之下。（羅三19）'],
-      ['h2', '四 『沒有義人，連一個也沒有；』——10節。'],
+      ['numbered', '四 『沒有義人，連一個也沒有；』——10節。'],
     ]);
   });
 
@@ -699,16 +702,16 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     );
     const active = doc.blocks.filter((b) => !b.skipped);
     expect(active.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '拾壹 羅馬書啟示在身體生活裏的神：'],
+      ['numbered', '拾壹 羅馬書啟示在身體生活裏的神：'],
       [
         'body',
         '所以在這裏我們能看見，我們正朝著一個點前進，就是生機的救恩。我們現在所講的這一切點，都是我們法理救贖的一部分，作神救恩的根基。我們要持守這身體的一，就必須接納所有在基督裏的眾信徒。',
       ],
-      ['h2', '一、以頓號切割的中點標題。'],
-      ['h2', '二，以全形逗點切割的中點標題。'],
-      ['h2', '三,以半形逗點切割的中點標題。'],
-      ['h2', '四.以英文點切割的中點標題。'],
-      ['h2', '五 主耶穌是榜樣，祂享受父最豐富的恩典。'],
+      ['numbered', '一、以頓號切割的中點標題。'],
+      ['numbered', '二，以全形逗點切割的中點標題。'],
+      ['numbered', '三,以半形逗點切割的中點標題。'],
+      ['numbered', '四.以英文點切割的中點標題。'],
+      ['numbered', '五 主耶穌是榜樣，祂享受父最豐富的恩典。'],
     ]);
   });
 
@@ -728,15 +731,51 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     });
     const active = doc.blocks.filter((b) => !b.skipped);
     expect(active.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '壹 羅馬書啟示在創造裏的神：'],
+      ['numbered', '壹 羅馬書啟示在創造裏的神：'],
       [
         'body',
         '感謝神給我們永遠的歷史，也感謝神給我們永遠的定命。這永遠是真實的，這是永遠有的可以感謝的事。甚至一早醒來就說：『神，謝謝你賜給我新的一天。謝謝你，今天我還有氣息。』這就是約束的路。我就是被這一小點感動。就是在論定罪的這一段裏，神也呈現約束的路。',
       ],
-      ['h1', '參 羅馬書啟示在救贖裏的神：'],
+      ['numbered', '參 羅馬書啟示在救贖裏的神：'],
       ['body', '第叄大點，羅馬書啓示在救贖裏的神。救贖裏的神。'],
-      ['h2', '一 神的定罪暴露人需要救恩；公義的神要拯救有罪的人，就需要救贖。'],
+      ['numbered', '一 神的定罪暴露人需要救恩；公義的神要拯救有罪的人，就需要救贖。'],
     ]);
+  });
+
+  it('bible_outline（第十篇／邊界）：2.與a.無空白正確切塊分層，且 3.14 / 1,000 / a.m. 不誤切塊', async () => {
+    const ops: PdfTextDrawOp[] = [
+      { text: '壹 大點標題：', x: 36, y: 760, fontSize: 12, font: 'cjk' },
+      { text: '一 中點標題：', x: 48, y: 740, fontSize: 12, font: 'cjk' },
+      { text: '1.第一小點說明。', x: 60, y: 720, fontSize: 12, font: 'cjk' },
+      { text: '2.彼前一章二十節說，基督被豫先知道：', x: 60, y: 700, fontSize: 12, font: 'cjk' },
+      { text: 'a.基督在創立世界以前豫先被神知道。', x: 72, y: 680, fontSize: 12, font: 'cjk' },
+      { text: '二 另一中點標題：', x: 48, y: 660, fontSize: 12, font: 'cjk' },
+      { text: '1.另一小點說明。', x: 60, y: 640, fontSize: 12, font: 'cjk' },
+      { text: '2.第二小點說明：', x: 60, y: 620, fontSize: 12, font: 'cjk' },
+      { text: 'a.另一組次小點。', x: 72, y: 600, fontSize: 12, font: 'cjk' },
+      { text: '貳 第二大點：', x: 36, y: 580, fontSize: 12, font: 'cjk' },
+      { text: '一 再次重置中點。', x: 48, y: 560, fontSize: 12, font: 'cjk' },
+      { text: '3.14 is pi and 1,000 people met at a.m. sharp', x: 72, y: 540, fontSize: 12 },
+      { text: '1,000 個聖徒聚集。', x: 72, y: 520, fontSize: 12, font: 'cjk' },
+      { text: 'a.m. 是上午時間標記。', x: 72, y: 500, fontSize: 12, font: 'cjk' },
+    ];
+    const doc = await parseLocalFile(makeFile(buildPdfBytes([{ ops }]), 'outline-lesson10.pdf'), undefined, {
+      category: 'bible_outline',
+    });
+    const active = doc.blocks.filter((b) => !b.skipped);
+    expect(active.slice(0, 5).map((b) => [b.role, b.level, b.text])).toEqual([
+      ['numbered', 1, '壹 大點標題：'],
+      ['numbered', 2, '一 中點標題：'],
+      ['numbered', 3, '1.第一小點說明。'],
+      ['numbered', 3, '2.彼前一章二十節說，基督被豫先知道：'],
+      ['numbered', 4, 'a.基督在創立世界以前豫先被神知道。'],
+    ]);
+    // 小數點／千分位／英文縮寫不應被誤判為編號
+    const tail = active.slice(11);
+    expect(tail.every((b) => b.role === 'body')).toBe(true);
+    expect(tail.some((b) => b.text.includes('3.14'))).toBe(true);
+    expect(tail.some((b) => b.text.includes('1,000'))).toBe(true);
+    expect(tail.some((b) => b.text.includes('a.m.'))).toBe(true);
   });
 
   it('P7 PDF 書籤樹鎖定 h1/h2（不受小字體與 60 字上限降級）且過濾直排注音小字', async () => {
@@ -782,9 +821,9 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const outlineDoc = await parseLocalFile(makeFile(outlinePdf, 'bookmarked.pdf'), undefined, {
       category: 'prose',
     });
-    const byText = new Map(outlineDoc.blocks.map((b) => [b.text, b.role]));
-    expect(byText.get(longOutlineTitle)).toBe('h1');
-    expect(byText.get('Subsection From Bookmark')).toBe('h2');
+    const byText = new Map(outlineDoc.blocks.map((b) => [b.text, [b.role, b.level]]));
+    expect(byText.get(longOutlineTitle)).toEqual(['heading', 1]);
+    expect(byText.get('Subsection From Bookmark')).toEqual(['heading', 2]);
     expect(
       outlineDoc.blocks.find((b) => b.text.includes('Normal body paragraph'))?.role
     ).toBe('body');
@@ -929,7 +968,7 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
 
     const p1 = doc.blocks.filter((b) => b.pageNumber === 1 && !b.skipped);
     expect(p1.map((b) => [b.role, b.text])).toEqual([
-      ['h3', '脫去舊人觀念，活出新人實際'],
+      ['heading', '脫去舊人觀念，活出新人實際'],
       ['body', '弗四22 在從前的生活樣式上，脫去了舊人，而在你們心思的靈裏得以更新。'],
       ['body', '我們天然的人和老舊的觀念都需要得更新。惟有神的話能更新我們的心思，活出團體的新人生活。'],
       ['body', '（以弗所書生命讀經，第九十三篇。）'],
@@ -938,10 +977,10 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
 
     const p2 = doc.blocks.filter((b) => b.pageNumber === 2 && !b.skipped);
     expect(p2.map((b) => [b.role, b.text])).toEqual([
-      ['h3', '特點'],
+      ['heading', '特點'],
       ['body', '羅馬書：從罪人的光景。'],
       ['body', '以弗所書：從永遠裏，從諸天界裏，從神的心，從神永遠的定旨寫的。'],
-      ['h3', '位置'],
+      ['heading', '位置'],
       ['body', '加拉太書：基督與宗教及其律法相對。'],
     ]);
 
@@ -967,6 +1006,6 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const doc = await parseLocalFile(makeFile(pdfBytes, 'fake-bold-prose.pdf'), undefined, {
       category: 'prose',
     });
-    expect(doc.blocks.find((b) => b.text === 'Fake Bold Subheading')?.role).toBe('h3');
+    expect(doc.blocks.find((b) => b.text === 'Fake Bold Subheading')?.role).toBe('heading');
   });
 });

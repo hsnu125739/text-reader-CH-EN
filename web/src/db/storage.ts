@@ -3,12 +3,17 @@ import {
   CURRENT_SETTINGS_VERSION,
   DEFAULT_SETTINGS,
   type AudioCacheEntry,
+  type BlockRole,
+  type DocCategory,
   type DocumentRecord,
   type LexiconEntry,
   type SourceBlobRecord,
   type TemplateFingerprintRecord,
+  type TextBlock,
   type UserSettings,
 } from '@reader/shared';
+import { SKIP_NUMBERING_ROLES } from '../core/structure/hierarchy';
+import { detectNumberings, toBlockNumberingMeta } from '../core/structure/numbering';
 
 interface ReaderDB extends DBSchema {
   documents: {
@@ -69,15 +74,115 @@ function getDb(): Promise<IDBPDatabase<ReaderDB>> {
   return dbPromise;
 }
 
+function legacyHeadingLevel(role: string): number | null {
+  if (role === 'h1') return 1;
+  if (role === 'h2') return 2;
+  if (role === 'h3') return 3;
+  return null;
+}
+
+/** 將舊版 IndexedDB 文件中的 h1/h2/h3 遷移為 heading/numbered + level */
+export function migrateDocumentRoles(doc: DocumentRecord): { doc: DocumentRecord; changed: boolean } {
+  const hasLegacyIn = (list?: { role?: string; ruleRole?: string }[]) =>
+    Boolean(
+      list?.some(
+        (item) =>
+          (item.role !== undefined && legacyHeadingLevel(item.role) !== null) ||
+          (item.ruleRole !== undefined && legacyHeadingLevel(item.ruleRole) !== null)
+      )
+    );
+
+  if (
+    !hasLegacyIn(doc.blocks) &&
+    !hasLegacyIn(doc.sentences) &&
+    !hasLegacyIn(doc.overrides) &&
+    !hasLegacyIn(doc.previousSnapshot?.blocks)
+  ) {
+    return { doc, changed: false };
+  }
+
+  const category: DocCategory = doc.category ?? 'prose';
+  const migrateBlockList = (list: TextBlock[]): TextBlock[] => {
+    const nums = detectNumberings(
+      list.map((b) => ({ text: b.text, skip: SKIP_NUMBERING_ROLES.has(b.role) })),
+      category
+    );
+    return list.map((b, i) => {
+      const roleLvl = legacyHeadingLevel(b.role as string);
+      const ruleLvl = legacyHeadingLevel(b.ruleRole as string);
+      if (roleLvl === null && ruleLvl === null) return b;
+      const num = nums[i];
+      const nextRole: BlockRole = roleLvl !== null ? (num ? 'numbered' : 'heading') : b.role;
+      const nextRuleRole: BlockRole = ruleLvl !== null ? (num ? 'numbered' : 'heading') : b.ruleRole;
+      const level = b.level ?? roleLvl ?? undefined;
+      const ruleLevel = b.ruleLevel ?? ruleLvl ?? undefined;
+      return {
+        ...b,
+        role: nextRole,
+        ruleRole: nextRuleRole,
+        ...(level !== undefined ? { level } : {}),
+        ...(ruleLevel !== undefined ? { ruleLevel } : {}),
+        ...(num && nextRole === 'numbered' ? { numbering: toBlockNumberingMeta(num) } : {}),
+      };
+    });
+  };
+
+  const blocks = migrateBlockList(doc.blocks);
+  const blockMap = new Map(blocks.map((b) => [b.id, b]));
+  const sentences = doc.sentences.map((s) => {
+    const lvl = legacyHeadingLevel(s.role as string);
+    if (lvl === null) return s;
+    const owner = blockMap.get(s.blockId);
+    const nextRole: BlockRole = owner && (owner.role === 'heading' || owner.role === 'numbered') ? owner.role : 'heading';
+    return {
+      ...s,
+      role: nextRole,
+      level: s.level ?? owner?.level ?? lvl,
+      ...(owner?.numbering ? { numbering: owner.numbering } : {}),
+    };
+  });
+
+  const overrides = doc.overrides?.map((o) => {
+    const lvl = o.role ? legacyHeadingLevel(o.role as string) : null;
+    if (lvl === null) return o;
+    return { ...o, role: 'heading' as BlockRole, level: o.level ?? lvl };
+  });
+
+  const previousSnapshot = doc.previousSnapshot
+    ? { ...doc.previousSnapshot, blocks: migrateBlockList(doc.previousSnapshot.blocks) }
+    : undefined;
+
+  return {
+    doc: {
+      ...doc,
+      blocks,
+      sentences,
+      ...(overrides ? { overrides } : {}),
+      ...(previousSnapshot ? { previousSnapshot } : {}),
+    },
+    changed: true,
+  };
+}
+
 export async function listDocuments(): Promise<DocumentRecord[]> {
   const db = await getDb();
-  const docs = await db.getAll('documents');
-  return docs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const rawDocs = await db.getAll('documents');
+  const migrated: DocumentRecord[] = [];
+  for (const raw of rawDocs) {
+    const res = migrateDocumentRoles(raw);
+    if (res.changed) await db.put('documents', res.doc);
+    migrated.push(res.doc);
+  }
+  return migrated.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export async function getDocument(id: string): Promise<DocumentRecord | undefined> {
   const db = await getDb();
-  return db.get('documents', id);
+  const raw = await db.get('documents', id);
+  if (!raw) return undefined;
+  const res = migrateDocumentRoles(raw);
+  if (res.changed) await db.put('documents', res.doc);
+  return res.doc;
 }
 
 export async function saveDocument(doc: DocumentRecord): Promise<void> {

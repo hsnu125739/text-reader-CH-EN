@@ -104,11 +104,34 @@ export function isPolicyOverridableSkippedRole(role: BlockRole): boolean {
   return role === 'code' || role === 'footnote' || role === 'toc' || role === 'meta';
 }
 
+/** 判斷區塊或句子是否為可導航標題（heading 或有序 numbered，排除無序項目符號） */
+export function isNavigableHeading(
+  item: Pick<TextBlock, 'role' | 'numbering'>
+): boolean {
+  return item.role === 'heading' || (item.role === 'numbered' && !item.numbering?.isBullet);
+}
+
+/** 計算閱讀頁與目錄的顯示層級（1–6）：heading 對應 L1–L6，numbered 往後延一位對應 L2–L6（L6 夾限為 6） */
+export function getDisplayHeadingLevel(
+  item: Pick<TextBlock, 'role' | 'level'>
+): number {
+  const base = Math.min(Math.max(item.level ?? 1, 1), 6);
+  return item.role === 'numbered' ? Math.min(base + 1, 6) : base;
+}
+
 /** 判斷區塊在目前角色政策下是否納入朗讀句子列表（單一真相來源） */
 export function isBlockIncludedByPolicy(
-  block: Pick<TextBlock, 'role' | 'roleSource' | 'skipped'>,
+  block: Pick<TextBlock, 'role' | 'roleSource' | 'skipped' | 'numbering'>,
   rolePolicy: Readonly<Record<BlockRole, RolePolicyAction>>
 ): boolean {
+  // 速覽模式（body === 'skip'）排除無序項目符號，保留標題與有序編號
+  if (
+    block.role === 'numbered' &&
+    block.numbering?.isBullet &&
+    rolePolicy.body === 'skip'
+  ) {
+    return false;
+  }
   if (!block.skipped) return true;
   if (block.roleSource === 'user') return false;
   return isPolicyOverridableSkippedRole(block.role) && rolePolicy[block.role] !== 'skip';
@@ -297,9 +320,8 @@ export const READING_OPTIONS: readonly ReadingOption[] = [
 
 /** 預設角色朗讀政策（對應完整模式） */
 export const DEFAULT_ROLE_POLICY: Record<BlockRole, RolePolicyAction> = {
-  h1: 'read',
-  h2: 'read',
-  h3: 'read',
+  heading: 'read',
+  numbered: 'read',
   body: 'read',
   quote: 'read',
   table: 'read',
@@ -313,11 +335,39 @@ export const DEFAULT_ROLE_POLICY: Record<BlockRole, RolePolicyAction> = {
   noise: 'skip',
 };
 
+const LEVEL1_HEADING_PROSODY: ProsodySpec = {
+  beforeBreak: '400ms',
+  afterBreak: '650ms',
+  rate: '92%',
+  pitch: '-1st',
+};
+
+const SUB_HEADING_PROSODY: ProsodySpec = {
+  beforeBreak: '280ms',
+  afterBreak: '450ms',
+  rate: '95%',
+  pitch: '-0.5st',
+};
+
+/** 依區塊角色與層級（1-based）取得朗讀韻律規格 */
+export function getProsodyForSentence(
+  prosody: Readonly<Record<BlockRole, ProsodySpec>>,
+  role: BlockRole,
+  level?: number
+): ProsodySpec {
+  if (role === 'heading' || role === 'numbered') {
+    if (prosody[role] !== DEFAULT_PROSODY_BY_ROLE[role]) {
+      return prosody[role];
+    }
+    return (level ?? 1) <= 1 ? LEVEL1_HEADING_PROSODY : SUB_HEADING_PROSODY;
+  }
+  return prosody[role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+}
+
 /** 各區塊角色的預設韻律表（取代原 ssml.ts 的硬編碼 switch） */
 export const DEFAULT_PROSODY_BY_ROLE: Record<BlockRole, ProsodySpec> = {
-  h1: { beforeBreak: '400ms', afterBreak: '650ms', rate: '92%', pitch: '-1st' },
-  h2: { beforeBreak: '280ms', afterBreak: '450ms', rate: '95%', pitch: '-0.5st' },
-  h3: { beforeBreak: '280ms', afterBreak: '450ms', rate: '95%', pitch: '-0.5st' },
+  heading: LEVEL1_HEADING_PROSODY,
+  numbered: SUB_HEADING_PROSODY,
   quote: { beforeBreak: '220ms', afterBreak: '350ms', rate: '94%' },
   body: { blockEndBreak: '320ms' },
   table: { blockEndBreak: '320ms' },
@@ -425,9 +475,8 @@ export function resolveRolePolicy(
 
   if (preset === 'skim') {
     return {
-      h1: 'read',
-      h2: 'read',
-      h3: 'read',
+      heading: 'read',
+      numbered: 'read',
       body: 'skip',
       quote: 'skip',
       table: 'skip',
@@ -498,9 +547,15 @@ export function resolveReadingProfile(
 
   let prosody: Record<BlockRole, ProsodySpec> = DEFAULT_PROSODY_BY_ROLE;
   if (category === 'sheet_music') {
+    const lyricProsody: ProsodySpec = {
+      afterBreak: '220ms',
+      rate: '92%',
+      blockEndBreak: '550ms',
+    };
     prosody = {
       ...prosody,
-      body: { afterBreak: '220ms', rate: '92%', blockEndBreak: '550ms' },
+      body: lyricProsody,
+      numbered: lyricProsody,
     };
   } else if (category === 'slides') {
     prosody = {

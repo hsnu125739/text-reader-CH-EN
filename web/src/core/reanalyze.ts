@@ -18,11 +18,11 @@ import {
   parseLocalFile,
   parsePastedText,
   parsePastedTextAsync,
+  restructureBlocksForCategory,
   updateDocumentCategory,
   type DocumentClassifier,
   type DocumentPagesClassifier,
 } from './pipeline';
-import { applyRulesForBlocksByPage } from './rule-registry';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
 
 export { assignBlockAnchors };
@@ -76,7 +76,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 export function recordUserOverride(
   doc: DocumentRecord,
   blockId: string,
-  patch: Partial<Pick<TextBlock, 'role' | 'skipped' | 'text'>>
+  patch: Partial<Pick<TextBlock, 'role' | 'level' | 'skipped' | 'text'>>
 ): BlockOverride[] {
   const existing = doc.overrides ?? [];
   const targetIdx = doc.blocks.findIndex((b) => b.id === blockId);
@@ -90,14 +90,48 @@ export function recordUserOverride(
     ...(prevIdx >= 0 ? existing[prevIdx] : {}),
     anchor,
     ...(patch.role !== undefined ? { role: patch.role } : {}),
+    ...(patch.level !== undefined ? { level: patch.level } : {}),
     ...(patch.skipped !== undefined ? { skipped: patch.skipped } : {}),
     ...(patch.text !== undefined ? { text: patch.text } : {}),
   };
+  if (
+    patch.role !== undefined &&
+    patch.role !== 'heading' &&
+    patch.role !== 'numbered' &&
+    patch.level === undefined
+  ) {
+    delete merged.level;
+  }
 
   if (prevIdx >= 0) {
     return existing.map((o, i) => (i === prevIdx ? merged : o));
   }
   return [...existing, merged];
+}
+
+function applyOverrideToBlock(block: TextBlock, ov: BlockOverride): void {
+  if (ov.role !== undefined) {
+    block.role = ov.role;
+    if (ov.role !== 'heading' && ov.role !== 'numbered') {
+      delete block.level;
+      delete block.levelSource;
+      delete block.levelConfidence;
+      delete block.numbering;
+    } else if (ov.role === 'heading') {
+      delete block.numbering;
+    }
+  }
+  if (ov.level !== undefined && (block.role === 'heading' || block.role === 'numbered')) {
+    block.level = ov.level;
+    block.levelSource = 'user';
+  }
+  if (ov.skipped !== undefined) {
+    block.skipped = ov.skipped;
+  }
+  if (ov.role !== undefined || ov.level !== undefined || ov.skipped !== undefined) {
+    block.roleSource = 'user';
+    delete block.flags;
+  }
 }
 
 /**
@@ -132,16 +166,7 @@ export function applyOverridesToBlocks(
     usedIndices.add(idx);
     matchedOverrideIndices.add(ovIdx);
     const block = result[idx];
-    if (ov.role !== undefined) {
-      block.role = ov.role;
-    }
-    if (ov.skipped !== undefined) {
-      block.skipped = ov.skipped;
-    }
-    if (ov.role !== undefined || ov.skipped !== undefined) {
-      block.roleSource = 'user';
-      delete block.flags;
-    }
+    applyOverrideToBlock(block, ov);
     if (ov.text !== undefined) {
       block.text = ov.text;
     }
@@ -172,17 +197,7 @@ export function applyOverridesToBlocks(
 
     if (matchedIdx >= 0) {
       usedIndices.add(matchedIdx);
-      const block = result[matchedIdx];
-      if (ov.role !== undefined) {
-        block.role = ov.role;
-      }
-      if (ov.skipped !== undefined) {
-        block.skipped = ov.skipped;
-      }
-      if (ov.role !== undefined || ov.skipped !== undefined) {
-        block.roleSource = 'user';
-        delete block.flags;
-      }
+      applyOverrideToBlock(result[matchedIdx], ov);
       if (ov.text !== undefined) {
         unmatchedOverrides.push({
           anchor: ov.anchor,
@@ -395,9 +410,8 @@ export async function reanalyzeDocument(
     };
   } else {
     const category = doc.category ?? 'prose';
-    const initialFeatures = detectDocumentFeatures(doc.blocks, category);
     const ruled = assignBlockAnchors(
-      applyRulesForBlocksByPage(doc.blocks, category, doc.pageCategories, initialFeatures)
+      restructureBlocksForCategory(doc.blocks, category, doc.pageCategories)
     );
     const { blocks: merged } = applyOverridesToBlocks(ruled, doc.overrides ?? []);
     const blocks = detectBlockQualityFlags(merged, category);

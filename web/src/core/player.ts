@@ -12,7 +12,7 @@ import {
   type TtsResponse,
 } from '../api/client';
 import { getAudio, putAudio } from '../db/storage';
-import { getReadingOption } from './speech';
+import { getReadingOption, isNavigableHeading } from './speech';
 import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './ssml';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';
@@ -424,8 +424,7 @@ export class ReaderPlayer {
 
     if (this.state.sleepTimer === 'chapter') {
       const nextSentence = this.doc.sentences[nextIdx];
-      const isHeading =
-        nextSentence.role === 'h1' || nextSentence.role === 'h2' || nextSentence.role === 'h3';
+      const isHeading = isNavigableHeading(nextSentence);
       if (isHeading && nextSentence.blockId !== this.chapterStartBlockId) {
         this.clearSleepTimer();
         this.patchState({

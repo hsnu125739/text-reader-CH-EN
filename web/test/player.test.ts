@@ -336,11 +336,11 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
       id: 'd-sleep',
       blocks: [
         { id: 'b-1', order: 0, role: 'body', ruleRole: 'body', text: 'x', skipped: false },
-        { id: 'b-2', order: 1, role: 'h2', ruleRole: 'h2', text: 'y', skipped: false },
+        { id: 'b-2', order: 1, role: 'heading', ruleRole: 'heading', level: 2, ruleLevel: 2, text: 'y', skipped: false },
       ],
       sentences: [
         { id: 's-0', blockId: 'b-1', index: 0, text: '第一章正文。', lang: 'zh', role: 'body', isBlockEnd: true, estimatedSeconds: 1 },
-        { id: 's-1', blockId: 'b-2', index: 1, text: '第二章標題', lang: 'zh', role: 'h2', isBlockEnd: true, estimatedSeconds: 1 },
+        { id: 's-1', blockId: 'b-2', index: 1, text: '第二章標題', lang: 'zh', role: 'heading', level: 2, isBlockEnd: true, estimatedSeconds: 1 },
       ],
     });
 

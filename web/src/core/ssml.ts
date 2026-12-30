@@ -13,6 +13,7 @@ import {
   DEFAULT_PROSODY_BY_ROLE,
   escapeXml,
   getDocOptionContext,
+  getProsodyForSentence,
   inferVoiceTier,
   renderSentenceScript,
   resolveReadingProfile,
@@ -23,9 +24,8 @@ import {
 } from './speech';
 
 const ALL_READ_ROLE_POLICY: Record<BlockRole, RolePolicyAction> = {
-  h1: 'read',
-  h2: 'read',
-  h3: 'read',
+  heading: 'read',
+  numbered: 'read',
   body: 'read',
   quote: 'read',
   noise: 'read',
@@ -95,7 +95,7 @@ function renderPayloadWithProfile(
     };
   }
 
-  const prosody = profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+  const prosody = getProsodyForSentence(profile.prosody, sentence.role, sentence.level);
   const nodes =
     rendered.ssmlNodes ?? buildRoleSsmlNodes(rendered.spoken, prosody, sentence.isBlockEnd);
   const content = serializeSsml(nodes, tier);
@@ -199,7 +199,7 @@ export function prepareSentenceSpeech(
         rendered.ssmlNodes ??
           buildRoleSsmlNodes(
             rendered.spoken,
-            profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body,
+            getProsodyForSentence(profile.prosody, sentence.role, sentence.level),
             sentence.isBlockEnd
           ),
         tier

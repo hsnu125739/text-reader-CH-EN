@@ -1,5 +1,4 @@
 import type { DocCategory, TextBlock } from '@reader/shared';
-import { parseChineseNumber } from './features';
 
 /** AI 判定低信心門檻（已由 10 份黃金語料 227 候選區塊校準：一致 p50=0.751、不一致 p50=0.631，0.70–0.75 區間平滑） */
 export const LOW_CONFIDENCE_THRESHOLD = 0.72;
@@ -42,42 +41,6 @@ const MANAGED_QUALITY_FLAGS = new Set([
   'outline_sequence_break',
 ]);
 
-const LEGAL_DIGIT_MAP: Record<string, number> = {
-  壹: 1,
-  貳: 2,
-  參: 3,
-  叁: 3,
-  肆: 4,
-  伍: 5,
-  陸: 6,
-  柒: 7,
-  捌: 8,
-  玖: 9,
-};
-
-const MAJOR_MARKER_RE = /^([壹貳參叁肆伍陸柒捌玖拾]+)(?:\s|[\u4E00-\u9FFF「『（(《])/;
-const MID_MARKER_RE = /^([一二三四五六七八九十]+)(?:\s+(?!\d)|(?=[\u4E00-\u9FFF「『（(《]))/;
-const SMALL_MARKER_RE = /^(\d{1,2})\s+\S/;
-const CHAPTER_NUM_RE = /^(?:第\s*([一二三四五六七八九十百零\d]+)\s*[章篇部]|Chapter\s+(\d+))/i;
-const DOTTED_SUB_HEADING_RE = /^(\d+)\.(\d+)(?:\s|$)/;
-const DOTTED_TOP_HEADING_RE = /^(\d+)\.(?!\d)(?:\s|$)/;
-
-function parseLegalChineseNumber(raw: string): number | null {
-  const s = raw.trim();
-  if (!s) return null;
-  if (!s.includes('拾')) {
-    return s.length === 1 ? (LEGAL_DIGIT_MAP[s] ?? null) : null;
-  }
-  const idx = s.indexOf('拾');
-  const tensPart = s.slice(0, idx);
-  const onesPart = s.slice(idx + 1);
-  const tens = tensPart === '' ? 1 : LEGAL_DIGIT_MAP[tensPart];
-  if (tens === undefined) return null;
-  const ones = onesPart === '' ? 0 : LEGAL_DIGIT_MAP[onesPart];
-  if (ones === undefined) return null;
-  return tens * 10 + ones;
-}
-
 function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
   const lenA = a?.length ?? 0;
   const lenB = b?.length ?? 0;
@@ -90,8 +53,8 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[] 
 
 /**
  * 針對非雜訊區塊計算確定性品質旗標（不覆寫既有 AI 旗標 `none_answer` / `ai_rule_disagree`，並清除舊版遺留的 `low_confidence`）：
- * - `heading_too_long`：標題字數過長（一般文件 > 50 字；經文綱目 > 220 字）
- * - `outline_sequence_break`：經文綱目大點（壹貳參）、中點（一二三）、小點（1 2 3）或一般標題編號跳號／倒退
+ * - `heading_too_long`：標題或編號區塊字數過長（一般文件 > 50 字；經文綱目 > 220 字）
+ * - `outline_sequence_break`：依 `block.numbering`（`sig` + `interval` + `value`）偵測同區間編號跳號／倒退
  */
 export function detectBlockQualityFlags(
   blocks: TextBlock[],
@@ -99,13 +62,7 @@ export function detectBlockQualityFlags(
 ): TextBlock[] {
   const isBibleOutline = category === 'bible_outline';
   const maxHeadingLen = isBibleOutline ? 220 : 50;
-
-  let lastMajor: number | null = null;
-  let lastMid: number | null = null;
-  let lastSmall: number | null = null;
-  let lastChapter: number | null = null;
-  let lastTopNum: number | null = null;
-  const lastSubByTop = new Map<number, number>();
+  const lastBySig = new Map<string, { value: number; interval: number }>();
 
   return blocks.map((block) => {
     // 使用者手動編輯或確認過的區塊清除所有待確認旗標
@@ -132,86 +89,19 @@ export function detectBlockQualityFlags(
     const trimmed = block.text.trim();
 
     if (
-      (block.role === 'h1' || block.role === 'h2' || block.role === 'h3') &&
+      (block.role === 'heading' || block.role === 'numbered') &&
       trimmed.length > maxHeadingLen
     ) {
       nextFlags.push('heading_too_long');
     }
 
-    if (isBibleOutline) {
-      let seqBreak = false;
-      if (block.role === 'h1') {
-        const m = trimmed.match(MAJOR_MARKER_RE);
-        const n = m ? parseLegalChineseNumber(m[1]) : null;
-        if (n !== null) {
-          if (lastMajor !== null && n !== lastMajor + 1) {
-            seqBreak = true;
-          }
-          lastMajor = n;
-          lastMid = null;
-          lastSmall = null;
-        }
-      } else if (block.role === 'h2') {
-        const m = trimmed.match(MID_MARKER_RE);
-        const n = m ? parseChineseNumber(m[1]) : null;
-        if (n !== null) {
-          if (lastMid !== null && n !== lastMid + 1) {
-            seqBreak = true;
-          }
-          lastMid = n;
-          lastSmall = null;
-        }
-      } else if (block.role === 'h3') {
-        const m = trimmed.match(SMALL_MARKER_RE);
-        const n = m ? Number.parseInt(m[1], 10) : null;
-        if (n !== null && n >= 1) {
-          if (lastSmall !== null && n !== lastSmall + 1) {
-            seqBreak = true;
-          }
-          lastSmall = n;
-        }
-      }
-
-      if (seqBreak) {
+    if (block.role === 'numbered' && block.numbering && !block.numbering.isBullet) {
+      const { sig, value, interval } = block.numbering;
+      const prev = lastBySig.get(sig);
+      if (prev && prev.interval === interval && value !== prev.value + 1) {
         nextFlags.push('outline_sequence_break');
       }
-    } else if (block.role === 'h1' || block.role === 'h2' || block.role === 'h3') {
-      let seqBreak = false;
-      const chMatch = trimmed.match(CHAPTER_NUM_RE);
-      const subMatch = trimmed.match(DOTTED_SUB_HEADING_RE);
-      const topMatch = !subMatch ? trimmed.match(DOTTED_TOP_HEADING_RE) : null;
-
-      if (chMatch) {
-        const raw = chMatch[1] || chMatch[2];
-        const n = parseChineseNumber(raw);
-        if (n !== null) {
-          if (lastChapter !== null && n !== lastChapter + 1) {
-            seqBreak = true;
-          }
-          lastChapter = n;
-          lastTopNum = null;
-          lastSubByTop.clear();
-        }
-      } else if (subMatch) {
-        const parent = Number.parseInt(subMatch[1], 10);
-        const sub = Number.parseInt(subMatch[2], 10);
-        const prevSub = lastSubByTop.get(parent);
-        if (prevSub !== undefined && sub !== prevSub + 1) {
-          seqBreak = true;
-        }
-        lastSubByTop.set(parent, sub);
-      } else if (topMatch) {
-        const n = Number.parseInt(topMatch[1], 10);
-        if (lastTopNum !== null && n !== lastTopNum + 1) {
-          seqBreak = true;
-        }
-        lastTopNum = n;
-        lastSubByTop.delete(n);
-      }
-
-      if (seqBreak) {
-        nextFlags.push('outline_sequence_break');
-      }
+      lastBySig.set(sig, { value, interval });
     }
 
     if (sameStringArray(block.flags, nextFlags)) return block;

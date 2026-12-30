@@ -110,45 +110,44 @@ export function cleanTextForSpeech(text: string): string {
 const MD_HEADING_PREFIX_RE = /^(#{1,3})\s+(.+?)\s*#*\s*$/;
 
 /**
- * 依純文字行內容偵測簡易標題角色（供 txt / paste 與輔助判斷使用）。
+ * 依純文字行內容偵測簡易標題角色與層級（供 txt / paste 與輔助判斷使用）。
  */
 export function detectSimpleHeadingRole(text: string): BlockRole {
-  const trimmed = text.trim();
-  if (!trimmed) return 'body';
-
-  const mdMatch = trimmed.match(MD_HEADING_PREFIX_RE);
-  if (mdMatch) {
-    const level = mdMatch[1].length;
-    return level === 1 ? 'h1' : level === 2 ? 'h2' : 'h3';
-  }
-
-  if (trimmed.length > 60) return 'body';
-  if (/[。！？!?]$/.test(trimmed)) return 'body';
-
-  if (/^(?:第.{1,5}[部篇卷章回]|Chapter\s+\d+|Part\s+\d+)/i.test(trimmed)) {
-    return 'h1';
-  }
-  if (/^(?:第.{1,5}節|[一二三四五六七八九十百]+[、.])/.test(trimmed)) {
-    return 'h2';
-  }
-  if (/^\d+(?:\.\d+)+\s+\S/.test(trimmed)) {
-    return 'h3';
-  }
-  return 'body';
+  return parseSimpleHeading(text).role;
 }
 
 /**
- * 解析純文字行的簡易標題角色與淨化文字（若是 `# / ## / ###` 前綴則去除前導 `#` 與空白）。
+ * 解析純文字行的簡易標題角色、層級與淨化文字（若是 `# / ## / ###` 前綴則去除前導 `#` 與空白）。
  */
-export function parseSimpleHeading(text: string): { role: BlockRole; text: string } {
+export function parseSimpleHeading(text: string): {
+  role: BlockRole;
+  level?: number;
+  text: string;
+} {
   const trimmed = text.trim();
+  if (!trimmed) return { role: 'body', text: '' };
+
   const mdMatch = trimmed.match(MD_HEADING_PREFIX_RE);
   if (mdMatch) {
-    const level = mdMatch[1].length;
-    const role: BlockRole = level === 1 ? 'h1' : level === 2 ? 'h2' : 'h3';
-    return { role, text: mdMatch[2].trim() };
+    return {
+      role: 'heading',
+      level: mdMatch[1].length,
+      text: mdMatch[2].trim(),
+    };
   }
-  return { role: detectSimpleHeadingRole(trimmed), text: trimmed };
+
+  if (trimmed.length <= 60 && !/[。！？!?]$/.test(trimmed)) {
+    if (/^(?:第.{1,5}[部篇卷章回]|Chapter\s+\d+|Part\s+\d+)/i.test(trimmed)) {
+      return { role: 'numbered', level: 1, text: trimmed };
+    }
+    if (/^(?:第.{1,5}節|[一二三四五六七八九十百]+[、.])/.test(trimmed)) {
+      return { role: 'numbered', level: 2, text: trimmed };
+    }
+    if (/^\d+(?:\.\d+)+\s+\S/.test(trimmed)) {
+      return { role: 'numbered', level: 3, text: trimmed };
+    }
+  }
+  return { role: 'body', text: trimmed };
 }
 
 /** 學術論文常見非正文資訊行（DOI / arXiv / 收稿日期 / 通訊作者） */

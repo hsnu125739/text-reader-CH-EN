@@ -171,3 +171,10 @@
   - 常用區保留外觀與排版、語音聲線（中文／中文第二聲線、英文／英文第二聲線、中英混讀模式）、AI 智慧整理（含逐頁分類）與本月免費額度。
   - 「進階設定」預設收合，內含「朗讀文字處理」（含 `ssmlEnabled` 與四項文字處理開關）、「各角色朗讀」、「播放預載」與「本機儲存與管理」（合併本機保存原始檔開關與用量、加入「自動建立範本指紋」開關 `templateFingerprintEnabled`，並由獨立 Modal 彈窗管理範本指紋與發音詞典）。
   - `migrateSettings` 升至 `settingsVersion = 2`，將舊版 `verses_only` 轉為 `full`、舊 `dialogueVoiceName` 依語系遷至 `zhDialogueVoiceName`/`enDialogueVoiceName`，並一次性把四項文字處理預設重設為 `true`（v2 後保留使用者手動關閉）。
+
+## AC-20：統一標題／編號辨認與層次確認引擎（M1–M4）
+- **角色簡化與無限層級**：`CURRENT_PIPELINE_VERSION = 4`；`BlockRole` 以 `heading`（無序號標題）與 `numbered`（有序號／項目符號）取代 `h1`/`h2`/`h3`，層級獨立存於 `level` / `ruleLevel` / `levelSource` / `levelConfidence` 與結構化 `numbering`（`BlockNumberingMeta`）；舊版 IndexedDB 文件經 `migrateDocumentRoles` 冪等遷移。
+- **跨全格式無 AI 結構引擎**：`web/src/core/structure/{numbering,hierarchy}.ts` 統一處理 TXT / MD / HTML / EPUB / DOCX / PDF / Paste：原生清單優先、手打 7 道檢核（含 `bible_outline` 逗點切割與句尾破折號聖經出處豁免、全形字母 `ａ/ｂ/ｃ`、無空白 `2.`/`a.` 辨識與 `leadingGapRatio` 防誤判 `一切點`）、15 欄樣式指紋分群、多證據 DAG 去環拓樸分層與先驗／視覺回退。
+- **AI 兩階段整理**：`/api/ai-clean` 角色更新為 `heading | numbered | body | quote | noise | none`；新增 `POST /api/ai-hierarchy`（`heading` 全量打包、`numbered > 80` 採方案一群組充分抽樣 5–8 筆／組且信心加權多數決回填，低信心或平票保留 `ruleLevel`）；`restoreRuleRoles` 同步還原 `ruleLevel`。
+- **目錄、速覽與編輯 UI**：章節目錄（`TocDrawer`）、章節睡眠計時與速覽模式（`reading.preset = 'skim'`）共用 `isNavigableHeading` 排除無序項目符號（`isBullet: true`）；編輯模式提供 `標題`／`編號` 與 `L1`–`L6` 選單並寫入 `overrides.level`；閱讀頁無序項目符號以段落樣式渲染而非 `<h1..h6>`。
+- **後端部署提醒**：本變更更新 `server/`（新增 `/api/ai-hierarchy` 與更新 `/api/ai-clean` 角色定義），`git push` 後需手動重新部署後端服務。

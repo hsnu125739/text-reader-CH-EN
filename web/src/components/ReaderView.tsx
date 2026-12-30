@@ -34,6 +34,7 @@ import { isDefaultSkippedRole } from '../core/pipeline';
 import { getDistinctDocCategories } from '../core/rule-registry';
 import {
   getApplicableReadingOptions,
+  getDisplayHeadingLevel,
   getReadingOption,
   inferVoiceTier,
   isBlockIncludedByPolicy,
@@ -75,9 +76,8 @@ function formatPageRanges(pages: number[]): string {
 const TOC_WIDE_QUERY = '(min-width: 1120px)';
 
 const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
-  { value: 'h1', label: '主標題 H1' },
-  { value: 'h2', label: '副標題 H2' },
-  { value: 'h3', label: '小標題 H3' },
+  { value: 'heading', label: '標題' },
+  { value: 'numbered', label: '編號' },
   { value: 'body', label: '正文' },
   { value: 'quote', label: '引言' },
   { value: 'verse', label: '附經文' },
@@ -90,6 +90,8 @@ const ROLE_OPTIONS: Array<{ value: BlockRole; label: string }> = [
   { value: 'toc', label: '目錄／略過' },
   { value: 'noise', label: '雜訊／略過' },
 ];
+
+const LEVEL_OPTIONS = [1, 2, 3, 4, 5, 6] as const;
 
 type ReaderMode = 'read' | 'edit' | 'script';
 
@@ -465,9 +467,25 @@ export function ReaderView({
     const baseBlocks = doc.blocks.every((b) => b.anchor)
       ? doc.blocks
       : assignBlockAnchors(doc.blocks);
-    const nextBlocks = baseBlocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b));
-    const overridePatch: Partial<Pick<TextBlock, 'role' | 'skipped' | 'text'>> = {};
+    const nextBlocks = baseBlocks.map((b) => {
+      if (b.id !== blockId) return b;
+      const next: TextBlock = { ...b, ...patch };
+      if (patch.role !== undefined && patch.role !== 'heading' && patch.role !== 'numbered') {
+        delete next.level;
+        delete next.levelSource;
+        delete next.levelConfidence;
+        delete next.numbering;
+      } else if (patch.role === 'heading') {
+        delete next.numbering;
+        if (next.level === undefined) next.level = 1;
+      } else if (patch.role === 'numbered' && next.level === undefined) {
+        next.level = 1;
+      }
+      return next;
+    });
+    const overridePatch: Partial<Pick<TextBlock, 'role' | 'level' | 'skipped' | 'text'>> = {};
     if (patch.role !== undefined) overridePatch.role = patch.role;
+    if (patch.level !== undefined) overridePatch.level = patch.level;
     if (patch.skipped !== undefined) overridePatch.skipped = patch.skipped;
     if (patch.text !== undefined) overridePatch.text = patch.text;
     const nextOverrides =
@@ -481,16 +499,22 @@ export function ReaderView({
     const baseBlocks = doc.blocks.every((b) => b.anchor)
       ? doc.blocks
       : assignBlockAnchors(doc.blocks);
+    const isStructural = block.role === 'heading' || block.role === 'numbered';
     const nextBlocks = baseBlocks.map((b) => {
       if (b.id !== block.id) return b;
       const next: TextBlock = { ...b, roleSource: 'user' };
+      if (isStructural && next.level !== undefined) next.levelSource = 'user';
       delete next.flags;
       return next;
     });
     const nextOverrides = recordUserOverride(
       { ...doc, blocks: baseBlocks },
       block.id,
-      { role: block.role, skipped: block.skipped },
+      {
+        role: block.role,
+        skipped: block.skipped,
+        ...(isStructural && block.level !== undefined ? { level: block.level } : {}),
+      },
     );
     onUpdateBlocks(nextBlocks, nextOverrides);
   }
@@ -1182,6 +1206,23 @@ export function ReaderView({
                       </option>
                     ))}
                   </select>
+                  {(block.role === 'heading' || block.role === 'numbered') && (
+                    <select
+                      className="select"
+                      aria-label="階層層級"
+                      value={Math.min(Math.max(block.level ?? 1, 1), 6)}
+                      onChange={(e) => {
+                        const level = Number.parseInt(e.target.value, 10);
+                        updateBlock(block.id, { level, levelSource: 'user', roleSource: 'user' });
+                      }}
+                    >
+                      {LEVEL_OPTIONS.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          L{lvl}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <button
                     type="button"
                     className={`btn btn-sm${block.skipped ? ' btn-active' : ''}`}
@@ -1277,25 +1318,31 @@ export function ReaderView({
                 })
               : block.text;
 
-          if (block.role === 'h1') {
+          if (block.role === 'heading' || block.role === 'numbered') {
+            if (block.role === 'numbered' && block.numbering?.isBullet) {
+              const bulletLevel = Math.min(Math.max(block.level ?? 1, 1), 6);
+              return (
+                <p
+                  ref={registerRef}
+                  className="reader-block reader-block--bullet"
+                  data-level={bulletLevel}
+                  key={block.id}
+                >
+                  {content}
+                </p>
+              );
+            }
+            const displayLevel = getDisplayHeadingLevel(block);
+            const Tag = `h${displayLevel}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
             return (
-              <h1 ref={registerRef} className="reader-block reader-block--h1" key={block.id}>
+              <Tag
+                ref={registerRef}
+                className={`reader-block reader-block--${block.role}`}
+                data-level={displayLevel}
+                key={block.id}
+              >
                 {content}
-              </h1>
-            );
-          }
-          if (block.role === 'h2') {
-            return (
-              <h2 ref={registerRef} className="reader-block reader-block--h2" key={block.id}>
-                {content}
-              </h2>
-            );
-          }
-          if (block.role === 'h3') {
-            return (
-              <h3 ref={registerRef} className="reader-block reader-block--h3" key={block.id}>
-                {content}
-              </h3>
+              </Tag>
             );
           }
           if (block.role === 'quote') {

@@ -148,7 +148,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
 
     const utf8Doc = await parseLocalFile(makeFile(utf8Text, 'notes.txt', 'text/plain'));
     expect(utf8Doc.sourceFormat).toBe('txt');
-    expect(utf8Doc.blocks.map((b) => b.role)).toEqual(['h1', 'body', 'noise', 'h2', 'body']);
+    expect(utf8Doc.blocks.map((b) => b.role)).toEqual(['numbered', 'body', 'noise', 'numbered', 'body']);
     expect(utf8Doc.blocks[2].skipped).toBe(true);
 
     // Big5 編碼位元組：「中文測試」= A4 A4 A4 E5 B4 FA B8 D5
@@ -165,9 +165,9 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     );
     expect(pastedMd.title).toBe('主標題');
     expect(pastedMd.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '主標題'],
-      ['h2', '副標題'],
-      ['h3', '三級標題'],
+      ['heading', '主標題'],
+      ['heading', '副標題'],
+      ['heading', '三級標題'],
       ['body', '這是一段中英混排正文，含 API 說明。'],
     ]);
   });
@@ -195,9 +195,9 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     const doc = await parseLocalFile(makeFile(md, 'guide.md', 'text/markdown'));
     expect(doc.sourceFormat).toBe('md');
     expect(doc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '主標題'],
-      ['h2', '次標題'],
-      ['h3', '三級標題'],
+      ['heading', '主標題'],
+      ['heading', '次標題'],
+      ['heading', '三級標題'],
       ['quote', '這是引言內容'],
       ['body', '請參考 官方文件 以及 說明。'],
       ['body', '結尾正文。'],
@@ -213,8 +213,8 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     const doc = await parseLocalFile(makeFile(docxBuffer, 'sample.docx'));
     expect(doc.sourceFormat).toBe('docx');
     expect(doc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '文件主標題'],
-      ['h2', '副標題區塊'],
+      ['heading', '文件主標題'],
+      ['heading', '副標題區塊'],
       ['quote', '這是一段引言文字。'],
       ['body', '這是正文內容，保留完整語意結構。'],
     ]);
@@ -254,8 +254,8 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     );
     expect(boldDoc.title).toBe('關懷者成全聚會');
     expect(boldDoc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '關懷者成全聚會'],
-      ['h2', '不照自己的個性照顧初信者'],
+      ['heading', '關懷者成全聚會'],
+      ['heading', '不照自己的個性照顧初信者'],
       ['body', '一般正文內容。'],
       ['body', '（第二十二篇）'],
     ]);
@@ -266,9 +266,9 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     const doc = await parseLocalFile(makeFile(epubBuf, 'book.epub'));
     expect(doc.title).toBe('測試電子書');
     expect(doc.blocks.map((b) => [b.pageNumber, b.role, b.text])).toEqual([
-      [1, 'h1', '第一章 啟程'],
+      [1, 'numbered', '第一章 啟程'],
       [1, 'body', '這是第一章的內容。'],
-      [2, 'h2', '第二章 探索'],
+      [2, 'numbered', '第二章 探索'],
       [2, 'quote', '名言佳句在此。'],
       [2, 'body', '這是第二章的正文。'],
     ]);
@@ -332,7 +332,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     );
     expect(gdoc.title).toBe('會議簡記');
     expect(gdoc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '本週目標'],
+      ['heading', '本週目標'],
       ['body', '完成解析器與單元測試。'],
     ]);
   });
@@ -361,7 +361,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     const epubBuf = await zip.generateAsync({ type: 'arraybuffer' });
     const epubDoc = await parseLocalFile(makeFile(epubBuf, 'xyj.epub'));
     expect(epubDoc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '第一回 靈根育孕源流出'],
+      ['numbered', '第一回 靈根育孕源流出'],
       ['body', '將一元分為十二會，乃子、丑、寅、卯、辰、巳、午、未、申、酉、戌、亥。'],
     ]);
 
@@ -465,15 +465,16 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       makeFile(await directZip.generateAsync({ type: 'arraybuffer' }), 'direct-num.docx')
     );
     expect(directDoc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h2', '壹 第一大點：'],
-      ['body', '一 中點甲'],
-      ['body', '二 中點乙'],
-      ['body', '1 細項甲'],
-      ['body', '2 細項乙'],
-      ['body', '三 中點丙'],
-      ['h2', '貳 第二大點：'],
-      ['body', '一 重置中點'],
+      ['numbered', '壹 第一大點：'],
+      ['numbered', '一 中點甲'],
+      ['numbered', '二 中點乙'],
+      ['numbered', '1 細項甲'],
+      ['numbered', '2 細項乙'],
+      ['numbered', '三 中點丙'],
+      ['numbered', '貳 第二大點：'],
+      ['numbered', '一 重置中點'],
     ]);
+    expect(directDoc.blocks.map((b) => b.level)).toEqual([1, 2, 2, 3, 3, 2, 1, 2]);
 
     // 2. 樣式繼承 <w:numPr> + <w:outlineLvl w:val="0"/> + 經文樣式
     const styleZip = new JSZip();
@@ -536,11 +537,11 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     );
     expect(styleDoc.title).toBe('清晨系列');
     expect(styleDoc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['h1', '清晨系列'],
+      ['heading', '清晨系列'],
       ['quote', '彼前三18 經文內容'],
-      ['h2', '壹 關於主的所是：'],
-      ['body', 'a 先有敬拜'],
-      ['body', '(一) 向己死'],
+      ['numbered', '壹 關於主的所是：'],
+      ['numbered', 'a 先有敬拜'],
+      ['numbered', '(一) 向己死'],
     ]);
   });
 
@@ -579,7 +580,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       </html>`;
     const doc = parseFetchedHtml(html, 'gdoc', 'https://docs.google.com/document/d/tech/edit');
     expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
-      ['h1', false, '系統說明'],
+      ['heading', false, '系統說明'],
       ['code', true, 'const x = 1;\nconsole.log(x);'],
       ['table', false, '項目：速度；數值：120ms'],
       ['table', false, '項目：快取；數值：200MB'],
@@ -721,7 +722,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       makeFile(await zip.generateAsync({ type: 'arraybuffer' }), 'meta-cap-toc.docx')
     );
     expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
-      ['h1', false, '報告主標'],
+      ['heading', false, '報告主標'],
       ['meta', true, '作者：王小明（2026-12-01）'],
       ['toc', true, '目錄項目一'],
       ['caption', false, '系統架構圖說明'],
@@ -748,7 +749,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       'https://docs.google.com/document/d/p7/edit'
     );
     expect(gdoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
-      ['h1', false, '主標題'],
+      ['heading', false, '主標題'],
       ['toc', true, '第一章 簡介'],
       ['toc', true, '第二章 方法'],
       ['caption', false, '效能對照圖'],
@@ -817,8 +818,8 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
       ['toc', true, '目錄'],
       ['toc', true, '序曲與起點'],
-      ['h1', false, '序曲與起點'],
-      ['h2', false, '小節甲'],
+      ['heading', false, '序曲與起點'],
+      ['heading', false, '小節甲'],
       ['body', false, '章節正文。'],
     ]);
   });

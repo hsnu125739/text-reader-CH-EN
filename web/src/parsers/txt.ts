@@ -1,8 +1,10 @@
-import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
+import type { BlockRole, TextBlock } from '@reader/shared';
 import {
   isDecorativeSeparator,
   parseSimpleHeading,
 } from '../core/cleaner';
+import type { WebParseResult } from '../core/structure/hierarchy';
+import { computeIndentSlot, type BlockLayoutHint } from '../core/structure/numbering';
 
 export const MAX_TEXT_CHARS = 500_000;
 
@@ -50,7 +52,7 @@ function joinWrappedLines(lines: string[]): string {
 function inferTitle(blocks: TextBlock[], fallback?: string): string {
   if (fallback && fallback.trim()) return fallback.trim();
   const heading = blocks.find(
-    (b) => !b.skipped && (b.role === 'h1' || b.role === 'h2' || b.role === 'h3')
+    (b) => !b.skipped && (b.role === 'heading' || b.role === 'numbered')
   );
   if (heading) return heading.text.slice(0, 60);
   const firstBody = blocks.find((b) => !b.skipped && b.role !== 'noise');
@@ -61,14 +63,14 @@ function inferTitle(blocks: TextBlock[], fallback?: string): string {
 }
 
 /**
- * 解析純文字（txt 檔案或直接貼上文字），依空行分段並偵測簡易標題行。
+ * 解析純文字（txt 檔案或直接貼上文字），依空行分段並偵測簡易標題行與縮排槽位。
  */
 export function parsePlainText(
   rawText: string,
   title: string | undefined,
   sourceFormat: 'txt' | 'paste',
   sourceRef?: string
-): ParseResult {
+): WebParseResult {
   const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 
   if (normalized.length > MAX_TEXT_CHARS) {
@@ -79,9 +81,10 @@ export function parsePlainText(
 
   const rawParagraphs = normalized.split(/\n[ \t]*\n+/);
   const rawBlocks: TextBlock[] = [];
+  const layoutHints: (BlockLayoutHint | undefined)[] = [];
   let seq = 0;
 
-  const pushBlock = (text: string, role: BlockRole) => {
+  const pushBlock = (text: string, role: BlockRole, hint?: BlockLayoutHint) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     seq++;
@@ -90,39 +93,45 @@ export function parsePlainText(
       order: seq - 1,
       role,
       ruleRole: role,
+      ...(hint?.explicitHeadingLevel !== undefined ? { level: hint.explicitHeadingLevel, ruleLevel: hint.explicitHeadingLevel } : {}),
       text: trimmed,
       skipped: role === 'noise',
     });
+    layoutHints.push(hint);
   };
 
   for (const para of rawParagraphs) {
-    const lines = para
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length === 0) continue;
+    const rawLines = para.split('\n').filter((l) => l.trim().length > 0);
+    if (rawLines.length === 0) continue;
 
-    // 單行直接判斷是否為裝飾分隔線或簡易標題（含 # / ## / ###）
-    if (lines.length === 1) {
-      const line = lines[0];
+    if (rawLines.length === 1) {
+      const rawLine = rawLines[0];
+      const line = rawLine.trim();
+      const { indentSlot } = computeIndentSlot(rawLine);
       if (isDecorativeSeparator(line)) {
         pushBlock(line, 'noise');
       } else {
         const heading = parseSimpleHeading(line);
-        pushBlock(heading.text, heading.role);
+        pushBlock(heading.text, heading.role, {
+          indentSlot,
+          ...(heading.level !== undefined ? { explicitHeadingLevel: heading.level } : {}),
+        });
       }
       continue;
     }
 
-    // 多行段落中，若包含獨立裝飾線或獨立標題行（例如首行「第一章」或「# 標題」緊接正文），先行拆分
     let buffer: string[] = [];
+    let bufferIndent = 0;
     const flushBuffer = () => {
       if (buffer.length === 0) return;
-      pushBlock(joinWrappedLines(buffer), 'body');
+      pushBlock(joinWrappedLines(buffer), 'body', { indentSlot: bufferIndent });
       buffer = [];
+      bufferIndent = 0;
     };
 
-    for (const line of lines) {
+    for (const rawLine of rawLines) {
+      const line = rawLine.trim();
+      const { indentSlot } = computeIndentSlot(rawLine);
       if (isDecorativeSeparator(line)) {
         flushBuffer();
         pushBlock(line, 'noise');
@@ -131,9 +140,13 @@ export function parsePlainText(
       const heading = parseSimpleHeading(line);
       if (heading.role !== 'body') {
         flushBuffer();
-        pushBlock(heading.text, heading.role);
+        pushBlock(heading.text, heading.role, {
+          indentSlot,
+          ...(heading.level !== undefined ? { explicitHeadingLevel: heading.level } : {}),
+        });
         continue;
       }
+      if (buffer.length === 0) bufferIndent = indentSlot;
       buffer.push(line);
     }
     flushBuffer();
@@ -145,13 +158,14 @@ export function parsePlainText(
     sourceRef,
     detectedLayout: 'horizontal',
     blocks: rawBlocks,
+    layoutHints,
   };
 }
 
 /**
  * 解析本機 .txt 檔案（自動支援 UTF-8 與 Big5）。
  */
-export function parseTxtFile(buffer: ArrayBuffer, fileName: string): ParseResult {
+export function parseTxtFile(buffer: ArrayBuffer, fileName: string): WebParseResult {
   const text = decodeTextBuffer(buffer);
   return parsePlainText(text, stripFileExtension(fileName), 'txt', fileName);
 }

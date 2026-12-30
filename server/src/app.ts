@@ -8,14 +8,16 @@ import { GcpTtsClient, sanitizeSsmlForTier } from './gcp-tts.js';
 import {
   classifyBlocksWithGemini,
   classifyDocumentCategoryWithGemini,
+  classifyHierarchyWithGemini,
   classifyPagesWithGemini,
-  isValidBlockRole,
+  isValidHierarchyKind,
   MAX_BLOCKS_PER_BATCH,
   MAX_CLASSIFY_TEXT_CHARS,
   MAX_PAGE_SAMPLE_CHARS,
   MAX_PAGES_PER_BATCH,
   type AiClassifyPageInput,
   type AiCleanBlockInput,
+  type AiHierarchyItemInput,
 } from './gemini.js';
 import { VOICE_TIERS, type QuotaStore } from './quota-store.js';
 
@@ -221,6 +223,78 @@ export function createApp(deps: AppDeps): Hono {
     });
 
     const decisions = await classifyBlocksWithGemini(blocks, {
+      apiKey: deps.geminiApiKey,
+      model: deps.geminiModel,
+      fetchFn: deps.fetchFn,
+    });
+    await deps.quotaStore.incrementAiRequests(nowFn());
+    return c.json({ decisions });
+  });
+
+  app.post('/api/ai-hierarchy', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    if (!isValidHierarchyKind(body.kind)) {
+      throw new HttpError(400, 'INVALID_INPUT', 'kind 必須為 heading 或 numbered。');
+    }
+    if (
+      !Array.isArray(body.items) ||
+      body.items.length === 0 ||
+      body.items.length > MAX_BLOCKS_PER_BATCH
+    ) {
+      throw new HttpError(
+        400,
+        'INVALID_INPUT',
+        `items 必須為 1 至 ${MAX_BLOCKS_PER_BATCH} 筆的陣列。`
+      );
+    }
+
+    const items: AiHierarchyItemInput[] = body.items.map((item) => {
+      if (!item || typeof item !== 'object') {
+        throw new HttpError(400, 'INVALID_INPUT', 'items 元素格式錯誤。');
+      }
+      const { id, text, prefix, pageNumber, styleHint, groupId, groupCount } = item as Record<
+        string,
+        unknown
+      >;
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new HttpError(400, 'INVALID_INPUT', '項目缺少有效 id。');
+      }
+      if (typeof text !== 'string') {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 缺少有效 text。`);
+      }
+      if (prefix !== undefined && typeof prefix !== 'string') {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 prefix 無效。`);
+      }
+      if (
+        pageNumber !== undefined &&
+        (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 pageNumber 無效。`);
+      }
+      if (styleHint !== undefined && typeof styleHint !== 'string') {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 styleHint 無效。`);
+      }
+      if (groupId !== undefined && typeof groupId !== 'string') {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 groupId 無效。`);
+      }
+      if (
+        groupCount !== undefined &&
+        (typeof groupCount !== 'number' || !Number.isInteger(groupCount) || groupCount < 1)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `項目 ${id} 的 groupCount 無效。`);
+      }
+      return {
+        id,
+        text,
+        ...(prefix !== undefined ? { prefix } : {}),
+        ...(pageNumber !== undefined ? { pageNumber } : {}),
+        ...(styleHint !== undefined ? { styleHint } : {}),
+        ...(groupId !== undefined ? { groupId } : {}),
+        ...(groupCount !== undefined ? { groupCount } : {}),
+      };
+    });
+
+    const decisions = await classifyHierarchyWithGemini(body.kind, items, {
       apiKey: deps.geminiApiKey,
       model: deps.geminiModel,
       fetchFn: deps.fetchFn,

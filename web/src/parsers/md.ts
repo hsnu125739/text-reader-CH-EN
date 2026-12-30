@@ -1,5 +1,7 @@
-import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
+import type { BlockRole, TextBlock } from '@reader/shared';
 import { isDecorativeSeparator } from '../core/cleaner';
+import type { WebParseResult } from '../core/structure/hierarchy';
+import type { BlockLayoutHint } from '../core/structure/numbering';
 import { MAX_TEXT_CHARS, stripFileExtension } from './txt';
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
@@ -7,7 +9,7 @@ const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
 const BLOCKQUOTE_RE = /^ {0,3}>\s?(.*)$/;
 const HR_RE = /^ {0,3}(?:[-*_]\s*){3,}$/;
 const LINK_DEF_RE = /^ {0,3}\[[^\]]+\]:\s+\S+/;
-const LIST_PREFIX_RE = /^ {0,3}(?:[-*+]|\d+[.)])\s+/;
+const LIST_PREFIX_RE = /^( *)((?:[-*+]|\d+[.)])\s+)/;
 
 /**
  * 清理 Markdown 行內語法：移除圖片標記、保留連結文字並移除 URL、去除強調與行內程式碼反引號。
@@ -45,7 +47,7 @@ export function parseMarkdown(
   rawText: string,
   fileNameOrTitle?: string,
   sourceRef?: string
-): ParseResult {
+): WebParseResult {
   const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 
   if (normalized.length > MAX_TEXT_CHARS) {
@@ -56,9 +58,10 @@ export function parseMarkdown(
 
   const lines = normalized.split('\n');
   const rawBlocks: TextBlock[] = [];
+  const layoutHints: (BlockLayoutHint | undefined)[] = [];
   let seq = 0;
 
-  const pushBlock = (text: string, role: BlockRole) => {
+  const pushBlock = (text: string, role: BlockRole, hint?: BlockLayoutHint) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     seq++;
@@ -67,9 +70,13 @@ export function parseMarkdown(
       order: seq - 1,
       role,
       ruleRole: role,
+      ...(hint?.explicitHeadingLevel !== undefined
+        ? { level: hint.explicitHeadingLevel, ruleLevel: hint.explicitHeadingLevel }
+        : {}),
       text: trimmed,
       skipped: role === 'noise',
     });
+    layoutHints.push(hint);
   };
 
   let inFence = false;
@@ -132,9 +139,8 @@ export function parseMarkdown(
       flushPara();
       flushQuote();
       const level = headingMatch[1].length;
-      const role: BlockRole = level === 1 ? 'h1' : level === 2 ? 'h2' : 'h3';
       const cleaned = stripMarkdownInline(headingMatch[2]);
-      if (cleaned) pushBlock(cleaned, role);
+      if (cleaned) pushBlock(cleaned, 'heading', { explicitHeadingLevel: level });
       continue;
     }
 
@@ -148,11 +154,28 @@ export function parseMarkdown(
 
     flushQuote();
 
-    // 清單項目各自成段以維持清晰朗讀停頓
-    if (LIST_PREFIX_RE.test(line)) {
+    // 清單項目各自成段並保留縮排層級與前綴作為結構資訊
+    const listMatch = line.match(LIST_PREFIX_RE);
+    if (listMatch) {
       flushPara();
-      const itemText = stripMarkdownInline(line.replace(LIST_PREFIX_RE, ''));
-      if (itemText) pushBlock(itemText, 'body');
+      const indentSpaces = listMatch[1].length;
+      const marker = listMatch[2].trim();
+      const isBullet = /^[-*+]$/.test(marker);
+      const ilvl = Math.floor(indentSpaces / 2);
+      const itemBody = stripMarkdownInline(line.slice(listMatch[0].length));
+      if (itemBody) {
+        pushBlock(`${marker} ${itemBody}`, 'numbered', {
+          indentSlot: ilvl,
+          nativeList: {
+            numId: isBullet ? 'md-ul' : 'md-ol',
+            ilvl,
+            numFmt: isBullet ? 'bullet' : 'decimal',
+            lvlText: isBullet ? marker : '%1.',
+            bulletChar: isBullet ? marker : undefined,
+            isMultiLevel: true,
+          },
+        });
+      }
       continue;
     }
 
@@ -162,7 +185,9 @@ export function parseMarkdown(
   flushPara();
   flushQuote();
 
-  const firstH1 = rawBlocks.find((b) => !b.skipped && b.role === 'h1');
+  const firstH1 = rawBlocks.find(
+    (b) => !b.skipped && (b.role === 'heading' || b.role === 'numbered') && b.level === 1
+  ) ?? rawBlocks.find((b) => !b.skipped && b.role === 'heading');
   const defaultTitle = fileNameOrTitle
     ? stripFileExtension(fileNameOrTitle)
     : firstH1?.text.slice(0, 60) || '未命名 Markdown';
@@ -173,5 +198,6 @@ export function parseMarkdown(
     sourceRef,
     detectedLayout: 'horizontal',
     blocks: rawBlocks,
+    layoutHints,
   };
 }

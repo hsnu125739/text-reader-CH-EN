@@ -1,11 +1,13 @@
 import JSZip from 'jszip';
-import type { BlockRole, ImportProgress, ParseResult, TextBlock } from '@reader/shared';
+import type { BlockRole, ImportProgress, TextBlock } from '@reader/shared';
 import {
   cleanTextForSpeech,
-  detectSimpleHeadingRole,
   isDecorativeSeparator,
+  parseSimpleHeading,
 } from '../core/cleaner';
-import { extractBlocksFromElement } from './html';
+import type { WebParseResult } from '../core/structure/hierarchy';
+import type { BlockLayoutHint } from '../core/structure/numbering';
+import { extractBlocksWithHintsFromElement } from './html';
 import { stripFileExtension } from './txt';
 
 const DRM_ERROR = '不支援受 DRM 保護的電子書。';
@@ -86,17 +88,11 @@ async function detectDrm(zip: JSZip): Promise<boolean> {
 
 interface EpubTocEntry {
   title: string;
-  level: 'h1' | 'h2' | 'h3';
+  level: number;
 }
 
 function normalizeMatchText(text: string): string {
   return text.replace(/[\s\u00A0\u3000.,;:!?，。；：！？、（）()「」『』《》—–-]+/g, '').toLowerCase();
-}
-
-function depthToHeadingLevel(depth: number): 'h1' | 'h2' | 'h3' {
-  if (depth <= 0) return 'h1';
-  if (depth === 1) return 'h2';
-  return 'h3';
 }
 
 function addTocEntry(
@@ -108,7 +104,7 @@ function addTocEntry(
   const cleanTitle = title.replace(/\s+/g, ' ').trim();
   if (!chapterPath || !cleanTitle) return;
   const list = map.get(chapterPath);
-  const entry: EpubTocEntry = { title: cleanTitle, level: depthToHeadingLevel(depth) };
+  const entry: EpubTocEntry = { title: cleanTitle, level: Math.max(1, depth + 1) };
   if (list) list.push(entry);
   else map.set(chapterPath, [entry]);
 }
@@ -207,7 +203,7 @@ export async function parseEpubFile(
   buffer: ArrayBuffer,
   fileName: string,
   onProgress?: (p: ImportProgress) => void
-): Promise<ParseResult> {
+): Promise<WebParseResult> {
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(buffer);
@@ -292,6 +288,7 @@ export async function parseEpubFile(
     .filter((id): id is string => Boolean(id));
 
   const allBlocks: TextBlock[] = [];
+  const allHints: (BlockLayoutHint | undefined)[] = [];
   const totalChapters = spineRefs.length;
 
   for (let i = 0; i < totalChapters; i++) {
@@ -319,50 +316,69 @@ export async function parseEpubFile(
     const root = chapterDoc.body ?? chapterDoc.documentElement;
     if (!root) continue;
 
-    const chapterBlocks = extractBlocksFromElement(root, i + 1);
+    const { blocks: chapterBlocks, layoutHints: chapterHints } = extractBlocksWithHintsFromElement(
+      root,
+      i + 1
+    );
     const baseName = chapterPath.split('/').pop() ?? '';
     const isTocChapter = tocPaths.has(chapterPath) || /\btoc\b/i.test(baseName);
     if (isTocChapter) {
-      allBlocks.push(
-        ...chapterBlocks.map((b) => ({
+      for (const b of chapterBlocks) {
+        allBlocks.push({
           ...b,
           role: 'toc' as BlockRole,
           ruleRole: 'toc' as BlockRole,
           skipped: true,
-        }))
-      );
+        });
+        allHints.push(undefined);
+      }
       continue;
     }
 
     const chapterTocEntries = tocByPath.get(chapterPath);
-    if (chapterTocEntries && chapterTocEntries.length > 0) {
-      const tocLevelMap = new Map<string, 'h1' | 'h2' | 'h3'>();
+    const tocLevelMap = new Map<string, number>();
+    if (chapterTocEntries) {
       for (const t of chapterTocEntries) {
         const key = normalizeMatchText(t.title);
         if (key && !tocLevelMap.has(key)) tocLevelMap.set(key, t.level);
       }
-      for (const b of chapterBlocks) {
-        const level = b.role === 'body' ? tocLevelMap.get(normalizeMatchText(b.text)) : undefined;
-        if (level) {
-          allBlocks.push({ ...b, role: level, ruleRole: level });
-        } else {
-          allBlocks.push(b);
-        }
+    }
+    for (let k = 0; k < chapterBlocks.length; k++) {
+      const b = chapterBlocks[k];
+      const h = chapterHints[k];
+      const tocLevel = b.role === 'body' ? tocLevelMap.get(normalizeMatchText(b.text)) : undefined;
+      if (tocLevel !== undefined) {
+        allBlocks.push({ ...b, role: 'heading', ruleRole: 'heading', level: tocLevel, ruleLevel: tocLevel });
+        allHints.push({ ...(h ?? {}), explicitHeadingLevel: tocLevel });
+      } else {
+        allBlocks.push(b);
+        allHints.push(h);
       }
-    } else {
-      allBlocks.push(...chapterBlocks);
     }
   }
 
   const blocks: TextBlock[] = allBlocks.map((b, idx) => {
-    const promotedRole =
-      b.role === 'body' ? detectSimpleHeadingRole(b.text) : b.role;
+    const simple = b.role === 'body' ? parseSimpleHeading(b.text) : null;
+    if (simple && simple.role !== 'body') {
+      allHints[idx] = {
+        ...(allHints[idx] ?? {}),
+        ...(simple.level !== undefined && allHints[idx]?.explicitHeadingLevel === undefined
+          ? { explicitHeadingLevel: simple.level }
+          : {}),
+      };
+      return {
+        ...b,
+        id: `b-${String(idx + 1).padStart(3, '0')}`,
+        order: idx,
+        role: simple.role,
+        ruleRole: simple.role,
+        ...(simple.level !== undefined ? { level: simple.level, ruleLevel: simple.level } : {}),
+      };
+    }
     return {
       ...b,
       id: `b-${String(idx + 1).padStart(3, '0')}`,
       order: idx,
-      role: promotedRole,
-      ruleRole: promotedRole,
     };
   });
 
@@ -384,5 +400,6 @@ export async function parseEpubFile(
     sourceRef: fileName,
     detectedLayout: 'horizontal',
     blocks,
+    layoutHints: allHints,
   };
 }

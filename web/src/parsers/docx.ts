@@ -1,7 +1,9 @@
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
-import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
-import { extractBlocksFromElement } from './html';
+import type { BlockRole, TextBlock } from '@reader/shared';
+import type { WebParseResult } from '../core/structure/hierarchy';
+import type { BlockAlignment, BlockLayoutHint, NativeListInfo } from '../core/structure/numbering';
+import { extractBlocksWithHintsFromElement } from './html';
 import { stripFileExtension } from './txt';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -44,17 +46,20 @@ interface LvlDef {
   numFmt: string;
   lvlText: string;
   lvlRestart?: number;
+  bulletFont?: string;
 }
 
 interface NumDef {
   abstractNumId: string;
   startOverrides: Map<number, number>;
+  isMultiLevel: boolean;
 }
 
 interface DocxParagraphMeta {
   text: string;
   listPrefix: string;
   inferredRole: BlockRole | null;
+  hint: BlockLayoutHint;
 }
 
 function getWAttr(el: Element | null, local: string): string | undefined {
@@ -217,18 +222,26 @@ function parseNumberingXml(xml: string | undefined): {
   if (!xml) return { abstractNums, nums };
 
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const multiAbsIds = new Set<string>();
   for (const absEl of Array.from(doc.getElementsByTagNameNS('*', 'abstractNum'))) {
     const absId = getWAttr(absEl, 'abstractNumId');
     if (!absId) continue;
+    const mlType = getWAttr(firstChildByLocal(absEl, 'multiLevelType'), 'val');
+    if (mlType === 'multilevel') multiAbsIds.add(absId);
     const levels = new Map<number, LvlDef>();
     for (const lvlEl of childrenByLocal(absEl, 'lvl')) {
       const ilvl = parseIntAttr(getWAttr(lvlEl, 'ilvl'));
       if (ilvl === undefined) continue;
+      const lvlRPr = firstChildByLocal(lvlEl, 'rPr');
+      const rFonts = firstChildByLocal(lvlRPr, 'rFonts');
+      const bulletFont =
+        getWAttr(rFonts, 'ascii') ?? getWAttr(rFonts, 'hAnsi') ?? getWAttr(rFonts, 'cs');
       levels.set(ilvl, {
         start: parseIntAttr(getWAttr(firstChildByLocal(lvlEl, 'start'), 'val')) ?? 1,
         numFmt: getWAttr(firstChildByLocal(lvlEl, 'numFmt'), 'val') ?? '',
         lvlText: getWAttr(firstChildByLocal(lvlEl, 'lvlText'), 'val') ?? '',
         lvlRestart: parseIntAttr(getWAttr(firstChildByLocal(lvlEl, 'lvlRestart'), 'val')),
+        ...(bulletFont ? { bulletFont } : {}),
       });
     }
     abstractNums.set(absId, levels);
@@ -246,7 +259,11 @@ function parseNumberingXml(xml: string | undefined): {
         startOverrides.set(ilvl, startOverride);
       }
     }
-    nums.set(numId, { abstractNumId, startOverrides });
+    nums.set(numId, {
+      abstractNumId,
+      startOverrides,
+      isMultiLevel: multiAbsIds.has(abstractNumId),
+    });
   }
 
   return { abstractNums, nums };
@@ -277,16 +294,91 @@ function extractParagraphText(p: Element): string {
   return out.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function extractParagraphFontSize(p: Element, pPr: Element | null): number | undefined {
-  let maxSz: number | undefined;
-  for (const r of Array.from(p.getElementsByTagNameNS('*', 'r'))) {
-    const sz = parseIntAttr(getWAttr(firstChildByLocal(firstChildByLocal(r, 'rPr'), 'sz'), 'val'));
-    if (sz !== undefined && (maxSz === undefined || sz > maxSz)) {
-      maxSz = sz;
+function parseBoolToggle(el: Element | null): boolean {
+  if (!el) return false;
+  const val = getWAttr(el, 'val');
+  return val !== '0' && val !== 'false' && val !== 'off';
+}
+
+function mapDocxAlignment(val: string | undefined): BlockAlignment | undefined {
+  if (val === 'center') return 'center';
+  if (val === 'right' || val === 'end') return 'right';
+  if (val === 'both' || val === 'distribute') return 'justify';
+  if (val === 'left' || val === 'start') return 'left';
+  return undefined;
+}
+
+function pickWeightedMode<T>(weights: Map<T, number>): T | undefined {
+  let best: T | undefined;
+  let bestW = -1;
+  for (const [k, w] of weights) {
+    if (w > bestW) {
+      bestW = w;
+      best = k;
     }
   }
-  if (maxSz !== undefined) return maxSz;
-  return parseIntAttr(getWAttr(firstChildByLocal(firstChildByLocal(pPr, 'rPr'), 'sz'), 'val'));
+  return best;
+}
+
+function extractParagraphRunStats(p: Element, pPr: Element | null): {
+  fontEastAsia?: string;
+  fontAscii?: string;
+  fontSize?: number;
+  isBold: boolean;
+  isItalic: boolean;
+  underline: boolean;
+  color?: string;
+} {
+  const eaW = new Map<string, number>();
+  const asW = new Map<string, number>();
+  const szW = new Map<number, number>();
+  const colorW = new Map<string, number>();
+  let totalW = 0;
+  let boldW = 0;
+  let italicW = 0;
+  let underlineW = 0;
+
+  for (const r of Array.from(p.getElementsByTagNameNS('*', 'r'))) {
+    const rText = childrenByLocal(r, 't')
+      .map((t) => t.textContent ?? '')
+      .join('')
+      .replace(/\s+/g, '');
+    if (!rText) continue;
+    const w = rText.length;
+    totalW += w;
+    const rPr = firstChildByLocal(r, 'rPr');
+    const rFonts = firstChildByLocal(rPr, 'rFonts');
+    const ea = getWAttr(rFonts, 'eastAsia');
+    const asc = getWAttr(rFonts, 'ascii') ?? getWAttr(rFonts, 'hAnsi');
+    const cjkCount = (rText.match(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/g) ?? []).length;
+    const asciiCount = (rText.match(/[\x21-\x7E]/g) ?? []).length;
+    if (ea && cjkCount > 0) eaW.set(ea, (eaW.get(ea) ?? 0) + cjkCount);
+    if (asc && asciiCount > 0) asW.set(asc, (asW.get(asc) ?? 0) + asciiCount);
+
+    const szHalf = parseIntAttr(getWAttr(firstChildByLocal(rPr, 'sz'), 'val'));
+    if (szHalf !== undefined && szHalf > 0) {
+      const pt = szHalf / 2;
+      szW.set(pt, (szW.get(pt) ?? 0) + w);
+    }
+    if (parseBoolToggle(firstChildByLocal(rPr, 'b'))) boldW += w;
+    if (parseBoolToggle(firstChildByLocal(rPr, 'i'))) italicW += w;
+    const uVal = getWAttr(firstChildByLocal(rPr, 'u'), 'val');
+    if (firstChildByLocal(rPr, 'u') && uVal !== 'none') underlineW += w;
+    const color = getWAttr(firstChildByLocal(rPr, 'color'), 'val')?.toLowerCase();
+    if (color && color !== 'auto') colorW.set(color, (colorW.get(color) ?? 0) + w);
+  }
+
+  const pSzHalf = parseIntAttr(getWAttr(firstChildByLocal(firstChildByLocal(pPr, 'rPr'), 'sz'), 'val'));
+  const fontSize = pickWeightedMode(szW) ?? (pSzHalf !== undefined ? pSzHalf / 2 : undefined);
+  return {
+    fontEastAsia: pickWeightedMode(eaW),
+    fontAscii: pickWeightedMode(asW),
+    fontSize,
+    isBold: totalW > 0 && boldW >= totalW * 0.5,
+    isItalic: totalW > 0 && italicW >= totalW * 0.5,
+    underline: totalW > 0 && underlineW >= totalW * 0.5,
+    color: pickWeightedMode(colorW),
+  };
 }
 
 function stripSpaces(text: string): string {
@@ -295,10 +387,11 @@ function stripSpaces(text: string): string {
 
 async function enrichBlocksFromDocxXml(
   zip: JSZip,
-  blocks: TextBlock[]
-): Promise<TextBlock[]> {
+  blocks: TextBlock[],
+  existingHints: (BlockLayoutHint | undefined)[]
+): Promise<{ blocks: TextBlock[]; layoutHints: (BlockLayoutHint | undefined)[] }> {
   const documentXml = await zip.file('word/document.xml')?.async('string');
-  if (!documentXml) return blocks;
+  if (!documentXml) return { blocks, layoutHints: existingHints };
 
   const styles = parseStylesXml(await zip.file('word/styles.xml')?.async('string'));
   const { abstractNums, nums } = parseNumberingXml(
@@ -311,10 +404,16 @@ async function enrichBlocksFromDocxXml(
     text: string;
     listPrefix: string;
     listFmt: string;
+    nativeList?: NativeListInfo;
     outlineLvl?: number;
+    styleId?: string;
     styleName?: string;
-    isCentered: boolean;
-    fontSize?: number;
+    alignment?: BlockAlignment;
+    leftIndent?: number;
+    rightIndent?: number;
+    firstLineOffset?: number;
+    keepNext: boolean;
+    runStats: ReturnType<typeof extractParagraphRunStats>;
   }[] = [];
 
   for (const p of Array.from(doc.getElementsByTagNameNS('*', 'p'))) {
@@ -332,6 +431,7 @@ async function enrichBlocksFromDocxXml(
 
     let listPrefix = '';
     let listFmt = '';
+    let nativeList: NativeListInfo | undefined;
     if (numId && numId !== '0') {
       const numDef = nums.get(numId);
       const absMap = numDef ? abstractNums.get(numDef.abstractNumId) : undefined;
@@ -365,28 +465,49 @@ async function enrichBlocksFromDocxXml(
             })
             .trim();
         }
+        nativeList = {
+          numId,
+          ilvl,
+          numFmt: lvlDef.numFmt,
+          lvlText: lvlDef.lvlText,
+          ...(lvlDef.bulletFont ? { bulletFont: lvlDef.bulletFont } : {}),
+          ...(lvlDef.numFmt === 'bullet' && lvlDef.lvlText ? { bulletChar: lvlDef.lvlText } : {}),
+          isMultiLevel: numDef.isMultiLevel,
+        };
       }
     }
 
     const outlineLvl =
       parseIntAttr(getWAttr(firstChildByLocal(pPr, 'outlineLvl'), 'val')) ??
       resolvedStyle.outlineLvl;
-    const isCentered = getWAttr(firstChildByLocal(pPr, 'jc'), 'val') === 'center';
-    const fontSize = extractParagraphFontSize(p, pPr);
+    const alignment = mapDocxAlignment(getWAttr(firstChildByLocal(pPr, 'jc'), 'val'));
+    const indEl = firstChildByLocal(pPr, 'ind');
+    const leftTwips = parseIntAttr(getWAttr(indEl, 'left')) ?? parseIntAttr(getWAttr(indEl, 'start'));
+    const rightTwips = parseIntAttr(getWAttr(indEl, 'right')) ?? parseIntAttr(getWAttr(indEl, 'end'));
+    const firstTwips = parseIntAttr(getWAttr(indEl, 'firstLine')) ?? 0;
+    const hangTwips = parseIntAttr(getWAttr(indEl, 'hanging')) ?? 0;
+    const keepNext = Boolean(firstChildByLocal(pPr, 'keepNext'));
+    const runStats = extractParagraphRunStats(p, pPr);
 
     rawMetas.push({
       text,
       listPrefix,
       listFmt,
+      nativeList,
       outlineLvl,
+      styleId,
       styleName: resolvedStyle.name,
-      isCentered,
-      fontSize,
+      alignment,
+      leftIndent: leftTwips !== undefined ? leftTwips / 20 : undefined,
+      rightIndent: rightTwips !== undefined ? rightTwips / 20 : undefined,
+      firstLineOffset: (firstTwips - hangTwips) / 20,
+      keepNext,
+      runStats,
     });
   }
 
   const sizes = rawMetas
-    .map((m) => m.fontSize)
+    .map((m) => m.runStats.fontSize)
     .filter((s): s is number => s !== undefined && s > 0)
     .sort((a, b) => a - b);
   const medianFontSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : undefined;
@@ -399,38 +520,57 @@ async function enrichBlocksFromDocxXml(
       : undefined;
 
     let inferredRole: BlockRole | null = null;
-    if (m.outlineLvl === 0) inferredRole = 'h1';
-    else if (m.outlineLvl === 1) inferredRole = 'h2';
-    else if (m.outlineLvl === 2) inferredRole = 'h3';
-    else if (headingStyleLvl === 1) inferredRole = 'h1';
-    else if (headingStyleLvl === 2) inferredRole = 'h2';
-    else if (headingStyleLvl !== undefined && headingStyleLvl >= 3) inferredRole = 'h3';
-    else if (trimmedStyle && TOC_STYLE_NAME_RE.test(trimmedStyle)) inferredRole = 'toc';
-    else if (trimmedStyle && CAPTION_STYLE_NAME_RE.test(trimmedStyle)) inferredRole = 'caption';
-    else if (trimmedStyle && QUOTE_STYLE_NAME_RE.test(trimmedStyle)) inferredRole = 'quote';
-    else if (
-      m.listFmt === 'chineseLegalSimplified' &&
-      m.text.length <= 40 &&
-      !/[。！？!?]$/.test(m.text)
-    ) {
-      inferredRole = 'h2';
+    let explicitHeadingLevel: number | undefined;
+    if (m.outlineLvl !== undefined && m.outlineLvl >= 0 && m.outlineLvl <= 8) {
+      inferredRole = 'heading';
+      explicitHeadingLevel = m.outlineLvl + 1;
+    } else if (headingStyleLvl !== undefined) {
+      inferredRole = 'heading';
+      explicitHeadingLevel = headingStyleLvl;
+    } else if (trimmedStyle && TOC_STYLE_NAME_RE.test(trimmedStyle)) {
+      inferredRole = 'toc';
+    } else if (trimmedStyle && CAPTION_STYLE_NAME_RE.test(trimmedStyle)) {
+      inferredRole = 'caption';
+    } else if (trimmedStyle && QUOTE_STYLE_NAME_RE.test(trimmedStyle)) {
+      inferredRole = 'quote';
     } else if (
       idx < 3 &&
-      m.isCentered &&
+      m.alignment === 'center' &&
       m.text.length <= 40 &&
       !/[。！？!?]$/.test(m.text) &&
-      m.fontSize !== undefined &&
+      m.runStats.fontSize !== undefined &&
       medianFontSize !== undefined &&
-      m.fontSize >= medianFontSize * 1.25
+      m.runStats.fontSize >= medianFontSize * 1.25
     ) {
-      inferredRole = 'h1';
+      inferredRole = 'heading';
+      explicitHeadingLevel = 1;
     }
-    return { text: m.text, listPrefix: m.listPrefix, inferredRole };
+
+    const hint: BlockLayoutHint = {
+      styleId: m.styleId,
+      fontEastAsia: m.runStats.fontEastAsia,
+      fontAscii: m.runStats.fontAscii,
+      fontSize: m.runStats.fontSize,
+      bodyFontSize: medianFontSize,
+      isBold: m.runStats.isBold,
+      isItalic: m.runStats.isItalic,
+      underline: m.runStats.underline,
+      color: m.runStats.color,
+      alignment: m.alignment,
+      leftIndent: m.leftIndent,
+      rightIndent: m.rightIndent,
+      firstLineOffset: m.firstLineOffset,
+      keepNext: m.keepNext,
+      outlineLvl: m.outlineLvl,
+      ...(explicitHeadingLevel !== undefined ? { explicitHeadingLevel } : {}),
+      ...(m.nativeList ? { nativeList: m.nativeList } : {}),
+    };
+    return { text: m.text, listPrefix: m.listPrefix, inferredRole, hint };
   });
 
   let cursor = 0;
-  return blocks.map((block) => {
-    // 表格、註腳與程式碼區塊不由段落 XML 覆寫，避免誤配破壞格式
+  const outHints: (BlockLayoutHint | undefined)[] = [...existingHints];
+  const outBlocks = blocks.map((block, bIdx) => {
     if (block.role === 'table' || block.role === 'footnote' || block.role === 'code') {
       return block;
     }
@@ -446,6 +586,8 @@ async function enrichBlocksFromDocxXml(
     }
     if (!matched) return block;
 
+    outHints[bIdx] = { ...(outHints[bIdx] ?? {}), ...matched.hint };
+
     let text = block.text;
     if (matched.listPrefix && !text.startsWith(matched.listPrefix)) {
       text = matched.listPrefix.endsWith('、')
@@ -460,6 +602,7 @@ async function enrichBlocksFromDocxXml(
       ? block
       : { ...block, text, role, ruleRole, skipped };
   });
+  return { blocks: outBlocks, layoutHints: outHints };
 }
 
 function extractNotesFromXml(
@@ -574,7 +717,7 @@ function promoteBoldParagraphHeadings(body: HTMLElement): void {
 export async function parseDocxFile(
   buffer: ArrayBuffer,
   fileName: string
-): Promise<ParseResult> {
+): Promise<WebParseResult> {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.doc') || isOle2LegacyDoc(buffer)) {
     throw new Error(OLD_DOC_ERROR);
@@ -616,16 +759,23 @@ export async function parseDocxFile(
     }
   }
   promoteBoldParagraphHeadings(doc.body);
-  const extractedBlocks = extractBlocksFromElement(doc.body);
+  const { blocks: extractedBlocks, layoutHints: extractedHints } = extractBlocksWithHintsFromElement(doc.body);
 
   const zip = await JSZip.loadAsync(buffer);
-  const enrichedBlocks = await enrichBlocksFromDocxXml(zip, extractedBlocks);
+  const enriched = await enrichBlocksFromDocxXml(zip, extractedBlocks, extractedHints);
   const metaBlock = await extractDocxMetaBlock(zip);
-  const noteBlocks = await extractDocxNotes(zip, enrichedBlocks.length);
-  const combined = noteBlocks.length > 0 ? [...enrichedBlocks, ...noteBlocks] : enrichedBlocks;
+  const noteBlocks = await extractDocxNotes(zip, enriched.blocks.length);
+  const combined = noteBlocks.length > 0 ? [...enriched.blocks, ...noteBlocks] : enriched.blocks;
+  let layoutHints: (BlockLayoutHint | undefined)[] =
+    noteBlocks.length > 0
+      ? [...enriched.layoutHints, ...noteBlocks.map(() => undefined)]
+      : enriched.layoutHints;
   let blocks = combined;
   if (metaBlock) {
-    const insertAt = combined[0]?.role === 'h1' ? 1 : 0;
+    const insertAt =
+      combined[0]?.role === 'heading' && (combined[0]?.level === undefined || combined[0]?.level === 1)
+        ? 1
+        : 0;
     blocks = [
       ...combined.slice(0, insertAt),
       metaBlock,
@@ -635,18 +785,26 @@ export async function parseDocxFile(
       id: `b-${String(idx + 1).padStart(3, '0')}`,
       order: idx,
     }));
+    layoutHints = [
+      ...layoutHints.slice(0, insertAt),
+      undefined,
+      ...layoutHints.slice(insertAt),
+    ];
   }
 
   if (blocks.length === 0) {
     throw new Error('此 .docx 檔案未包含可讀取的文字內容。');
   }
 
-  const firstH1 = blocks.find((b) => !b.skipped && b.role === 'h1');
+  const firstHeading =
+    blocks.find((b) => !b.skipped && (b.role === 'heading' || b.role === 'numbered') && b.level === 1) ??
+    blocks.find((b) => !b.skipped && b.role === 'heading');
   return {
-    title: firstH1?.text.slice(0, 60) || stripFileExtension(fileName),
+    title: firstHeading?.text.slice(0, 60) || stripFileExtension(fileName),
     sourceFormat: 'docx',
     sourceRef: fileName,
     detectedLayout: 'horizontal',
     blocks,
+    layoutHints,
   };
 }

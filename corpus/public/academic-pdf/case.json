@@ -5,7 +5,7 @@
   "expect": {
     "category": "academic",
     "roles": [
-      { "startsWith": "A Study on Reliable Layout Parsing", "role": "h1" }
+      { "startsWith": "A Study on Reliable Layout Parsing", "role": "heading" }
     ],
     "noise": [
       "arXiv:2501.00001v1",

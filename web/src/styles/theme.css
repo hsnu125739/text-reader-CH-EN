@@ -738,7 +738,8 @@ progress.app-progress::-moz-progress-bar {
   scroll-margin-top: calc(var(--topbar-h) + var(--review-bar-h, 0px) + 18px);
 }
 
-.reader-block--h1 {
+.reader-block--heading[data-level="1"],
+.reader-block--numbered[data-level="1"] {
   font-size: 1.5em;
   font-weight: 700;
   line-height: 1.38;
@@ -746,7 +747,8 @@ progress.app-progress::-moz-progress-bar {
   margin-bottom: 0.7em;
 }
 
-.reader-block--h2 {
+.reader-block--heading[data-level="2"],
+.reader-block--numbered[data-level="2"] {
   font-size: 1.28em;
   font-weight: 650;
   line-height: 1.42;
@@ -754,13 +756,43 @@ progress.app-progress::-moz-progress-bar {
   margin-bottom: 0.55em;
 }
 
-.reader-block--h3 {
+.reader-block--heading[data-level="3"],
+.reader-block--numbered[data-level="3"] {
   font-size: 1.12em;
   font-weight: 600;
   line-height: 1.48;
   margin-top: 1em;
   margin-bottom: 0.45em;
 }
+
+.reader-block--heading[data-level="4"],
+.reader-block--numbered[data-level="4"],
+.reader-block--heading[data-level="5"],
+.reader-block--numbered[data-level="5"],
+.reader-block--heading[data-level="6"],
+.reader-block--numbered[data-level="6"] {
+  font-size: 1.02em;
+  font-weight: 600;
+  line-height: 1.52;
+  margin-top: 0.85em;
+  margin-bottom: 0.4em;
+}
+
+/* numbered 顯示層級已往後延一位（L1→data-level=2），故由 data-level=3 起縮排 */
+.reader-block--numbered[data-level="3"] { padding-left: 0.6em; }
+.reader-block--numbered[data-level="4"] { padding-left: 1.3em; }
+.reader-block--numbered[data-level="5"] { padding-left: 2em; }
+.reader-block--numbered[data-level="6"] { padding-left: 2.7em; }
+
+.reader-block--bullet {
+  padding-left: 1.2em;
+  margin-bottom: 0.65em;
+}
+.reader-block--bullet[data-level="2"] { padding-left: 2em; }
+.reader-block--bullet[data-level="3"] { padding-left: 2.8em; }
+.reader-block--bullet[data-level="4"],
+.reader-block--bullet[data-level="5"],
+.reader-block--bullet[data-level="6"] { padding-left: 3.6em; }
 
 .reader-block--quote {
   border-left: 3px solid var(--accent);
@@ -1011,14 +1043,27 @@ progress.app-progress::-moz-progress-bar {
   font-weight: 600;
 }
 
-.toc-item--h2 {
+.toc-item[data-level="2"] {
   padding-left: 22px;
   font-size: 0.9rem;
 }
 
-.toc-item--h3 {
+.toc-item[data-level="3"] {
   padding-left: 36px;
   font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.toc-item[data-level="4"] {
+  padding-left: 50px;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.toc-item[data-level="5"],
+.toc-item[data-level="6"] {
+  padding-left: 62px;
+  font-size: 0.82rem;
   color: var(--text-muted);
 }
 

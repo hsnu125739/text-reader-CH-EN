@@ -435,12 +435,12 @@ describe('AC-07: Gemini AI clean proxy', () => {
       capturedBody = JSON.parse(String(init?.body)) as typeof capturedBody;
       return jsonResponse({
         answers: {
-          q_0: { type: 'choice', choice: 'h1', confidence: 0.99 },
+          q_0: { type: 'choice', choice: 'heading', confidence: 0.99 },
           q_1: { type: 'choice', choice: 'noise', confidence: 0.97 },
           q_2: { type: 'choice', choice: 'none', confidence: 0.9 },
           q_3: { type: 'choice', choice: 'invalid-role' },
           q_4: { type: 'choice', choice: 'body' },
-          unknown_key: { type: 'choice', choice: 'h2' },
+          unknown_key: { type: 'choice', choice: 'numbered' },
         },
         usage: { total_input_tokens: 120, total_output_tokens: 0, total_tokens: 120 },
       });
@@ -472,7 +472,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       decisions: [
-        { id: 'b-1', role: 'h1', confidence: 0.99 },
+        { id: 'b-1', role: 'heading', confidence: 0.99 },
         { id: 'b-2', role: 'noise', confidence: 0.97 },
         { id: 'b-3', role: 'none', confidence: 0.9 },
         { id: 'b-5', role: 'body', confidence: 0 },
@@ -492,7 +492,7 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(capturedBody!.questions?.q_1?.type, 'choice');
     assert.deepEqual(
       Object.keys(capturedBody!.questions?.q_0?.criteria ?? {}).sort(),
-      ['body', 'h1', 'h2', 'h3', 'noise', 'none', 'quote']
+      ['body', 'heading', 'noise', 'none', 'numbered', 'quote']
     );
     assert.equal(capturedBody!.questions?.q_0?.criteria?.noise, '雜訊');
     assert.equal(capturedBody!.questions?.q_0?.criteria?.none, '無法判別或混合角色');
@@ -600,6 +600,69 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.deepEqual(
       Object.keys(capturedBody?.questions?.doc_category?.criteria ?? {}).sort(),
       ['academic', 'bible_outline', 'prose', 'sheet_music', 'slides']
+    );
+    assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
+  });
+
+  it('classifies heading/numbered hierarchy via POST /api/ai-hierarchy and validates input', async () => {
+    let capturedBody: {
+      model?: string;
+      input?: string;
+      questions?: Record<string, { type?: string; criteria?: Record<string, string> }>;
+    } | null = null;
+    const quotaStore = new MemoryQuotaStore();
+    const app = createApp({
+      passcode: PASSCODE,
+      quotaStore,
+      ttsClient: new GcpTtsClient(undefined),
+      geminiApiKey: 'test-gemini-key',
+      fetchFn: async (_input, init) => {
+        capturedBody = JSON.parse(String(init?.body)) as typeof capturedBody;
+        return jsonResponse({
+          answers: {
+            q_0: { type: 'choice', choice: '1', confidence: 0.95 },
+            q_1: { type: 'choice', choice: '4', confidence: 0.88 },
+            q_2: { type: 'choice', choice: 'none', confidence: 0.3 },
+            q_3: { type: 'choice', choice: '9', confidence: 0.99 },
+          },
+        });
+      },
+    });
+
+    const badKind = await app.request('/api/ai-hierarchy', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'body', items: [{ id: 'b-1', text: '標題' }] }),
+    });
+    assert.equal(badKind.status, 400);
+
+    const res = await app.request('/api/ai-hierarchy', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'numbered',
+        items: [
+          { id: 'b-1', text: '壹 大點', prefix: '壹', pageNumber: 1, styleHint: 'CJK_UPPER 規則L1', groupId: 'g1', groupCount: 10 },
+          { id: 'b-2', text: 'a. 次小點', prefix: 'a.', pageNumber: 2 },
+          { id: 'b-3', text: '未知項' },
+          { id: 'b-4', text: '無效層級項' },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      decisions: [
+        { id: 'b-1', level: 1, confidence: 0.95 },
+        { id: 'b-2', level: 4, confidence: 0.88 },
+        { id: 'b-3', level: 'none', confidence: 0.3 },
+      ],
+    });
+    assert.equal(capturedBody?.model, 'gemini-decision-2');
+    assert.ok((capturedBody?.input ?? '').includes('群組g1(共10筆)'));
+    assert.ok((capturedBody?.input ?? '').includes('前綴：壹'));
+    assert.deepEqual(
+      Object.keys(capturedBody?.questions?.q_0?.criteria ?? {}).sort(),
+      ['1', '2', '3', '4', '5', '6', 'none']
     );
     assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
   });

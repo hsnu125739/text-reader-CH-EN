@@ -1,6 +1,8 @@
 import { Readability } from '@mozilla/readability';
-import type { BlockRole, ParseResult, TextBlock } from '@reader/shared';
+import type { BlockRole, TextBlock } from '@reader/shared';
 import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
+import type { WebParseResult } from '../core/structure/hierarchy';
+import type { BlockLayoutHint, NativeListInfo } from '../core/structure/numbering';
 import { extractUrlTemplateSignature } from '../core/templates';
 
 const SKIP_TAGS = new Set([
@@ -17,13 +19,13 @@ const SKIP_TAGS = new Set([
   'TEMPLATE',
 ]);
 
-const HEADING_ROLE: Record<string, BlockRole> = {
-  H1: 'h1',
-  H2: 'h2',
-  H3: 'h3',
-  H4: 'h3',
-  H5: 'h3',
-  H6: 'h3',
+const HEADING_LEVEL_BY_TAG: Record<string, number> = {
+  H1: 1,
+  H2: 2,
+  H3: 3,
+  H4: 4,
+  H5: 5,
+  H6: 6,
 };
 
 const BLOCK_CONTAINERS = new Set([
@@ -153,17 +155,24 @@ function hasBlockElementChild(el: Element): boolean {
 }
 
 /**
- * 從 DOM 根元素抽取語意 TextBlock[]（供 html、gdoc、docx、epub 共用）。
- * 保留 h1-h3、blockquote（quote）、p/li（body）、table（欄名：內容）、pre（code，預設跳過）、註腳（footnote，預設跳過）。
+ * 從 DOM 根元素抽取語意 TextBlock[] 與暫態 BlockLayoutHint[]（供 html、gdoc、docx、epub 共用）。
  */
-export function extractBlocksFromElement(
+export function extractBlocksWithHintsFromElement(
   root: Element,
   pageNumber?: number
-): TextBlock[] {
+): { blocks: TextBlock[]; layoutHints: (BlockLayoutHint | undefined)[] } {
   const blocks: TextBlock[] = [];
+  const layoutHints: (BlockLayoutHint | undefined)[] = [];
   let seq = 0;
+  let listCounter = 0;
+  const listStack: { numId: string; isOrdered: boolean; ilvl: number }[] = [];
 
-  const pushBlock = (rawText: string, role: BlockRole, preserveWhitespace = false) => {
+  const pushBlock = (
+    rawText: string,
+    role: BlockRole,
+    preserveWhitespace = false,
+    hint?: BlockLayoutHint
+  ) => {
     const text = preserveWhitespace
       ? rawText.replace(/\r\n/g, '\n').trim()
       : normalizeWhitespace(rawText);
@@ -174,6 +183,9 @@ export function extractBlocksFromElement(
       order: seq - 1,
       role,
       ruleRole: role,
+      ...(hint?.explicitHeadingLevel !== undefined
+        ? { level: hint.explicitHeadingLevel, ruleLevel: hint.explicitHeadingLevel }
+        : {}),
       text,
       ...(pageNumber !== undefined ? { pageNumber } : {}),
       skipped:
@@ -183,6 +195,7 @@ export function extractBlocksFromElement(
         role === 'toc' ||
         role === 'meta',
     });
+    layoutHints.push(hint);
   };
 
   const emitTable = (table: Element) => {
@@ -304,8 +317,10 @@ export function extractBlocksFromElement(
       return;
     }
 
-    if (tag in HEADING_ROLE) {
-      pushBlock(el.textContent ?? '', HEADING_ROLE[tag]);
+    if (tag in HEADING_LEVEL_BY_TAG) {
+      pushBlock(el.textContent ?? '', 'heading', false, {
+        explicitHeadingLevel: HEADING_LEVEL_BY_TAG[tag],
+      });
       return;
     }
 
@@ -324,11 +339,38 @@ export function extractBlocksFromElement(
       return;
     }
 
+    if (tag === 'OL' || tag === 'UL') {
+      const isOrdered = tag === 'OL';
+      const parent = listStack[listStack.length - 1];
+      const numId = parent ? parent.numId : `html-list-${++listCounter}`;
+      const ilvl = parent ? parent.ilvl + 1 : 0;
+      listStack.push({ numId, isOrdered, ilvl });
+      walkMixedChildren(el);
+      listStack.pop();
+      return;
+    }
+
     if (tag === 'LI') {
+      const activeList = listStack[listStack.length - 1];
+      const nativeList: NativeListInfo | undefined = activeList
+        ? {
+            numId: activeList.numId,
+            ilvl: activeList.ilvl,
+            numFmt: activeList.isOrdered ? 'decimal' : 'bullet',
+            lvlText: activeList.isOrdered ? `%${activeList.ilvl + 1}.` : '•',
+            bulletChar: activeList.isOrdered ? undefined : '•',
+            isMultiLevel: true,
+          }
+        : undefined;
       if (hasBlockElementChild(el)) {
         walkMixedChildren(el);
       } else {
-        pushBlock(el.textContent ?? '', 'body');
+        pushBlock(
+          el.textContent ?? '',
+          nativeList ? 'numbered' : 'body',
+          false,
+          nativeList ? { nativeList, indentSlot: nativeList.ilvl } : undefined
+        );
       }
       return;
     }
@@ -345,7 +387,11 @@ export function extractBlocksFromElement(
   };
 
   walk(root);
-  return blocks;
+  return { blocks, layoutHints };
+}
+
+export function extractBlocksFromElement(root: Element, pageNumber?: number): TextBlock[] {
+  return extractBlocksWithHintsFromElement(root, pageNumber).blocks;
 }
 
 function cleanGdocTitle(rawTitle: string, sourceRef: string): string {
@@ -370,13 +416,13 @@ export function parseHtmlString(
   html: string,
   sourceFormat: 'url' | 'gdoc',
   sourceRef: string
-): ParseResult {
+): WebParseResult {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
 
   if (sourceFormat === 'gdoc') {
     const root = doc.body ?? doc.documentElement;
-    const blocks = extractBlocksFromElement(root);
+    const { blocks, layoutHints } = extractBlocksWithHintsFromElement(root);
     const effectiveChars = countEffectiveChars(blocks);
 
     if (effectiveChars === 0) {
@@ -385,8 +431,10 @@ export function parseHtmlString(
       );
     }
 
-    const firstH1 = blocks.find((b) => b.role === 'h1' && !b.skipped);
-    const title = cleanGdocTitle(doc.title || firstH1?.text || '', sourceRef);
+    const firstHeading =
+      blocks.find((b) => (b.role === 'heading' || b.role === 'numbered') && b.level === 1 && !b.skipped) ??
+      blocks.find((b) => b.role === 'heading' && !b.skipped);
+    const title = cleanGdocTitle(doc.title || firstHeading?.text || '', sourceRef);
 
     return {
       title,
@@ -394,6 +442,7 @@ export function parseHtmlString(
       sourceRef,
       detectedLayout: 'horizontal',
       blocks,
+      layoutHints,
     };
   }
 
@@ -414,13 +463,15 @@ export function parseHtmlString(
   }
 
   const contentDoc = parser.parseFromString(article.content, 'text/html');
-  let extracted = extractBlocksFromElement(contentDoc.body);
+  const extractedRes = extractBlocksWithHintsFromElement(contentDoc.body);
+  let extracted = extractedRes.blocks;
+  let layoutHints = extractedRes.layoutHints;
 
   const byline = article.byline ? normalizeWhitespace(article.byline) : '';
   if (byline) {
     const pubDate = article.publishedTime?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
     const metaText = pubDate ? `作者：${byline}（${pubDate}）` : `作者：${byline}`;
-    const insertAt = extracted[0]?.role === 'h1' ? 1 : 0;
+    const insertAt = extracted[0]?.role === 'heading' && extracted[0]?.level === 1 ? 1 : 0;
     const metaBlock: TextBlock = {
       id: '',
       order: 0,
@@ -438,6 +489,11 @@ export function parseHtmlString(
       id: `b-${String(idx + 1).padStart(3, '0')}`,
       order: idx,
     }));
+    layoutHints = [
+      ...layoutHints.slice(0, insertAt),
+      undefined,
+      ...layoutHints.slice(insertAt),
+    ];
   }
 
   // Readability 的 article.title 有時不在 article.content 內，若正文首段非標題則保留清楚開頭
@@ -446,7 +502,11 @@ export function parseHtmlString(
   const tailStart = Math.max(0, extracted.length - 8);
   for (let i = tailStart; i < extracted.length; i++) {
     const b = extracted[i];
-    if ((b.role === 'h2' || b.role === 'h3') && TRAILING_SECTION_NOISE_RE.test(b.text.trim())) {
+    if (
+      (b.role === 'heading' || b.role === 'numbered') &&
+      (b.level === undefined || b.level >= 2) &&
+      TRAILING_SECTION_NOISE_RE.test(b.text.trim())
+    ) {
       for (let j = i; j < extracted.length; j++) {
         extracted[j] = {
           ...extracted[j],
@@ -475,5 +535,6 @@ export function parseHtmlString(
     detectedLayout: 'horizontal',
     ...(fingerprintSignature ? { fingerprintSignature } : {}),
     blocks: extracted,
+    layoutHints,
   };
 }

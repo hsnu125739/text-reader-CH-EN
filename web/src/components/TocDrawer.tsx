@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from 'react';
 import type { DocumentRecord } from '@reader/shared';
+import { getDisplayHeadingLevel, isNavigableHeading } from '../core/speech';
 import { IconClose } from './icons';
 
 interface TocDrawerProps {
@@ -238,7 +239,7 @@ export function TocDrawer({
   };
 
   const headings = doc.blocks.filter(
-    (b) => !b.skipped && (b.role === 'h1' || b.role === 'h2' || b.role === 'h3'),
+    (b) => !b.skipped && isNavigableHeading(b),
   );
 
   // Determine active heading: the last heading whose order <= current block's order
@@ -301,6 +302,7 @@ export function TocDrawer({
                       <button
                         type="button"
                         className={`toc-item toc-item--${h.role}${isActive ? ' toc-item--active' : ''}`}
+                        data-level={getDisplayHeadingLevel(h)}
                         aria-current={isActive ? 'location' : undefined}
                         onClick={() => {
                           onJumpToBlock(h.id);

@@ -35,17 +35,22 @@ import {
 } from '../src/core/features';
 import {
   applyRulesForCategory,
+  ensureBibleHeadingSpaces,
   getRulesForCategory,
   type BlockRule,
 } from '../src/core/rule-registry';
+import { analyzeDocumentStructure } from '../src/core/structure/hierarchy';
+import { migrateDocumentRoles } from '../src/db/storage';
 import {
   applyAiDecisions,
+  applyAiHierarchyDecisions,
   expandAiDecisions,
   parseLocalFile,
   parsePastedText,
   parsePastedTextAsync,
   restoreRuleRoles,
   selectBlocksForAiClean,
+  selectBlocksForAiHierarchy,
   updateDocumentBlocks,
   updateDocumentCategory,
   updateDocumentMixedLangMode,
@@ -70,6 +75,7 @@ import { splitTextIntoSentences } from '../src/core/sentences';
 import {
   annotateText,
   getApplicableReadingOptions,
+  getDisplayHeadingLevel,
   getReadingOption,
   getSettingsReadingOptions,
   renderDocumentScript,
@@ -167,7 +173,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       index: 0,
       text: '第 1 章 <序> & "簡介"',
       lang: 'zh' as const,
-      role: 'h1' as const,
+      role: 'heading' as const,
+      level: 1,
       isBlockEnd: true,
       estimatedSeconds: 2,
     };
@@ -237,11 +244,11 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       [
         // 高信心且與規則不一致 → 直接採納 AI，不標待確認，保留 ruleRole 供還原
         { id: doc.blocks[0].id, role: 'noise', confidence: 0.97 },
-        { id: doc.blocks[1].id, role: 'h1', confidence: 0.91 },
+        { id: doc.blocks[1].id, role: 'heading', confidence: 0.91 },
         // 'none' → 維持規則判斷，標記 none_answer 待確認
         { id: doc.blocks[2].id, role: 'none', confidence: 0.42 },
         // 低信心且與規則不一致 → 維持規則判斷，標記 ai_rule_disagree 待確認
-        { id: doc.blocks[3].id, role: 'h2', confidence: 0.55 },
+        { id: doc.blocks[3].id, role: 'numbered', confidence: 0.55 },
         // 低信心但與規則一致 → 不標記待確認
         { id: doc.blocks[4].id, role: originalRuleRoles[4], confidence: 0.51 },
       ],
@@ -258,7 +265,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(cleaned.blocks[0].roleSource).toBe('ai');
     expect(cleaned.blocks[0].roleConfidence).toBe(0.97);
     expect(cleaned.blocks[0].flags).toBeUndefined();
-    expect(cleaned.blocks[1].role).toBe('h1');
+    expect(cleaned.blocks[1].role).toBe('heading');
+    expect(cleaned.blocks[1].level).toBe(1);
     expect(cleaned.blocks[1].roleSource).toBe('ai');
     expect(cleaned.blocks[1].roleConfidence).toBe(0.91);
     expect(cleaned.blocks[1].flags).toBeUndefined();
@@ -287,14 +295,14 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       cleaned,
       [
         { id: doc.blocks[2].id, role: originalRuleRoles[2], confidence: 0.88 },
-        { id: doc.blocks[3].id, role: 'h2', confidence: 0.85 },
+        { id: doc.blocks[3].id, role: 'numbered', confidence: 0.85 },
       ],
       'auto_per_sentence'
     );
     expect(cleanedAgain.blocks[2].roleSource).toBe('ai');
     expect(cleanedAgain.blocks[2].roleConfidence).toBe(0.88);
     expect(cleanedAgain.blocks[2].flags).toBeUndefined();
-    expect(cleanedAgain.blocks[3].role).toBe('h2');
+    expect(cleanedAgain.blocks[3].role).toBe('numbered');
     expect(cleanedAgain.blocks[3].roleSource).toBe('ai');
     expect(cleanedAgain.blocks[3].flags).toBeUndefined();
 
@@ -428,11 +436,31 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       stripBibleCitationsForSpeech('二 人的奧祕也是神——創一 26，亞十二 1，林前二 11。神格的奧秘-基督')
     ).toBe('二 人的奧祕也是神。神格的奧秘-基督');
 
-    // bible_outline h1 與 h2 序號後補單一空白
-    const spaced = applyRulesForCategory(
+    // bible_outline CJK_UPPER 與 CJK_LOWER 序號後補單一空白
+    const spaced = ensureBibleHeadingSpaces(
       [
-        { id: 'b-h1', order: 0, role: 'h1', ruleRole: 'h1', text: '壹聖經裏面所說的奧祕。', skipped: false },
-        { id: 'b-h2', order: 1, role: 'h2', ruleRole: 'h2', text: '一宇宙的奧祕。', skipped: false },
+        {
+          id: 'b-h1',
+          order: 0,
+          role: 'numbered',
+          ruleRole: 'numbered',
+          level: 1,
+          ruleLevel: 1,
+          text: '壹聖經裏面所說的奧祕。',
+          skipped: false,
+          numbering: { sig: 'u', tokenType: 'CJK_UPPER', value: 1, interval: 1, prefixLen: 1, rawToken: '壹', isBullet: false },
+        },
+        {
+          id: 'b-h2',
+          order: 1,
+          role: 'numbered',
+          ruleRole: 'numbered',
+          level: 2,
+          ruleLevel: 2,
+          text: '一宇宙的奧祕。',
+          skipped: false,
+          numbering: { sig: 'l', tokenType: 'CJK_LOWER', value: 1, interval: 1, prefixLen: 1, rawToken: '一', isBullet: false },
+        },
       ],
       'bible_outline'
     );
@@ -440,6 +468,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       '壹 聖經裏面所說的奧祕。',
       '一 宇宙的奧祕。',
     ]);
+    expect(spaced[0].numbering?.prefixLen).toBe(2);
 
     // 確認版權行偵測
     expect(isCopyrightLineNoise('© 2026 Living Stream Ministry')).toBe(true);
@@ -451,7 +480,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       index: 0,
       text: '主耶穌是榜樣（約六 57，賽七 14～15）。',
       lang: 'zh' as const,
-      role: 'h2' as const,
+      role: 'numbered' as const,
+      level: 2,
       isBlockEnd: true,
       estimatedSeconds: 3,
     };
@@ -642,7 +672,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const longBody = '這是一段超過六十五個字元的完整中文正文段落內容，完全沒有任何異常特徵訊號，語意通順自然流暢，非常適合一般讀者連續閱讀並直接進行語音朗讀，不需要再次花費額度重複檢查。';
     const blocks = [
       // 首尾 5 塊範圍內，依策略保留
-      { id: 'b-01', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 羅馬書啟示在創造裏的神', skipped: false },
+      { id: 'b-01', order: 0, role: 'numbered' as const, ruleRole: 'numbered' as const, level: 1, text: '壹 羅馬書啟示在創造裏的神', skipped: false },
       { id: 'b-02', order: 1, role: 'noise' as const, ruleRole: 'noise' as const, text: '- 1 -', skipped: true },
       { id: 'b-03', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '短標題候選', skipped: false },
       { id: 'b-04', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '重複頁首文字', pageNumber: 1, skipped: false },
@@ -650,7 +680,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       // 中段明確不送 AI
       { id: 'b-06', order: 5, role: 'body' as const, ruleRole: 'body' as const, text: longBody, pageNumber: 2, skipped: false },
       { id: 'b-07', order: 6, role: 'body' as const, ruleRole: 'body' as const, text: '羅1:1 基督耶穌的奴僕保羅，蒙召的使徒，被分別出來歸於神福音的。', pageNumber: 2, skipped: false },
-      { id: 'b-08', order: 7, role: 'h2' as const, ruleRole: 'h2' as const, text: '一 神是看不見的', pageNumber: 2, skipped: false },
+      { id: 'b-08', order: 7, role: 'numbered' as const, ruleRole: 'numbered' as const, level: 2, text: '一 神是看不見的', pageNumber: 2, skipped: false },
       // 中段疑似引言（引號開頭）仍應送 AI
       { id: 'b-09', order: 8, role: 'body' as const, ruleRole: 'body' as const, text: `「${longBody}`, pageNumber: 2, skipped: false },
       // 頁尾邊緣長正文（>=100 字）不應再被誤送 AI
@@ -714,11 +744,14 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
         {
           id: 'b-1',
           order: 0,
-          role: 'h1' as const,
-          ruleRole: 'h1' as const,
+          role: 'numbered' as const,
+          ruleRole: 'numbered' as const,
+          level: 1,
+          ruleLevel: 1,
           text: '壹神永遠的經綸',
           pageNumber: 1,
           skipped: false,
+          numbering: { sig: 'u', tokenType: 'CJK_UPPER', value: 1, interval: 1, prefixLen: 1, rawToken: '壹', isBullet: false },
         },
         {
           id: 'b-2',
@@ -749,7 +782,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       index: 0,
       text: '主耶穌是榜樣─約六 57，賽七 14～15。[1]',
       lang: 'zh' as const,
-      role: 'h2' as const,
+      role: 'numbered' as const,
+      level: 2,
       isBlockEnd: true,
       estimatedSeconds: 3,
     };
@@ -834,9 +868,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
 
   it('型別化 SSML 建構器：全角色與三種語音等級輸出皆通過 DOMParser well-formed 驗證', () => {
     const roles: BlockRole[] = [
-      'h1',
-      'h2',
-      'h3',
+      'heading',
+      'numbered',
       'body',
       'quote',
       'table',
@@ -984,11 +1017,11 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const doc = {
       category: 'bible_outline' as const,
       blocks: [
-        { id: 'b-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 讀經：羅一1', skipped: false },
+        { id: 'b-1', order: 0, role: 'numbered' as const, ruleRole: 'numbered' as const, level: 1, text: '壹 讀經：羅一1', skipped: false },
         { id: 'b-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '神是愛（約三16）。（18～20。）', skipped: false },
       ],
       sentences: [
-        { id: 'b-1-s0', blockId: 'b-1', index: 0, text: '壹 讀經：羅一1', lang: 'zh' as const, role: 'h1' as const, isBlockEnd: true, estimatedSeconds: 2 },
+        { id: 'b-1-s0', blockId: 'b-1', index: 0, text: '壹 讀經：羅一1', lang: 'zh' as const, role: 'numbered' as const, level: 1, isBlockEnd: true, estimatedSeconds: 2 },
         { id: 'b-2-s0', blockId: 'b-2', index: 1, text: '神是愛（約三16）。', lang: 'zh' as const, role: 'body' as const, isBlockEnd: false, estimatedSeconds: 2 },
         { id: 'b-2-s1', blockId: 'b-2', index: 2, text: '（18～20。）', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
       ],
@@ -1135,7 +1168,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       // 1. 精準命中第二個重複區塊 → role / skipped / text 完整轉移
       { anchor: blocks[1].anchor!, role: 'quote' as const, skipped: false, text: '手動修訂後的引言' },
       // 2. 前綴命中（區塊邊界變長，前 12 字相同但後段不同）→ 轉移 role / skipped，text 進 unmatchedOverrides
-      { anchor: blocks[2].anchor!, role: 'h2' as const, skipped: true, text: '使用者原本改寫的文字' },
+      { anchor: blocks[2].anchor!, role: 'heading' as const, level: 2, skipped: true, text: '使用者原本改寫的文字' },
       // 3. 完全未命中且含文字編輯 → 進 unmatchedOverrides
       { anchor: blocks[3].anchor!, text: '已消失區塊的手動編輯' },
     ];
@@ -1152,7 +1185,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(merged[1].roleSource).toBe('user');
     expect(merged[1].text).toBe('手動修訂後的引言');
     // 前綴命中：轉移 role 與 skipped，保留新版文字，舊文字編輯不靜默丟棄
-    expect(merged[2].role).toBe('h2');
+    expect(merged[2].role).toBe('heading');
+    expect(merged[2].level).toBe(2);
+    expect(merged[2].levelSource).toBe('user');
     expect(merged[2].roleSource).toBe('user');
     expect(merged[2].skipped).toBe(true);
     expect(merged[2].text).toBe('這是一段在重跑後會被合併延長且接上後續更多字句的新段落。');
@@ -1240,30 +1275,38 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
 
     // 1. 正常經文綱目（含大點切換後中點／小點重置）不應誤報
     const normalOutline = detectBlockQualityFlags(
-      [
-        { id: 'o1', order: 0, role: 'h1', ruleRole: 'h1', text: '壹 第一大點', skipped: false },
-        { id: 'o2', order: 1, role: 'h2', ruleRole: 'h2', text: '一 中點一', skipped: false },
-        { id: 'o3', order: 2, role: 'h3', ruleRole: 'h3', text: '1 小點一', skipped: false },
-        { id: 'o4', order: 3, role: 'h3', ruleRole: 'h3', text: '2 小點二', skipped: false },
-        { id: 'o5', order: 4, role: 'h2', ruleRole: 'h2', text: '二 中點二', skipped: false },
-        { id: 'o6', order: 5, role: 'h3', ruleRole: 'h3', text: '1 重新起算小點一', skipped: false },
-        { id: 'o7', order: 6, role: 'h1', ruleRole: 'h1', text: '貳 第二大點', skipped: false },
-        { id: 'o8', order: 7, role: 'h2', ruleRole: 'h2', text: '一 重新起算中點一', skipped: false },
-      ],
+      analyzeDocumentStructure(
+        [
+          { id: 'o1', order: 0, role: 'body', ruleRole: 'body', text: '壹 第一大點', skipped: false },
+          { id: 'o2', order: 1, role: 'body', ruleRole: 'body', text: '一 中點一', skipped: false },
+          { id: 'o3', order: 2, role: 'body', ruleRole: 'body', text: '1 小點一', skipped: false },
+          { id: 'o4', order: 3, role: 'body', ruleRole: 'body', text: '2 小點二', skipped: false },
+          { id: 'o5', order: 4, role: 'body', ruleRole: 'body', text: '二 中點二', skipped: false },
+          { id: 'o6', order: 5, role: 'body', ruleRole: 'body', text: '1 重新起算小點一', skipped: false },
+          { id: 'o7', order: 6, role: 'body', ruleRole: 'body', text: '貳 第二大點', skipped: false },
+          { id: 'o8', order: 7, role: 'body', ruleRole: 'body', text: '一 重新起算中點一', skipped: false },
+        ],
+        undefined,
+        'bible_outline'
+      ),
       'bible_outline'
     );
     expect(getReviewQueueBlocks(normalOutline)).toEqual([]);
 
     // 2. 跳號（壹→參、一→三、1→3）應標記 outline_sequence_break
     const brokenOutline = detectBlockQualityFlags(
-      [
-        { id: 'b1', order: 0, role: 'h1', ruleRole: 'h1', text: '壹 第一大點', skipped: false },
-        { id: 'b2', order: 1, role: 'h1', ruleRole: 'h1', text: '參 跳過貳的大點', skipped: false },
-        { id: 'b3', order: 2, role: 'h2', ruleRole: 'h2', text: '一 中點一', skipped: false },
-        { id: 'b4', order: 3, role: 'h2', ruleRole: 'h2', text: '三 跳過二的中點', skipped: false },
-        { id: 'b5', order: 4, role: 'h3', ruleRole: 'h3', text: '1 小點一', skipped: false },
-        { id: 'b6', order: 5, role: 'h3', ruleRole: 'h3', text: '3 跳過二的小點', skipped: false },
-      ],
+      analyzeDocumentStructure(
+        [
+          { id: 'b1', order: 0, role: 'body', ruleRole: 'body', text: '壹 第一大點', skipped: false },
+          { id: 'b2', order: 1, role: 'body', ruleRole: 'body', text: '參 跳過貳的大點', skipped: false },
+          { id: 'b3', order: 2, role: 'body', ruleRole: 'body', text: '一 中點一', skipped: false },
+          { id: 'b4', order: 3, role: 'body', ruleRole: 'body', text: '三 跳過二的中點', skipped: false },
+          { id: 'b5', order: 4, role: 'body', ruleRole: 'body', text: '1 小點一', skipped: false },
+          { id: 'b6', order: 5, role: 'body', ruleRole: 'body', text: '3 跳過二的小點', skipped: false },
+        ],
+        undefined,
+        'bible_outline'
+      ),
       'bible_outline'
     );
     expect(brokenOutline[1].flags).toContain('outline_sequence_break');
@@ -1275,10 +1318,10 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const longHeading = '這是一個超過五十個字元的一般文章副標題用來驗證標題過長旗標是否正確觸發並納入待確認清單當中供使用者檢閱。';
     const proseFlagged = detectBlockQualityFlags(
       [
-        { id: 'p1', order: 0, role: 'h2', ruleRole: 'body', text: '短標題', skipped: false, roleSource: 'ai', roleConfidence: 0.55, flags: ['low_confidence'] },
+        { id: 'p1', order: 0, role: 'heading', ruleRole: 'body', level: 2, text: '短標題', skipped: false, roleSource: 'ai', roleConfidence: 0.55, flags: ['low_confidence'] },
         { id: 'p2', order: 1, role: 'body', ruleRole: 'body', text: '不一致低信心', skipped: false, roleSource: 'rule', roleConfidence: 0.55, flags: ['ai_rule_disagree'] },
-        { id: 'p3', order: 2, role: 'h2', ruleRole: 'h2', text: longHeading, skipped: false, roleSource: 'rule' },
-        { id: 'p4', order: 3, role: 'h2', ruleRole: 'h2', text: longHeading, skipped: false, roleSource: 'user', flags: ['ai_rule_disagree'] },
+        { id: 'p3', order: 2, role: 'heading', ruleRole: 'heading', level: 2, text: longHeading, skipped: false, roleSource: 'rule' },
+        { id: 'p4', order: 3, role: 'heading', ruleRole: 'heading', level: 2, text: longHeading, skipped: false, roleSource: 'user', flags: ['ai_rule_disagree'] },
       ],
       'prose'
     );
@@ -1293,12 +1336,12 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     // 4. 確認過的區塊在無原始檔重新分析（含切換分類）後仍保持已確認、不跳回待確認佇列
     const docWithFlag = parsePastedText(`${longHeading}\n\n正常正文段落內容。`, '確認保留測試');
     const flaggedH = docWithFlag.blocks.map((b, i) =>
-      i === 0 ? { ...b, role: 'h2' as const, ruleRole: 'h2' as const, flags: ['heading_too_long'] } : b
+      i === 0 ? { ...b, role: 'heading' as const, ruleRole: 'heading' as const, level: 2, ruleLevel: 2, flags: ['heading_too_long'] } : b
     );
     const confirmedOverrides = recordUserOverride(
       { ...docWithFlag, blocks: flaggedH },
       flaggedH[0].id,
-      { role: 'h2', skipped: false }
+      { role: 'heading', level: 2, skipped: false }
     );
     const confirmedDoc = {
       ...docWithFlag,
@@ -1519,8 +1562,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(plainPrepared?.content).not.toContain('<phoneme');
   });
 
-  it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 3 與中英第二聲線／範本開關遷移', () => {
-    expect(CURRENT_PIPELINE_VERSION).toBe(3);
+  it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 4 與中英第二聲線／範本開關遷移', () => {
+    expect(CURRENT_PIPELINE_VERSION).toBe(4);
     expect(DEFAULT_SETTINGS.zhDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.enDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.templateFingerprintEnabled).toBe(true);
@@ -1554,7 +1597,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       { category: 'prose' }
     );
     expect(proseDoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
-      ['h1', false, '第一章 總覽'],
+      ['numbered', false, '第一章 總覽'],
       ['toc', true, '1.1 系統架構 . . . . . . . 12'],
       ['caption', false, '圖 1：系統資料流程示意圖'],
       ['caption', false, 'Figure 2.1: Latency distribution across tiers.'],
@@ -1571,7 +1614,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       ['meta', true, '詞：王小明'],
       ['meta', true, '曲：陳大華'],
       ['meta', true, '調：G 大調'],
-      ['body', false, '（一）神渴望進美地。'],
+      ['numbered', false, '（一）神渴望進美地。'],
     ]);
 
     // 3. bible_outline：verse 與 sidenote 拆分（且不誤拆括號出處與長續句）
@@ -1591,9 +1634,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(outlineDoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
       ['verse', false, '讀經：羅一 1，15'],
       ['verse', false, '羅1:1 基督耶穌的奴僕保羅，蒙召的使徒。'],
-      ['body', false, '二 人的奧祕也是神——創一 26，亞十二 1，林前二 11。'],
+      ['numbered', false, '二 人的奧祕也是神——創一 26，亞十二 1，林前二 11。'],
       ['sidenote', false, '神格的奧秘-基督'],
-      ['body', false, '三 括號續引不拆——林後一 9。（18～20。）'],
+      ['numbered', false, '三 括號續引不拆——林後一 9。（18～20。）'],
     ]);
 
     // 4. selectBlocksForAiClean 不送 verse / toc / meta 浪費 AI 額度
@@ -1825,24 +1868,32 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
   it('P7 跨格式標題編號序列檢查與正文短清單降回 body（不影響 bible_outline）', () => {
     // 1. 非 bible_outline 標題跳號（第一章→第三章、Chapter 1→3、1.→3.、1.1→1.3）
     const zhFlagged = detectBlockQualityFlags(
-      [
-        { id: 'c1', order: 0, role: 'h1', ruleRole: 'h1', text: '第一章 序論', skipped: false },
-        { id: 'c2', order: 1, role: 'h1', ruleRole: 'h1', text: '第三章 跳號', skipped: false },
-      ],
+      analyzeDocumentStructure(
+        [
+          { id: 'c1', order: 0, role: 'body', ruleRole: 'body', text: '第一章 序論', skipped: false },
+          { id: 'c2', order: 1, role: 'body', ruleRole: 'body', text: '第三章 跳號', skipped: false },
+        ],
+        undefined,
+        'prose'
+      ),
       'prose'
     );
     expect(zhFlagged[0].flags).toBeUndefined();
     expect(zhFlagged[1].flags).toContain('outline_sequence_break');
 
     const enFlagged = detectBlockQualityFlags(
-      [
-        { id: 'c3', order: 0, role: 'h1', ruleRole: 'h1', text: 'Chapter 1 Intro', skipped: false },
-        { id: 'c4', order: 1, role: 'h1', ruleRole: 'h1', text: 'Chapter 3 Jump', skipped: false },
-        { id: 'c5', order: 2, role: 'h2', ruleRole: 'h2', text: '1. 第一點', skipped: false },
-        { id: 'c6', order: 3, role: 'h2', ruleRole: 'h2', text: '3. 跳號點', skipped: false },
-        { id: 'c7', order: 4, role: 'h3', ruleRole: 'h3', text: '1.1 子項一', skipped: false },
-        { id: 'c8', order: 5, role: 'h3', ruleRole: 'h3', text: '1.3 跳號子項', skipped: false },
-      ],
+      analyzeDocumentStructure(
+        [
+          { id: 'c3', order: 0, role: 'body', ruleRole: 'body', text: 'Chapter 1 Intro', skipped: false },
+          { id: 'c4', order: 1, role: 'body', ruleRole: 'body', text: 'Chapter 3 Jump', skipped: false },
+          { id: 'c5', order: 2, role: 'body', ruleRole: 'body', text: '1. 第一點', skipped: false },
+          { id: 'c6', order: 3, role: 'body', ruleRole: 'body', text: '3. 跳號點', skipped: false },
+          { id: 'c7', order: 4, role: 'body', ruleRole: 'body', text: '1.1.1 子項一', skipped: false },
+          { id: 'c8', order: 5, role: 'body', ruleRole: 'body', text: '1.1.3 跳號子項', skipped: false },
+        ],
+        undefined,
+        'prose'
+      ),
       'prose'
     );
     expect(enFlagged[0].flags).toBeUndefined();
@@ -1852,12 +1903,12 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(enFlagged[4].flags).toBeUndefined();
     expect(enFlagged[5].flags).toContain('outline_sequence_break');
 
-    // 2. prose 冒號引導段後方連續短「一、／二、／三、」h2 降回 body，有正文子段則不降級
+    // 2. prose 冒號引導段後方連續短「一、／二、／三、」numbered 降回 body，有正文子段則不降級
     const listBlocks = [
       { id: 'l1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '主要有以下三點：', skipped: false },
-      { id: 'l2', order: 1, role: 'h2' as const, ruleRole: 'h2' as const, text: '一、簡單', skipped: false },
-      { id: 'l3', order: 2, role: 'h2' as const, ruleRole: 'h2' as const, text: '二、穩定', skipped: false },
-      { id: 'l4', order: 3, role: 'h2' as const, ruleRole: 'h2' as const, text: '三、安全', skipped: false },
+      { id: 'l2', order: 1, role: 'numbered' as const, ruleRole: 'numbered' as const, level: 2, text: '一、簡單', skipped: false },
+      { id: 'l3', order: 2, role: 'numbered' as const, ruleRole: 'numbered' as const, level: 2, text: '二、穩定', skipped: false },
+      { id: 'l4', order: 3, role: 'numbered' as const, ruleRole: 'numbered' as const, level: 2, text: '三、安全', skipped: false },
     ];
     const demoted = applyRulesForCategory(listBlocks, 'prose');
     expect(demoted.slice(1).map((b) => [b.role, b.ruleRole])).toEqual([
@@ -1868,7 +1919,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
 
     // bible_outline 豁免
     const outlineKept = applyRulesForCategory(listBlocks, 'bible_outline');
-    expect(outlineKept.slice(1).map((b) => b.role)).toEqual(['h2', 'h2', 'h2']);
+    expect(outlineKept.slice(1).map((b) => b.role)).toEqual(['numbered', 'numbered', 'numbered']);
   });
 
   it('P8 類別專屬韻律與朗讀稿：歌譜節序／副歌重複、簡報去重／報頁、小說場景分隔／對白聲線、經文綱目序號停頓與口語層級', () => {
@@ -1939,11 +1990,11 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const anthologyDoc = updateDocumentBlocks(
       { ...songDoc, category: 'sheet_music' },
       [
-        { id: 'a1', order: 0, role: 'h1', ruleRole: 'h1', text: '第一首歌', skipped: false },
+        { id: 'a1', order: 0, role: 'heading', ruleRole: 'heading', level: 1, text: '第一首歌', skipped: false },
         { id: 'a2', order: 1, role: 'body', ruleRole: 'body', text: '（一）甲歌一節。', skipped: false },
         { id: 'a3', order: 2, role: 'body', ruleRole: 'body', text: '（副）甲歌副歌。', skipped: false },
         { id: 'a4', order: 3, role: 'body', ruleRole: 'body', text: '（二）甲歌二節。', skipped: false },
-        { id: 'b1', order: 4, role: 'h1', ruleRole: 'h1', text: '第二首歌', skipped: false },
+        { id: 'b1', order: 4, role: 'heading', ruleRole: 'heading', level: 1, text: '第二首歌', skipped: false },
         { id: 'b2', order: 5, role: 'body', ruleRole: 'body', text: '（副）乙歌副歌。', skipped: false },
         { id: 'b3', order: 6, role: 'body', ruleRole: 'body', text: '（一）乙歌一節。', skipped: false },
         { id: 'b4', order: 7, role: 'body', ruleRole: 'body', text: '（二）乙歌二節。', skipped: false },
@@ -1971,12 +2022,12 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
 
     // 2. 簡報（slides）：漸進動畫重複頁去重 + 條列 280ms 停頓 + slides.announcePage 報頁與 500ms 換張停頓
     const progressiveSlideBlocks = [
-      { id: 'p1-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '專案架構設計重點', pageNumber: 1, skipped: false },
+      { id: 'p1-1', order: 0, role: 'heading' as const, ruleRole: 'heading' as const, level: 1, text: '專案架構設計重點', pageNumber: 1, skipped: false },
       { id: 'p1-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '第一點：完全本機解析', pageNumber: 1, skipped: false },
-      { id: 'p2-1', order: 2, role: 'h1' as const, ruleRole: 'h1' as const, text: '專案架構設計重點', pageNumber: 2, skipped: false },
+      { id: 'p2-1', order: 2, role: 'heading' as const, ruleRole: 'heading' as const, level: 1, text: '專案架構設計重點', pageNumber: 2, skipped: false },
       { id: 'p2-2', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '第一點：完全本機解析', pageNumber: 2, skipped: false },
       { id: 'p2-3', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '第二點：支援離線音訊快取', pageNumber: 2, skipped: false },
-      { id: 'p3-1', order: 5, role: 'h1' as const, ruleRole: 'h1' as const, text: '下階段規劃', pageNumber: 3, skipped: false },
+      { id: 'p3-1', order: 5, role: 'heading' as const, ruleRole: 'heading' as const, level: 1, text: '下階段規劃', pageNumber: 3, skipped: false },
     ];
     const dedupSlides = applyRulesForCategory(progressiveSlideBlocks, 'slides');
     expect(dedupSlides[0].role).toBe('noise');
@@ -2095,12 +2146,16 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     // 4. 經文綱目（bible_outline）：original（序號後 220ms 停頓）、spoken_level（第一大點…）與 讀經：→本篇讀經：
     const outlineDoc = updateDocumentBlocks(
       { ...parsePastedText('臨時', '綱目', { category: 'bible_outline' }), category: 'bible_outline' },
-      [
-        { id: 'o-0', order: 0, role: 'verse', ruleRole: 'verse', text: '讀經：羅一1', skipped: false },
-        { id: 'o-1', order: 1, role: 'h1', ruleRole: 'h1', text: '參 羅馬書啟示救贖', skipped: false },
-        { id: 'o-2', order: 2, role: 'h2', ruleRole: 'h2', text: '二 基督是我們的生命', skipped: false },
-        { id: 'o-3', order: 3, role: 'h3', ruleRole: 'h3', text: '3 在靈裏行事為人', skipped: false },
-      ],
+      analyzeDocumentStructure(
+        [
+          { id: 'o-0', order: 0, role: 'verse', ruleRole: 'verse', text: '讀經：羅一1', skipped: false },
+          { id: 'o-1', order: 1, role: 'body', ruleRole: 'body', text: '參 羅馬書啟示救贖', skipped: false },
+          { id: 'o-2', order: 2, role: 'body', ruleRole: 'body', text: '二 基督是我們的生命', skipped: false },
+          { id: 'o-3', order: 3, role: 'body', ruleRole: 'body', text: '3 在靈裏行事為人', skipped: false },
+        ],
+        undefined,
+        'bible_outline'
+      ),
       'auto_per_sentence'
     );
 
@@ -2149,5 +2204,380 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const spokenH1 = prepareSentenceSpeech(outlineDoc, outlineDoc.sentences[1], spokenLevelSettings);
     expect(spokenH1?.content).toContain('第三大點，<break time="220ms"/>羅馬書啟示救贖');
     expect(validateSsmlWellFormed(spokenH1!.content).valid).toBe(true);
+  });
+
+  it('M2：舊版 h1/h2/h3 文件遷移為 heading/numbered + level，且速覽模式排除無序項目符號', () => {
+    const base = parsePastedText('佔位文字', '舊版遷移測試', { category: 'bible_outline' });
+    const legacyDoc = {
+      ...base,
+      blocks: [
+        { id: 'm1', order: 0, role: 'h1', ruleRole: 'h1', text: '無序號大標', skipped: false },
+        { id: 'm2', order: 1, role: 'h2', ruleRole: 'h2', text: '一 有序號中點', skipped: false },
+      ],
+      sentences: [
+        { id: 'm1-s0', blockId: 'm1', index: 0, text: '無序號大標', lang: 'zh', role: 'h1', isBlockEnd: true, estimatedSeconds: 1 },
+        { id: 'm2-s0', blockId: 'm2', index: 1, text: '一 有序號中點', lang: 'zh', role: 'h2', isBlockEnd: true, estimatedSeconds: 1 },
+      ],
+      overrides: [{ anchor: '0|無序號大標|0', role: 'h3' }],
+      previousSnapshot: {
+        blocks: [{ id: 'm1', order: 0, role: 'h1', ruleRole: 'h1', text: '無序號大標', skipped: false }],
+        savedAt: '2026-01-01T00:00:00.000Z',
+      },
+    } as unknown as typeof base;
+
+    const { doc: migrated, changed } = migrateDocumentRoles(legacyDoc);
+    expect(changed).toBe(true);
+    expect(migrated.blocks[0].role).toBe('heading');
+    expect(migrated.blocks[0].level).toBe(1);
+    expect(migrated.blocks[0].numbering).toBeUndefined();
+    expect(migrated.blocks[1].role).toBe('numbered');
+    expect(migrated.blocks[1].level).toBe(2);
+    expect(migrated.blocks[1].numbering?.tokenType).toBe('CJK_LOWER');
+    expect(migrated.sentences[0].role).toBe('heading');
+    expect(migrated.sentences[0].level).toBe(1);
+    expect(migrated.sentences[1].role).toBe('numbered');
+    expect(migrated.sentences[1].level).toBe(2);
+    expect(migrated.overrides?.[0].role).toBe('heading');
+    expect(migrated.overrides?.[0].level).toBe(3);
+    expect(migrated.previousSnapshot?.blocks[0].role).toBe('heading');
+    expect(migrateDocumentRoles(migrated).changed).toBe(false);
+
+    // 速覽模式：保留 heading 與有序 numbered，排除無序項目符號（isBullet: true）
+    const mixedDoc = parsePastedText(
+      ['# 主標題', '', '1. 第一點', '', '- 無序項目甲', '', '- 無序項目乙', '', '正文段落。'].join('\n'),
+      '速覽測試'
+    );
+    const skimDoc = updateDocumentReadingOptions(
+      mixedDoc,
+      { 'reading.preset': 'skim' },
+      'auto_per_sentence'
+    );
+    expect(skimDoc.sentences.some((s) => s.text.includes('無序項目'))).toBe(false);
+    const skimScript = renderDocumentScript(skimDoc, {
+      ...DEFAULT_SETTINGS,
+      readingOptions: { ...DEFAULT_SETTINGS.readingOptions, 'reading.preset': 'skim' },
+    });
+    expect(skimScript.sentences.filter((s) => s.spoken).map((s) => s.spoken)).toEqual([
+      '主標題',
+      '1. 第一點',
+    ]);
+
+    // 多句 numbered 區塊只有第一句攜帶 numbering，避免 s1 被誤切前綴
+    const multiSentDoc = updateDocumentBlocks(
+      { ...parsePastedText('臨時', '多句綱目', { category: 'bible_outline' }), category: 'bible_outline' },
+      analyzeDocumentStructure(
+        [
+          {
+            id: 'ms-0',
+            order: 0,
+            role: 'body',
+            ruleRole: 'body',
+            text: '壹 神永遠的定旨。因此我們需要天天享受祂。',
+            skipped: false,
+          },
+        ],
+        undefined,
+        'bible_outline'
+      ),
+      'auto_per_sentence'
+    );
+    expect(multiSentDoc.sentences.map((s) => s.numbering?.rawToken ?? null)).toEqual(['壹', null]);
+    const multiSentScript = renderDocumentScript(multiSentDoc, {
+      ...DEFAULT_SETTINGS,
+      readingOptions: { ...DEFAULT_SETTINGS.readingOptions, 'bible.headingStyle': 'spoken_level' },
+    });
+    expect(multiSentScript.sentences.map((s) => s.spoken)).toEqual([
+      '第一大點，神永遠的定旨。',
+      '因此我們需要天天享受祂。',
+    ]);
+
+    // 段首多層數字點號（1.1.、10.）不斷句
+    expect(splitTextIntoSentences('1.1. 導論說明。')).toEqual(['1.1. 導論說明。']);
+    expect(splitTextIntoSentences('10. 第十點說明。')).toEqual(['10. 第十點說明。']);
+
+    // recordUserOverride 改為非標題角色清除舊 level；applyOverridesToBlocks 清除過期 level/numbering
+    const ovSource = {
+      ...base,
+      blocks: [
+        {
+          id: 'ov-1',
+          order: 0,
+          role: 'numbered' as const,
+          ruleRole: 'numbered' as const,
+          level: 2,
+          ruleLevel: 2,
+          levelSource: 'rule' as const,
+          text: '一 舊中點',
+          skipped: false,
+          numbering: { sig: 's', tokenType: 'CJK_LOWER', value: 1, interval: 1, prefixLen: 2, rawToken: '一', isBullet: false },
+        },
+      ],
+      overrides: [{ anchor: assignBlockAnchors([{ id: 'ov-1', order: 0, role: 'numbered', ruleRole: 'numbered', text: '一 舊中點', skipped: false }])[0].anchor!, role: 'heading' as const, level: 2 }],
+    };
+    const clearedOvs = recordUserOverride(ovSource, 'ov-1', { role: 'body' });
+    expect(clearedOvs[0].role).toBe('body');
+    expect(clearedOvs[0].level).toBeUndefined();
+    const { blocks: ovApplied } = applyOverridesToBlocks(ovSource.blocks, clearedOvs);
+    expect(ovApplied[0].role).toBe('body');
+    expect(ovApplied[0].level).toBeUndefined();
+    expect(ovApplied[0].numbering).toBeUndefined();
+
+    // applyAiDecisions 將 numbered 改為 heading/body 時清除過期 numbering
+    const aiCleared = applyAiDecisions(
+      ovSource,
+      [{ id: 'ov-1', role: 'heading', confidence: 0.95 }],
+      'auto_per_sentence'
+    );
+    expect(aiCleared.blocks[0].role).toBe('heading');
+    expect(aiCleared.blocks[0].numbering).toBeUndefined();
+
+    // migrateDocumentRoles 傳入 skip，避免 noise/verse 中的序號干擾 interval 與 h.→i. 上下文
+    const ctxLegacyDoc = {
+      ...base,
+      blocks: [
+        { id: 'c1', order: 0, role: 'h2', ruleRole: 'h2', text: 'h. 第八項', skipped: false },
+        { id: 'c2', order: 1, role: 'verse', ruleRole: 'verse', text: 'a. 經文雜訊不可干擾', skipped: false },
+        { id: 'c3', order: 2, role: 'h2', ruleRole: 'h2', text: 'i. 第九項', skipped: false },
+      ],
+      sentences: [],
+    } as unknown as typeof base;
+    const { doc: ctxMigrated } = migrateDocumentRoles(ctxLegacyDoc);
+    expect(ctxMigrated.blocks[2].numbering?.tokenType).toBe('ALPHA_LOWER');
+    expect(ctxMigrated.blocks[2].numbering?.value).toBe(9);
+  });
+
+  it('M3：selectBlocksForAiHierarchy 群組抽樣（>80筆）、信心加權回填與 restoreRuleRoles 還原 ruleLevel', () => {
+    // 1. <= 80 筆直接全數送出，且 skip 區塊不送出
+    const smallDoc = parsePastedText(
+      ['# 標題甲', '', '## 標題乙', '', '壹 第一大點', '', '一 第一中點', '', '正文。'].join('\n'),
+      '小文件',
+      { category: 'bible_outline' }
+    );
+    const smallPlan = selectBlocksForAiHierarchy(smallDoc.blocks, 'bible_outline');
+    expect(smallPlan.headingItems.length).toBe(2);
+    expect(smallPlan.numberedItems.length).toBe(2);
+    expect(smallPlan.numberedGroupMembers.size).toBe(0);
+
+    // 高信心覆寫 level 並記 levelSource='ai'；低信心不一致維持 ruleLevel 並標 ai_rule_disagree；none 標 none_answer
+    const applied = applyAiHierarchyDecisions(
+      smallDoc,
+      [
+        { id: smallPlan.headingItems[0].id, level: 2, confidence: 0.91 },
+        { id: smallPlan.headingItems[1].id, level: 4, confidence: 0.5 },
+        { id: smallPlan.numberedItems[0].id, level: 'none', confidence: 0.3 },
+      ],
+      'auto_per_sentence'
+    );
+    expect(applied.blocks[0].level).toBe(2);
+    expect(applied.blocks[0].ruleLevel).toBe(1);
+    expect(applied.blocks[0].levelSource).toBe('ai');
+    expect(applied.blocks[0].levelConfidence).toBe(0.91);
+    expect(applied.blocks[0].flags).toBeUndefined();
+    expect(applied.blocks[1].level).toBe(2);
+    expect(applied.blocks[1].levelSource).toBe('rule');
+    expect(applied.blocks[1].flags).toContain('ai_rule_disagree');
+    expect(applied.blocks[2].flags).toContain('none_answer');
+
+    // restoreRuleRoles 必須將 level 還原至 ruleLevel 並清除 levelConfidence
+    const restored = restoreRuleRoles(applied, 'auto_per_sentence');
+    expect(restored.blocks[0].level).toBe(1);
+    expect(restored.blocks[0].levelSource).toBe('rule');
+    expect(restored.blocks[0].levelConfidence).toBeUndefined();
+    expect(restored.blocks[1].flags).toBeUndefined();
+    expect(restored.blocks[2].flags).toBeUndefined();
+
+    // 2. > 80 筆啟用方案一：每組抽樣 5–8 筆且總數 <= 80，並以信心加權多數決回填整組
+    const bigLines: string[] = [];
+    for (let g = 1; g <= 3; g++) {
+      bigLines.push(`${['壹', '貳', '參'][g - 1]} 大點${g}`);
+      for (let m = 1; m <= 3; m++) {
+        bigLines.push(`${['一', '二', '三'][m - 1]} 中點${g}-${m}`);
+        for (let k = 1; k <= 10; k++) {
+          bigLines.push(`${k}. 小點${g}-${m}-${k}`);
+        }
+      }
+    }
+    const bigDoc = parsePastedText(bigLines.join('\n\n'), '長綱目', { category: 'bible_outline' });
+    const bigPlan = selectBlocksForAiHierarchy(bigDoc.blocks, 'bible_outline');
+    expect(bigPlan.numberedItems.length).toBeGreaterThan(0);
+    expect(bigPlan.numberedItems.length).toBeLessThanOrEqual(80);
+    expect(bigPlan.numberedGroupMembers.size).toBeGreaterThan(0);
+    const decimalEntry = Array.from(bigPlan.numberedGroupMembers.entries()).find(
+      ([, ids]) => ids.length === 90
+    )!;
+    const decimalSamples = bigPlan.numberedItems.filter((it) => it.groupId === decimalEntry[0]);
+    expect(decimalSamples.length).toBeGreaterThanOrEqual(5);
+
+    const groupApplied = applyAiHierarchyDecisions(
+      bigDoc,
+      decimalSamples.map((it, idx) => ({
+        id: it.id,
+        level: idx === decimalSamples.length - 1 ? 5 : 3,
+        confidence: idx === decimalSamples.length - 1 ? 0.6 : 0.9,
+      })),
+      'auto_per_sentence',
+      bigPlan.numberedGroupMembers
+    );
+    const decimalBlocks = groupApplied.blocks.filter((b) => decimalEntry[1].includes(b.id));
+    expect(decimalBlocks.every((b) => b.level === 3 && b.levelSource === 'ai')).toBe(true);
+
+    // 3. applyAiDecisions 將 body 改為 numbered 時自動補齊 numbering
+    const bodyDoc = parsePastedText('1. 補齊測試項目', '補齊', { category: 'prose' });
+    const forcedBody = {
+      ...bodyDoc,
+      blocks: bodyDoc.blocks.map((b) => {
+        const next = { ...b, role: 'body' as const, ruleRole: 'body' as const };
+        delete next.numbering;
+        delete next.level;
+        delete next.ruleLevel;
+        return next;
+      }),
+    };
+    const promoted = applyAiDecisions(
+      forcedBody,
+      [{ id: forcedBody.blocks[0].id, role: 'numbered', confidence: 0.95 }],
+      'auto_per_sentence'
+    );
+    expect(promoted.blocks[0].role).toBe('numbered');
+    expect(promoted.blocks[0].numbering?.tokenType).toBe('DECIMAL');
+
+    // 4. 群組回填邊界：平票不依賴順序、部分 none 加權、整組無回應不標旗標、保護 user 覆寫、二次套用清除舊旗標
+    const firstDecimalId = decimalEntry[1][0];
+    const secondDecimalId = decimalEntry[1][1];
+    const protectedDoc = {
+      ...bigDoc,
+      blocks: bigDoc.blocks.map((b) => {
+        if (b.id === firstDecimalId) {
+          return { ...b, roleSource: 'user' as const, level: 4, ruleLevel: 3 };
+        }
+        if (b.id === secondDecimalId) {
+          return { ...b, levelSource: 'user' as const, level: 5, ruleLevel: 3 };
+        }
+        return b;
+      }),
+    };
+
+    // 平票（3×L2 0.8 vs 3×L3 0.8）：應保留 ruleLevel 並標記 none_answer，且反轉順序結果一致
+    const tieDecisionsA = decimalSamples.slice(0, 6).map((it, idx) => ({
+      id: it.id,
+      level: idx < 3 ? 2 : 3,
+      confidence: 0.8,
+    }));
+    const tieDecisionsB = [...tieDecisionsA].reverse();
+    const tieResA = applyAiHierarchyDecisions(protectedDoc, tieDecisionsA, 'auto_per_sentence', bigPlan.numberedGroupMembers);
+    const tieResB = applyAiHierarchyDecisions(protectedDoc, tieDecisionsB, 'auto_per_sentence', bigPlan.numberedGroupMembers);
+    const thirdId = decimalEntry[1][2];
+    const tieBlockA = tieResA.blocks.find((b) => b.id === thirdId)!;
+    const tieBlockB = tieResB.blocks.find((b) => b.id === thirdId)!;
+    expect(tieBlockA.level).toBe(3);
+    expect(tieBlockA.flags).toContain('none_answer');
+    expect(tieBlockA.flags).not.toContain('ai_rule_disagree');
+    expect(tieBlockB.level).toBe(tieBlockA.level);
+    expect(tieBlockB.flags).toEqual(tieBlockA.flags);
+    // 保護 roleSource === 'user' 與 levelSource === 'user'
+    expect(tieResA.blocks.find((b) => b.id === firstDecimalId)?.level).toBe(4);
+    expect(tieResA.blocks.find((b) => b.id === secondDecimalId)?.level).toBe(5);
+    expect(tieResA.blocks.find((b) => b.id === firstDecimalId)?.flags).toBeUndefined();
+
+    // 4× none (0.9) vs 1× L3 (0.9) -> 不得被單一 L3 覆寫，應維持規則層級並標 none_answer
+    const manyNoneRes = applyAiHierarchyDecisions(
+      protectedDoc,
+      decimalSamples.slice(0, 5).map((it, idx) => ({
+        id: it.id,
+        level: idx === 0 ? 3 : 'none',
+        confidence: 0.9,
+      })),
+      'auto_per_sentence',
+      bigPlan.numberedGroupMembers
+    );
+    expect(manyNoneRes.blocks.find((b) => b.id === thirdId)?.levelSource).not.toBe('ai');
+    expect(manyNoneRes.blocks.find((b) => b.id === thirdId)?.flags).toContain('none_answer');
+
+    // 1× none (0.3) vs 4× L3 (0.9) -> 高信心多數勝出
+    const oneLowNoneRes = applyAiHierarchyDecisions(
+      manyNoneRes,
+      decimalSamples.slice(0, 5).map((it, idx) => ({
+        id: it.id,
+        level: idx === 0 ? 'none' : 3,
+        confidence: idx === 0 ? 0.3 : 0.9,
+      })),
+      'auto_per_sentence',
+      bigPlan.numberedGroupMembers
+    );
+    const resolvedBlock = oneLowNoneRes.blocks.find((b) => b.id === thirdId)!;
+    expect(resolvedBlock.level).toBe(3);
+    expect(resolvedBlock.levelSource).toBe('ai');
+    expect(resolvedBlock.flags).toBeUndefined();
+    expect(resolvedBlock.levelConfidence).toBeCloseTo(0.9, 5);
+
+    // 再次呼叫且不含 confidence 時，應清除舊 levelConfidence；整組無回應則保留原層級且不標錯誤旗標
+    const clearedConf = applyAiHierarchyDecisions(
+      oneLowNoneRes,
+      [{ id: thirdId, level: 2 }],
+      'auto_per_sentence'
+    );
+    expect(clearedConf.blocks.find((b) => b.id === thirdId)?.levelConfidence).toBeUndefined();
+    const otherGroupEntry = Array.from(bigPlan.numberedGroupMembers.entries()).find(
+      ([gid]) => gid !== decimalEntry[0]
+    )!;
+    const noGroupResp = applyAiHierarchyDecisions(
+      bigDoc,
+      [{ id: thirdId, level: 2, confidence: 0.9 }],
+      'auto_per_sentence',
+      new Map([[otherGroupEntry[0], otherGroupEntry[1]]])
+    );
+    const untouchedMember = noGroupResp.blocks.find((b) => b.id === otherGroupEntry[1][0])!;
+    expect(untouchedMember.levelSource).toBe('rule');
+    expect(untouchedMember.flags).toBeUndefined();
+
+    // 5. >80 筆時：同樣式不同 ruleLevel 不誤併群組，且無標準前綴之 aiClean 升級 numbered 不遺失
+    const splitDoc = {
+      ...bigDoc,
+      blocks: [
+        ...bigDoc.blocks.map((b, i) =>
+          b.role === 'numbered' && b.numbering?.tokenType === 'DECIMAL' && i > bigDoc.blocks.length / 2
+            ? { ...b, level: 4, ruleLevel: 4 }
+            : b
+        ),
+        {
+          id: 'ai-promoted-weird',
+          order: bigDoc.blocks.length,
+          role: 'numbered' as const,
+          ruleRole: 'body' as const,
+          level: 2,
+          text: '甲項非標準前綴項目',
+          skipped: false,
+        },
+      ],
+    };
+    const splitPlan = selectBlocksForAiHierarchy(splitDoc.blocks, 'bible_outline');
+    expect(splitPlan.numberedItems.length).toBeLessThanOrEqual(80);
+    expect(splitPlan.numberedItems.some((it) => it.id === 'ai-promoted-weird')).toBe(true);
+    const decimalGroups = Array.from(splitPlan.numberedGroupMembers.entries()).filter(([, ids]) =>
+      ids.some((id) => bigDoc.blocks.find((b) => b.id === id)?.numbering?.tokenType === 'DECIMAL')
+    );
+    expect(decimalGroups.length).toBeGreaterThanOrEqual(2);
+    // styleHint 應反映 ruleLevel（而非前次 AI 寫入的 level）
+    const driftedDoc = {
+      ...smallDoc,
+      blocks: smallDoc.blocks.map((b) =>
+        b.id === smallPlan.headingItems[0].id
+          ? { ...b, level: 5, ruleLevel: 1, levelSource: 'ai' as const }
+          : b
+      ),
+    };
+    expect(selectBlocksForAiHierarchy(driftedDoc.blocks, 'bible_outline').headingItems[0].styleHint).toBe(
+      '規則L1'
+    );
+  });
+
+  it('getDisplayHeadingLevel：heading 對應 L1–L6，numbered 往後延一位對應 L2–L6（L6 夾限為 6）', () => {
+    expect([1, 2, 3, 4, 5, 6].map((level) => getDisplayHeadingLevel({ role: 'heading', level }))).toEqual([
+      1, 2, 3, 4, 5, 6,
+    ]);
+    expect([1, 2, 3, 4, 5, 6].map((level) => getDisplayHeadingLevel({ role: 'numbered', level }))).toEqual([
+      2, 3, 4, 5, 6, 6,
+    ]);
+    expect(getDisplayHeadingLevel({ role: 'numbered' })).toBe(2);
   });
 });

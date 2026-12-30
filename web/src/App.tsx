@@ -12,6 +12,7 @@ import {
 } from '@reader/shared';
 import {
   aiClean,
+  aiHierarchy,
   ApiClientError,
   clearStoredPasscode,
   getQuota,
@@ -28,9 +29,11 @@ import { UnlockView } from './components/UnlockView';
 import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/player';
 import {
   applyAiDecisions,
+  applyAiHierarchyDecisions,
   expandAiDecisions,
   restoreRuleRoles,
   selectBlocksForAiClean,
+  selectBlocksForAiHierarchy,
   updateDocumentBlocks,
   updateDocumentReadingOptions,
 } from './core/pipeline';
@@ -394,7 +397,10 @@ export function App() {
     const targetDoc = activeDoc;
     if (!targetDoc || aiBusy) return;
     const { candidates, duplicateGroups } = selectBlocksForAiClean(targetDoc.blocks);
-    if (candidates.length === 0) {
+    const initialPlan = selectBlocksForAiHierarchy(targetDoc.blocks, targetDoc.category);
+    const hasHierarchyWork =
+      initialPlan.headingItems.length > 0 || initialPlan.numberedItems.length > 0;
+    if (candidates.length === 0 && !hasHierarchyWork) {
       if (!targetDoc.aiAutoRan) {
         const marked: DocumentRecord = { ...targetDoc, aiAutoRan: true };
         await saveDocument(marked);
@@ -407,22 +413,72 @@ export function App() {
     }
     setAiBusy(true);
     setAiNotice(null);
+    let workingDoc = targetDoc;
+    let roleStepDone = false;
     try {
-      const repDecisions = await aiClean(candidates, (msg) => {
+      const statusCb = (msg: string) => {
         if (!options?.auto) setAiNotice({ type: 'info', message: msg });
-      });
-      const allDecisions = expandAiDecisions(repDecisions, duplicateGroups);
+      };
+      if (candidates.length > 0) {
+        const repDecisions = await aiClean(candidates, statusCb);
+        const allDecisions = expandAiDecisions(repDecisions, duplicateGroups);
+        workingDoc = applyAiDecisions(workingDoc, allDecisions, settings.mixedLangMode);
+        roleStepDone = true;
+      }
+
+      const plan =
+        candidates.length > 0
+          ? selectBlocksForAiHierarchy(workingDoc.blocks, workingDoc.category)
+          : initialPlan;
+      let hierarchyError: string | null = null;
+      if (plan.headingItems.length > 0 || plan.numberedItems.length > 0) {
+        try {
+          if (plan.headingItems.length > 0) {
+            const hDecisions = await aiHierarchy('heading', plan.headingItems, statusCb);
+            workingDoc = applyAiHierarchyDecisions(workingDoc, hDecisions, settings.mixedLangMode);
+          }
+          if (plan.numberedItems.length > 0) {
+            const nDecisions = await aiHierarchy('numbered', plan.numberedItems, statusCb);
+            workingDoc = applyAiHierarchyDecisions(
+              workingDoc,
+              nDecisions,
+              settings.mixedLangMode,
+              plan.numberedGroupMembers,
+            );
+          }
+        } catch (err) {
+          hierarchyError =
+            err instanceof Error ? err.message : 'AI 層次確認失敗，已保留規則層級。';
+        }
+      }
+
       const updated = updateDocumentReadingOptions(
-        applyAiDecisions(targetDoc, allDecisions, settings.mixedLangMode),
+        { ...workingDoc, aiAutoRan: true },
         settings.readingOptions,
         settings.mixedLangMode,
       );
       await saveDocument(updated);
       setDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-      if (!options?.auto) {
+      if (hierarchyError) {
+        setAiNotice({
+          type: 'error',
+          message: roleStepDone
+            ? `角色整理已完成，但層次確認失敗（已保留規則層級）：${hierarchyError}`
+            : `AI 層次確認失敗（已保留規則層級）：${hierarchyError}`,
+        });
+      } else if (!options?.auto) {
+        const summary = [
+          candidates.length > 0
+            ? `角色判斷 ${candidates.length} / ${targetDoc.blocks.length} 個區塊`
+            : '',
+          plan.headingItems.length > 0 ? `標題層次 ${plan.headingItems.length} 筆` : '',
+          plan.numberedItems.length > 0 ? `編號層次 ${plan.numberedItems.length} 筆` : '',
+        ]
+          .filter(Boolean)
+          .join('、');
         setAiNotice({
           type: 'info',
-          message: `AI 智慧整理完成（僅判斷 ${candidates.length} / ${targetDoc.blocks.length} 個關鍵區塊，原文內容未變動，可隨時還原規則判斷）。`,
+          message: `AI 智慧整理完成（${summary}，原文內容未變動，可隨時還原規則判斷）。`,
         });
       }
       void refreshQuota();

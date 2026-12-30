@@ -5,7 +5,7 @@
   "expect": {
     "category": "sheet_music",
     "roles": [
-      { "startsWith": "Morning Light Hymn", "role": "h1" }
+      { "startsWith": "Morning Light Hymn", "role": "heading" }
     ],
     "noise": [
       "G 大調 3/4",

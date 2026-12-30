@@ -44,7 +44,7 @@ export interface PdfLayoutPolicy {
   allowQuestionHeading?: boolean;
   /** 將表格左欄垂直置中短標籤歸回行首並合併右欄折行 */
   fixCenteredTableLabels?: boolean;
-  /** 啟用簡報字體樣式感知的段落合併與同頁粗體短行 h3 提升 */
+  /** 啟用簡報字體樣式感知的段落合併與同頁粗體短行標題提升 */
   styleAwareSlideMerge?: boolean;
   /** 啟用基督徒經文綱目階層識別與附經文獨立分塊 */
   bibleOutlineMode?: boolean;
@@ -170,7 +170,7 @@ function demoteShortListHeadings(blocks: TextBlock[]): TextBlock[] {
     while (j < result.length) {
       const b = result[j];
       if (
-        b.role === 'h2' &&
+        (b.role === 'heading' || b.role === 'numbered') &&
         b.text.trim().length <= 40 &&
         SHORT_ZH_LIST_HEADING_RE.test(b.text.trim())
       ) {
@@ -181,11 +181,17 @@ function demoteShortListHeadings(blocks: TextBlock[]): TextBlock[] {
     }
     if (j - (i + 1) >= 2) {
       for (let k = i + 1; k < j; k++) {
-        result[k] = {
+        const next: TextBlock = {
           ...result[k],
           role: 'body',
           ruleRole: 'body',
         };
+        delete next.level;
+        delete next.ruleLevel;
+        delete next.levelSource;
+        delete next.levelConfidence;
+        delete next.numbering;
+        result[k] = next;
       }
       i = j;
     } else {
@@ -242,6 +248,44 @@ function dedupProgressiveSlidePages(blocks: TextBlock[]): TextBlock[] {
       ? { ...b, role: 'noise' as BlockRole, ruleRole: 'noise' as BlockRole, skipped: true }
       : b
   );
+}
+
+const BIBLE_UPPER_SPACE_RE =
+  /^([壹貳參叁肆伍陸柒捌玖拾]+)(?![壹貳參叁肆伍陸柒捌玖拾\s、，,.．])(?=[\u4E00-\u9FFF「『（(])/;
+const BIBLE_LOWER_SPACE_RE =
+  /^([一二三四五六七八九十]+)(?![一二三四五六七八九十\s、，,.．])(?=[\u4E00-\u9FFF「『（(])/;
+
+/** 確保經文綱目大點（壹貳參）與中點（一二三）編號序號與內文間保留單一空白 */
+export function ensureBibleHeadingSpaces(
+  blocks: TextBlock[],
+  fallbackCategory: DocCategory = 'prose',
+  pageCategories?: Record<number, DocCategory>
+): TextBlock[] {
+  return blocks.map((block) => {
+    const cat =
+      (pageCategories && block.pageNumber !== undefined
+        ? pageCategories[block.pageNumber]
+        : undefined) ?? fallbackCategory;
+    if (cat !== 'bible_outline' || block.role !== 'numbered') return block;
+    const tokenType = block.numbering?.tokenType;
+    const re =
+      tokenType === 'CJK_UPPER'
+        ? BIBLE_UPPER_SPACE_RE
+        : tokenType === 'CJK_LOWER'
+          ? BIBLE_LOWER_SPACE_RE
+          : null;
+    if (!re) return block;
+    const text = block.text.replace(re, '$1 ');
+    if (text === block.text) return block;
+    const nextNumbering = block.numbering
+      ? { ...block.numbering, prefixLen: block.numbering.prefixLen + 1 }
+      : undefined;
+    return {
+      ...block,
+      text,
+      ...(nextNumbering ? { numbering: nextNumbering } : {}),
+    };
+  });
 }
 
 /**
@@ -374,21 +418,7 @@ export const BLOCK_RULES: readonly BlockRule[] = [
     id: 'bible_outline.heading-space',
     description: '確保大點與中點標題序號與內文間保留單一空白',
     appliesTo: ['bible_outline'],
-    apply: (blocks) =>
-      blocks.map((block) => {
-        if (block.role !== 'h1' && block.role !== 'h2') return block;
-        const text =
-          block.role === 'h1'
-            ? block.text.replace(
-                /^([壹貳參叁肆伍陸柒捌玖拾]+)(?![壹貳參叁肆伍陸柒捌玖拾\s、，,.])(?=[\u4E00-\u9FFF「『（(])/,
-                '$1 '
-              )
-            : block.text.replace(
-                /^([一二三四五六七八九十]+)(?![一二三四五六七八九十\s、，,.])(?=[\u4E00-\u9FFF「『（(])/,
-                '$1 '
-              );
-        return text === block.text ? block : { ...block, text };
-      }),
+    apply: (blocks) => ensureBibleHeadingSpaces(blocks, 'bible_outline'),
   },
   {
     id: 'bible_outline.split-sidenote',
@@ -398,7 +428,7 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'non-outline.demote-short-list-headings',
-    description: '將冒號引導段後方連續的短中文序號 h2 清單降回 body，避免灌爆章節目錄',
+    description: '將冒號引導段後方連續的短中文序號編號清單降回 body，避免灌爆章節目錄',
     appliesTo: ['prose', 'academic', 'sheet_music', 'slides'],
     apply: demoteShortListHeadings,
   },

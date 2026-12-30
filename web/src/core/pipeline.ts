@@ -20,7 +20,21 @@ import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import { BIBLE_VERSE_LINE_RE } from './cleaner';
 import { detectBlockQualityFlags, LOW_CONFIDENCE_THRESHOLD } from './confidence';
 import { detectDocumentFeatures } from './features';
-import { applyRulesForBlocksByPage, applyRulesForCategory } from './rule-registry';
+import {
+  applyRulesForBlocksByPage,
+  ensureBibleHeadingSpaces,
+} from './rule-registry';
+import {
+  analyzeDocumentStructure,
+  analyzeNumberingHierarchy,
+  selectNumberingGroupSamples,
+  type WebParseResult,
+} from './structure/hierarchy';
+import {
+  detectNumberings,
+  toBlockNumberingMeta,
+  type BlockLayoutHint,
+} from './structure/numbering';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
 import { isPolicyOverridableSkippedRole, resolveRolePolicy } from './speech';
 
@@ -103,9 +117,8 @@ function sampleFromBlocks(blocks: TextBlock[]): DocumentSample {
 }
 
 const VALID_ROLES = new Set<BlockRole>([
-  'h1',
-  'h2',
-  'h3',
+  'heading',
+  'numbered',
   'body',
   'quote',
   'noise',
@@ -144,7 +157,7 @@ export function assignBlockAnchors(blocks: TextBlock[]): TextBlock[] {
 }
 
 function finalizeDocument(
-  parsed: ParseResult,
+  parsed: WebParseResult,
   meta: {
     category: DocCategory;
     categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
@@ -157,17 +170,32 @@ function finalizeDocument(
   const categorySource = meta.categorySource ?? parsed.categorySource ?? 'default';
   const categoryConfidence = meta.categoryConfidence ?? parsed.categoryConfidence;
   const templateId = meta.templateId ?? parsed.templateId;
-  // PDF 解析器內部已完成 applyRulesForBlocksByPage，避免重複清理
-  const ruledBlocks =
-    parsed.sourceFormat === 'pdf'
-      ? parsed.blocks
-      : applyRulesForBlocksByPage(
-          parsed.blocks,
-          category,
-          parsed.pageCategories,
-          detectDocumentFeatures(parsed.blocks, category)
-        );
-  const blocks = detectBlockQualityFlags(assignBlockAnchors(ruledBlocks), category);
+  // PDF 解析器內部已完成規則套用、結構分析與編號間距修正，避免重複處理
+  let structuredBlocks: TextBlock[];
+  if (parsed.sourceFormat === 'pdf') {
+    structuredBlocks = parsed.blocks;
+  } else {
+    const hintsById = new Map<string, BlockLayoutHint>();
+    const preBlocks = parsed.blocks.map((b, i) => {
+      const id = b.id || `b-${String(i + 1).padStart(3, '0')}`;
+      const hint = parsed.layoutHints?.[i];
+      if (hint) hintsById.set(id, hint);
+      return b.id === id ? b : { ...b, id };
+    });
+    const ruledBlocks = applyRulesForBlocksByPage(
+      preBlocks,
+      category,
+      parsed.pageCategories,
+      detectDocumentFeatures(preBlocks, category)
+    );
+    const alignedHints = ruledBlocks.map((b) => hintsById.get(b.id));
+    structuredBlocks = ensureBibleHeadingSpaces(
+      analyzeDocumentStructure(ruledBlocks, alignedHints, category, parsed.pageCategories),
+      category,
+      parsed.pageCategories
+    );
+  }
+  const blocks = detectBlockQualityFlags(assignBlockAnchors(structuredBlocks), category);
   const features = detectDocumentFeatures(blocks, category);
   const primaryLang = detectPrimaryLang(blocks);
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
@@ -271,7 +299,7 @@ export async function parseLocalFile(
   onProgress?.({ stage: 'reading', message: `正在讀取 ${fileName}…` });
   const buffer = await readFileAsArrayBuffer(file);
 
-  let parsed: ParseResult;
+  let parsed: WebParseResult;
   let meta: {
     category: DocCategory;
     categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
@@ -455,6 +483,26 @@ export function updateDocumentReadingOptions(
 }
 
 /**
+ * 依指定類別（與可選逐頁分類）重跑規則與跨格式結構分析，並補齊經文綱目序號空白。
+ */
+export function restructureBlocksForCategory(
+  blocks: TextBlock[],
+  category: DocCategory,
+  pageCategories?: Record<number, DocCategory>
+): TextBlock[] {
+  const initialFeatures = detectDocumentFeatures(blocks, category);
+  const ruled = applyRulesForBlocksByPage(blocks, category, pageCategories, initialFeatures);
+  const levelHints = ruled.map((b) =>
+    b.role === 'heading' && b.level !== undefined ? { explicitHeadingLevel: b.level } : undefined
+  );
+  return ensureBibleHeadingSpaces(
+    analyzeDocumentStructure(ruled, levelHints, category, pageCategories),
+    category,
+    pageCategories
+  );
+}
+
+/**
  * 手動覆寫整份文件的互斥類別：清除逐頁分類、套用新類別區塊規則並重建句子清單。
  */
 export function updateDocumentCategory(
@@ -463,8 +511,7 @@ export function updateDocumentCategory(
   mixedLangMode: MixedLangMode,
   readingOptions?: Record<string, boolean | string>
 ): DocumentRecord {
-  const initialFeatures = detectDocumentFeatures(doc.blocks, category);
-  const blocks = applyRulesForCategory(doc.blocks, category, initialFeatures);
+  const blocks = restructureBlocksForCategory(doc.blocks, category);
   return rebuildDocument(
     doc,
     blocks,
@@ -523,9 +570,9 @@ function isDefinitelyNotNeedingAi(
   if (isConfirmedSkipped(block) || block.role === 'verse') return true;
 
   const trimmed = block.text.trim();
-  // 2. 明確章節／綱目序號標題
+  // 2. 明確章節／綱目序號標題或編號
   if (
-    (block.role === 'h1' || block.role === 'h2' || block.role === 'h3') &&
+    (block.role === 'heading' || block.role === 'numbered') &&
     DEFINITE_HEADING_PREFIX_RE.test(trimmed)
   ) {
     return true;
@@ -605,15 +652,16 @@ export interface AiDecisionInput {
   confidence?: number;
 }
 
-function toggleFlag(
-  flags: string[] | undefined,
-  flag: string,
-  present: boolean
-): string[] | undefined {
-  const set = new Set(flags ?? []);
-  if (present) set.add(flag);
-  else set.delete(flag);
-  return set.size > 0 ? Array.from(set) : undefined;
+function applyAiFlags(
+  block: TextBlock,
+  flag: 'none_answer' | 'ai_rule_disagree' | null
+): void {
+  const set = new Set(block.flags ?? []);
+  set.delete('none_answer');
+  set.delete('ai_rule_disagree');
+  if (flag) set.add(flag);
+  if (set.size > 0) block.flags = Array.from(set);
+  else delete block.flags;
 }
 
 /**
@@ -665,14 +713,8 @@ export function applyAiDecisions(
       decision.confidence !== undefined ? { roleConfidence: decision.confidence } : {};
 
     if (decision.role === 'none') {
-      let nextFlags = toggleFlag(block.flags, 'ai_rule_disagree', false);
-      nextFlags = toggleFlag(nextFlags, 'none_answer', true);
-      const nextBlock: TextBlock = {
-        ...block,
-        ...confidencePatch,
-      };
-      if (nextFlags) nextBlock.flags = nextFlags;
-      else delete nextBlock.flags;
+      const nextBlock: TextBlock = { ...block, ...confidencePatch };
+      applyAiFlags(nextBlock, 'none_answer');
       return nextBlock;
     }
 
@@ -682,8 +724,6 @@ export function applyAiDecisions(
       decision.confidence === undefined || decision.confidence >= LOW_CONFIDENCE_THRESHOLD;
 
     if (!isAgree && !isConfident) {
-      let nextFlags = toggleFlag(block.flags, 'none_answer', false);
-      nextFlags = toggleFlag(nextFlags, 'ai_rule_disagree', true);
       const nextBlock: TextBlock = {
         ...block,
         role: block.ruleRole,
@@ -691,13 +731,10 @@ export function applyAiDecisions(
         roleSource: 'rule',
         ...confidencePatch,
       };
-      if (nextFlags) nextBlock.flags = nextFlags;
-      else delete nextBlock.flags;
+      applyAiFlags(nextBlock, 'ai_rule_disagree');
       return nextBlock;
     }
 
-    let nextFlags = toggleFlag(block.flags, 'none_answer', false);
-    nextFlags = toggleFlag(nextFlags, 'ai_rule_disagree', false);
     const nextBlock: TextBlock = {
       ...block,
       role: nextRole,
@@ -705,12 +742,295 @@ export function applyAiDecisions(
       roleSource: 'ai',
       ...confidencePatch,
     };
-    if (nextFlags) nextBlock.flags = nextFlags;
-    else delete nextBlock.flags;
+    if (nextRole === 'heading' || nextRole === 'numbered') {
+      if (nextBlock.level === undefined) nextBlock.level = block.ruleLevel ?? 1;
+      if (nextBlock.levelSource === undefined) nextBlock.levelSource = 'rule';
+      if (nextRole !== 'numbered') delete nextBlock.numbering;
+    } else {
+      delete nextBlock.level;
+      delete nextBlock.levelSource;
+      delete nextBlock.levelConfidence;
+      delete nextBlock.numbering;
+    }
+    applyAiFlags(nextBlock, null);
     return nextBlock;
   });
 
-  return rebuildDocument(doc, updatedBlocks, mixedLangMode, { aiCleaned: true, aiAutoRan: true });
+  let finalBlocks = updatedBlocks;
+  if (finalBlocks.some((b) => b.role === 'numbered' && !b.numbering)) {
+    const nums = detectNumberings(
+      finalBlocks.map((b) => ({
+        text: b.text,
+        skip: b.role !== 'numbered',
+      })),
+      doc.category ?? 'prose'
+    );
+    finalBlocks = finalBlocks.map((b, i) => {
+      if (b.role !== 'numbered' || b.numbering || !nums[i]) return b;
+      return { ...b, numbering: toBlockNumberingMeta(nums[i]!) };
+    });
+  }
+
+  return rebuildDocument(doc, finalBlocks, mixedLangMode, { aiCleaned: true, aiAutoRan: true });
+}
+
+export interface AiHierarchyRequestItem {
+  id: string;
+  text: string;
+  prefix?: string;
+  pageNumber?: number;
+  styleHint?: string;
+  groupId?: string;
+  groupCount?: number;
+}
+
+export interface AiHierarchySelection {
+  headingItems: AiHierarchyRequestItem[];
+  numberedItems: AiHierarchyRequestItem[];
+  /** groupId -> 該樣式群組內全部 block ID（僅 > 80 筆啟用方案一抽樣時有值） */
+  numberedGroupMembers: Map<string, string[]>;
+}
+
+const MAX_HIERARCHY_SAMPLE_TOTAL = 80;
+
+/**
+ * 準備 M3 AI 第二階段層次確認請求包：
+ * - heading（3.3）：收集全部未跳過標題
+ * - numbered（3.4）：<= 80 筆全數送出；> 80 筆依方案一以 `selectNumberingGroupSamples` 群組抽樣（每組 5–8 筆，總數 <= 80）
+ */
+export function selectBlocksForAiHierarchy(
+  blocks: readonly TextBlock[],
+  category: DocCategory = 'prose'
+): AiHierarchySelection {
+  const headingItems: AiHierarchyRequestItem[] = [];
+  const numberedIndices: number[] = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.skipped) continue;
+    if (b.role === 'heading') {
+      const ruleLvl = b.ruleLevel ?? b.level;
+      headingItems.push({
+        id: b.id,
+        text: b.text.slice(0, 50),
+        ...(b.pageNumber !== undefined ? { pageNumber: b.pageNumber } : {}),
+        ...(ruleLvl !== undefined ? { styleHint: `規則L${ruleLvl}` } : {}),
+      });
+    } else if (b.role === 'numbered') {
+      numberedIndices.push(i);
+    }
+  }
+
+  const numberedItems: AiHierarchyRequestItem[] = [];
+  const numberedGroupMembers = new Map<string, string[]>();
+
+  const toNumberedItem = (
+    b: TextBlock,
+    extra?: { groupId: string; groupCount: number }
+  ): AiHierarchyRequestItem => {
+    const prefix = b.numbering?.rawToken;
+    const ruleLvl = b.ruleLevel ?? b.level;
+    const styleParts: string[] = [];
+    if (b.numbering) styleParts.push(b.numbering.tokenType);
+    if (ruleLvl !== undefined) styleParts.push(`規則L${ruleLvl}`);
+    return {
+      id: b.id,
+      text: b.text.slice(0, 50),
+      ...(prefix ? { prefix } : {}),
+      ...(b.pageNumber !== undefined ? { pageNumber: b.pageNumber } : {}),
+      ...(styleParts.length > 0 ? { styleHint: styleParts.join(' ') } : {}),
+      ...(extra ?? {}),
+    };
+  };
+
+  if (numberedIndices.length <= MAX_HIERARCHY_SAMPLE_TOTAL) {
+    for (const idx of numberedIndices) {
+      numberedItems.push(toNumberedItem(blocks[idx]));
+    }
+    return { headingItems, numberedItems, numberedGroupMembers };
+  }
+
+  // > 80 筆：方案一群組代表抽樣；以 ruleLevel 作為 styleId 避免遺失 layoutHints 而誤併同樣式不同層群組
+  const { hierarchy } = analyzeNumberingHierarchy(
+    numberedIndices.map((idx) => {
+      const b = blocks[idx];
+      const ruleLvl = b.ruleLevel ?? b.level;
+      return {
+        text: b.text,
+        ...(ruleLvl !== undefined ? { hint: { styleId: `L${ruleLvl}` } } : {}),
+      };
+    }),
+    category
+  );
+
+  // 保留無法被 detectNumberings 辨識的 numbered 區塊（例如 aiClean 升級但前綴非標準）
+  const coveredPositions = new Set<number>();
+  for (const g of hierarchy.groups) {
+    for (const pos of g.memberIndices) coveredPositions.add(pos);
+  }
+  const unmatchedPositions = numberedIndices
+    .map((_, pos) => pos)
+    .filter((pos) => !coveredPositions.has(pos));
+  const unmatchedBudget = Math.min(
+    unmatchedPositions.length,
+    Math.floor(MAX_HIERARCHY_SAMPLE_TOTAL / 4)
+  );
+  const selections = selectNumberingGroupSamples(
+    hierarchy.groups,
+    MAX_HIERARCHY_SAMPLE_TOTAL - unmatchedBudget
+  );
+  for (const sel of selections) {
+    if (sel.sampleIndices.length === 0) continue;
+    const memberIds = sel.memberIndices.map((pos) => blocks[numberedIndices[pos]].id);
+    numberedGroupMembers.set(sel.groupId, memberIds);
+    for (const pos of sel.sampleIndices) {
+      numberedItems.push(
+        toNumberedItem(blocks[numberedIndices[pos]], {
+          groupId: sel.groupId,
+          groupCount: sel.totalCount,
+        })
+      );
+    }
+  }
+  for (
+    let i = 0;
+    i < unmatchedPositions.length && numberedItems.length < MAX_HIERARCHY_SAMPLE_TOTAL;
+    i++
+  ) {
+    numberedItems.push(toNumberedItem(blocks[numberedIndices[unmatchedPositions[i]]]));
+  }
+
+  return { headingItems, numberedItems, numberedGroupMembers };
+}
+
+export interface AiHierarchyDecisionInput {
+  id: string;
+  level: number | 'none';
+  confidence?: number;
+}
+
+function applySingleLevelDecision(
+  block: TextBlock,
+  decision: { level: number | 'none'; confidence?: number }
+): TextBlock {
+  const nextBlock: TextBlock = { ...block };
+  if (decision.confidence !== undefined) nextBlock.levelConfidence = decision.confidence;
+  else delete nextBlock.levelConfidence;
+
+  if (decision.level === 'none') {
+    applyAiFlags(nextBlock, 'none_answer');
+    return nextBlock;
+  }
+
+  const ruleLvl = block.ruleLevel ?? block.level;
+  const isAgree = ruleLvl !== undefined && decision.level === ruleLvl;
+  const isConfident =
+    decision.confidence === undefined || decision.confidence >= LOW_CONFIDENCE_THRESHOLD;
+
+  if (!isAgree && !isConfident) {
+    if (ruleLvl !== undefined) nextBlock.level = ruleLvl;
+    nextBlock.levelSource = 'rule';
+    applyAiFlags(nextBlock, 'ai_rule_disagree');
+    return nextBlock;
+  }
+
+  nextBlock.level = decision.level;
+  nextBlock.levelSource = 'ai';
+  applyAiFlags(nextBlock, null);
+  return nextBlock;
+}
+
+/**
+ * 套用 M3 AI 層次確認決策（含群組抽樣回填）：
+ * - 100% 保留原有 TextBlock.text、ruleRole 與 ruleLevel
+ * - 信心 >= LOW_CONFIDENCE_THRESHOLD 採納並標記 levelSource: 'ai'
+ * - 群組抽樣回填採信心加權多數決，避免單一離群樣本覆寫整組
+ */
+export function applyAiHierarchyDecisions(
+  doc: DocumentRecord,
+  decisions: AiHierarchyDecisionInput[],
+  mixedLangMode: MixedLangMode,
+  groupMembers?: Map<string, string[]>
+): DocumentRecord {
+  const byBlockId = new Map<string, { level: number | 'none'; confidence?: number }>();
+  for (const d of decisions) {
+    if (d.level === 'none' || (Number.isInteger(d.level) && d.level >= 1 && d.level <= 6)) {
+      byBlockId.set(d.id, { level: d.level, confidence: d.confidence });
+    }
+  }
+  if (byBlockId.size === 0) return doc;
+
+  const resolvedById = new Map<string, { level: number | 'none'; confidence?: number }>();
+  const groupedBlockIds = new Set<string>();
+
+  if (groupMembers && groupMembers.size > 0) {
+    for (const memberIds of groupMembers.values()) {
+      const weights = new Map<number, { sum: number; count: number }>();
+      let totalWeight = 0;
+      let noneWeight = 0;
+      let anyNone = false;
+      let maxNoneConf = 0;
+      let anySample = false;
+
+      for (const mId of memberIds) {
+        groupedBlockIds.add(mId);
+        const dec = byBlockId.get(mId);
+        if (!dec) continue;
+        anySample = true;
+        const w = dec.confidence ?? 1;
+        totalWeight += w;
+        if (dec.level === 'none') {
+          anyNone = true;
+          noneWeight += w;
+          maxNoneConf = Math.max(maxNoneConf, dec.confidence ?? 0);
+          continue;
+        }
+        const entry = weights.get(dec.level) ?? { sum: 0, count: 0 };
+        entry.sum += w;
+        entry.count += 1;
+        weights.set(dec.level, entry);
+      }
+
+      if (!anySample) continue;
+      let winner: { level: number; avgConf: number; weight: number } | null = null;
+      for (const [lvl, entry] of weights) {
+        if (!winner || entry.sum > winner.weight) {
+          winner = { level: lvl, avgConf: entry.sum / entry.count, weight: entry.sum };
+        }
+      }
+
+      // 加極小容差避免 IEEE 754 浮點誤差（例如 0.8+0.8+0.8 > 4.8/2）讓真平票誤判為勝出
+      const halfThreshold = totalWeight / 2 + 1e-9;
+      let groupDecision: { level: number | 'none'; confidence?: number };
+      if (winner && winner.weight > halfThreshold) {
+        groupDecision = { level: winner.level, confidence: winner.avgConf };
+      } else if (anyNone && (!winner || noneWeight > halfThreshold)) {
+        groupDecision = { level: 'none', confidence: maxNoneConf };
+      } else {
+        // 平票或票數分散（不依賴輸入順序）：保留規則層級並標記 none_answer
+        groupDecision = { level: 'none', confidence: 0.5 };
+      }
+
+      for (const mId of memberIds) {
+        resolvedById.set(mId, groupDecision);
+      }
+    }
+  }
+
+  for (const [id, dec] of byBlockId) {
+    if (!groupedBlockIds.has(id)) {
+      resolvedById.set(id, dec);
+    }
+  }
+
+  const updatedBlocks = doc.blocks.map((block) => {
+    if (block.roleSource === 'user' || block.levelSource === 'user') return block;
+    const dec = resolvedById.get(block.id);
+    if (!dec) return block;
+    return applySingleLevelDecision(block, dec);
+  });
+
+  return rebuildDocument(doc, updatedBlocks, mixedLangMode);
 }
 
 /**
@@ -731,6 +1051,17 @@ export function restoreRuleRoles(
       roleSource: 'rule',
     };
     delete nextBlock.roleConfidence;
+    delete nextBlock.levelConfidence;
+    if (block.ruleLevel !== undefined) {
+      nextBlock.level = block.ruleLevel;
+      nextBlock.levelSource = 'rule';
+    } else {
+      delete nextBlock.level;
+      delete nextBlock.levelSource;
+    }
+    if (block.ruleRole !== 'numbered') {
+      delete nextBlock.numbering;
+    }
     if (nextFlags && nextFlags.length > 0) nextBlock.flags = nextFlags;
     else delete nextBlock.flags;
     return nextBlock;

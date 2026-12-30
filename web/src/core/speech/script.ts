@@ -27,8 +27,8 @@ import { getEffectiveCategory } from '../rule-registry';
 import { applyReplaceLexiconToText, scanLexiconSpans } from './lexicon';
 import { scanNormalizerSpans } from './normalizer';
 import {
-  DEFAULT_PROSODY_BY_ROLE,
   getDocOptionContext,
+  getProsodyForSentence,
   resolveReadingProfile,
   type ReadingProfile,
   type SpanActionKind,
@@ -95,9 +95,6 @@ const DIALOGUE_SEGMENT_RE = /[「『“][^」』”]+[」』”]|"[^"]+"/g;
 const SHEET_VERSE_PREFIX_RE = /^[（(]([一二三四五六七八九十]+|\d+)[）)]\s*/;
 const SHEET_CHORUS_PREFIX_RE = /^(?:[（(]副[）)]\s*|副歌\s*[:：]\s*|副歌\s+)/;
 const BIBLE_READ_PREFIX_RE = /^讀經\s*[:：]\s*/;
-const BIBLE_H1_PREFIX_RE = /^([壹貳參叁肆伍陸柒捌玖拾]+)\s*/;
-const BIBLE_H2_PREFIX_RE = /^([一二三四五六七八九十]+)(?:\s+|(?=[\u4E00-\u9FFF「『（(《]))/;
-const BIBLE_H3_PREFIX_RE = /^(\d{1,2})\s+/;
 const LEGAL_TO_SIMPLE_NUM: Record<string, string> = {
   壹: '一',
   貳: '二',
@@ -129,47 +126,38 @@ export function isDialogueSentence(text: string): boolean {
   return speakableLen > 0 && quotedChars / speakableLen >= 0.7;
 }
 
+const BIBLE_TOKEN_LEVEL_UNIT: Record<string, string> = {
+  CJK_UPPER: '大點',
+  CJK_LOWER: '中點',
+  DECIMAL: '小點',
+  ALPHA_LOWER: '次小點',
+  ALPHA_UPPER: '次小點',
+};
+
 function matchBibleHeadingPrefix(
-  role: BlockRole,
-  text: string,
+  sentence: Pick<SentenceItem, 'role' | 'text' | 'numbering'>,
   headingStyle: 'original' | 'spoken_level',
   normalizeEnabled: boolean
 ): { rawPrefixLen: number; displayPrefix: string; spokenPrefix: string } | null {
-  if (role === 'h1') {
-    const m = text.match(BIBLE_H1_PREFIX_RE);
-    if (!m) return null;
-    const rawNum = m[1];
-    const spokenNum = LEGAL_TO_SIMPLE_NUM[rawNum] ?? rawNum;
-    return {
-      rawPrefixLen: m[0].length,
-      displayPrefix: m[0],
-      spokenPrefix:
-        headingStyle === 'spoken_level'
-          ? `第${spokenNum}大點，`
-          : normalizeEnabled && (rawNum === '參' || rawNum === '叁')
-            ? '三'
-            : rawNum,
-    };
+  if (sentence.role !== 'numbered' || !sentence.numbering || sentence.numbering.isBullet) {
+    return null;
   }
-  if (role === 'h2') {
-    const m = text.match(BIBLE_H2_PREFIX_RE);
-    if (!m) return null;
-    return {
-      rawPrefixLen: m[0].length,
-      displayPrefix: m[0],
-      spokenPrefix: headingStyle === 'spoken_level' ? `第${m[1]}中點，` : m[1],
-    };
-  }
-  if (role === 'h3') {
-    const m = text.match(BIBLE_H3_PREFIX_RE);
-    if (!m) return null;
-    return {
-      rawPrefixLen: m[0].length,
-      displayPrefix: m[0],
-      spokenPrefix: headingStyle === 'spoken_level' ? `第${m[1]}小點，` : m[1],
-    };
-  }
-  return null;
+  const { tokenType, rawToken, prefixLen } = sentence.numbering;
+  if (prefixLen <= 0 || prefixLen >= sentence.text.length) return null;
+  const unit = BIBLE_TOKEN_LEVEL_UNIT[tokenType];
+  if (!unit) return null;
+
+  const spokenNum =
+    tokenType === 'CJK_UPPER' ? (LEGAL_TO_SIMPLE_NUM[rawToken] ?? rawToken) : rawToken;
+  const originalToken =
+    tokenType === 'CJK_UPPER' && normalizeEnabled && (rawToken === '參' || rawToken === '叁')
+      ? '三'
+      : rawToken;
+  return {
+    rawPrefixLen: prefixLen,
+    displayPrefix: sentence.text.slice(0, prefixLen),
+    spokenPrefix: headingStyle === 'spoken_level' ? `第${spokenNum}${unit}，` : originalToken,
+  };
 }
 
 /** 供 UI 朗讀稿檢視顯示的標註類型說明 */
@@ -473,7 +461,7 @@ export function renderSentenceScript(
         billableChars: 0,
       };
     }
-    const prosody = profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+    const prosody = getProsodyForSentence(profile.prosody, sentence.role, sentence.level);
     const ssmlNodes = buildRoleSsmlNodes(notice, prosody, true);
     const billableChars = ssmlEnabled
       ? serializeSsml(ssmlNodes, tier).length
@@ -529,8 +517,7 @@ export function renderSentenceScript(
       bodyStartOffset = readMatch[0].length;
     } else {
       const hp = matchBibleHeadingPrefix(
-        sentence.role,
-        sentence.text,
+        sentence,
         profile.bibleHeadingStyle,
         profile.spanPolicy.normalizer === 'replace'
       );
@@ -673,7 +660,7 @@ export function renderSentenceScript(
     };
   }
 
-  const baseProsody = profile.prosody[sentence.role] ?? DEFAULT_PROSODY_BY_ROLE.body;
+  const baseProsody = getProsodyForSentence(profile.prosody, sentence.role, sentence.level);
   let prosody = baseProsody;
   if (profile.hasDialogue && profile.dialogueProsodyEnabled && isDialogueSentence(sentence.text)) {
     prosody = {

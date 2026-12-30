@@ -5,7 +5,7 @@
   "expect": {
     "category": "slides",
     "roles": [
-      { "startsWith": "Quarterly Project Briefing", "role": "h1" }
+      { "startsWith": "Quarterly Project Briefing", "role": "heading" }
     ],
     "spoken": [
       "Milestone one corpus setup",

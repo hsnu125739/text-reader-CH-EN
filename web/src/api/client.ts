@@ -170,6 +170,46 @@ export async function synthesizeTts(
   return { blob, mimeType, charsCharged, tierRemaining };
 }
 
+export type AiHierarchyKind = 'heading' | 'numbered';
+
+export interface AiHierarchyItemInput {
+  id: string;
+  text: string;
+  prefix?: string;
+  pageNumber?: number;
+  styleHint?: string;
+  groupId?: string;
+  groupCount?: number;
+}
+
+export interface AiHierarchyDecision {
+  id: string;
+  level: number | 'none';
+  confidence?: number;
+}
+
+async function postJsonWithRateLimitRetry<T>(
+  path: string,
+  payload: string,
+  batchNo: number,
+  totalBatches: number,
+  onStatus?: (message: string) => void,
+): Promise<T> {
+  const RETRY_DELAY_MS = 15_000;
+  try {
+    const res = await apiFetch(path, { method: 'POST', body: payload });
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof ApiClientError && err.code === 'RATE_LIMITED') {
+      onStatus?.(`AI 速率限制中，15 秒後自動重試第 ${batchNo}/${totalBatches} 批…`);
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      const retryRes = await apiFetch(path, { method: 'POST', body: payload });
+      return (await retryRes.json()) as T;
+    }
+    throw err;
+  }
+}
+
 export async function aiClean(
   blocks: AiCleanBlockInput[],
   onStatus?: (message: string) => void,
@@ -177,7 +217,6 @@ export async function aiClean(
   const BATCH_SIZE = 60;
   const MAX_PREVIEW_CHARS = 50;
   const MAX_PREV_TAIL_CHARS = 25;
-  const RETRY_DELAY_MS = 15_000;
   const totalBatches = Math.ceil(blocks.length / BATCH_SIZE);
   const allDecisions: AiCleanDecision[] = [];
 
@@ -188,22 +227,42 @@ export async function aiClean(
       preview: b.preview.slice(0, MAX_PREVIEW_CHARS),
       ...(b.prevTail !== undefined ? { prevTail: b.prevTail.slice(-MAX_PREV_TAIL_CHARS) } : {}),
     }));
-    const payload = JSON.stringify({ blocks: chunk });
+    const data = await postJsonWithRateLimitRetry<{ decisions: AiCleanDecision[] }>(
+      '/api/ai-clean',
+      JSON.stringify({ blocks: chunk }),
+      batchNo,
+      totalBatches,
+      onStatus,
+    );
+    allDecisions.push(...data.decisions);
+  }
+  return allDecisions;
+}
 
-    let data: { decisions: AiCleanDecision[] };
-    try {
-      const res = await apiFetch('/api/ai-clean', { method: 'POST', body: payload });
-      data = (await res.json()) as { decisions: AiCleanDecision[] };
-    } catch (err) {
-      if (err instanceof ApiClientError && err.code === 'RATE_LIMITED') {
-        onStatus?.(`AI 速率限制中，15 秒後自動重試第 ${batchNo}/${totalBatches} 批…`);
-        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-        const retryRes = await apiFetch('/api/ai-clean', { method: 'POST', body: payload });
-        data = (await retryRes.json()) as { decisions: AiCleanDecision[] };
-      } else {
-        throw err;
-      }
-    }
+export async function aiHierarchy(
+  kind: AiHierarchyKind,
+  items: AiHierarchyItemInput[],
+  onStatus?: (message: string) => void,
+): Promise<AiHierarchyDecision[]> {
+  const BATCH_SIZE = 80;
+  const totalBatches = Math.ceil(items.length / BATCH_SIZE);
+  const allDecisions: AiHierarchyDecision[] = [];
+
+  for (let i = 0; i < items.length; i += BATCH_SIZE) {
+    const batchNo = Math.floor(i / BATCH_SIZE) + 1;
+    const chunk = items.slice(i, i + BATCH_SIZE).map((item) => ({
+      ...item,
+      text: item.text.slice(0, 50),
+      ...(item.prefix !== undefined ? { prefix: item.prefix.slice(0, 16) } : {}),
+      ...(item.styleHint !== undefined ? { styleHint: item.styleHint.slice(0, 40) } : {}),
+    }));
+    const data = await postJsonWithRateLimitRetry<{ decisions: AiHierarchyDecision[] }>(
+      '/api/ai-hierarchy',
+      JSON.stringify({ kind, items: chunk }),
+      batchNo,
+      totalBatches,
+      onStatus,
+    );
     allDecisions.push(...data.decisions);
   }
   return allDecisions;
