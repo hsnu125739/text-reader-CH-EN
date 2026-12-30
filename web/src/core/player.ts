@@ -86,7 +86,8 @@ function sameSpeechOptions(prev: UserSettings, next: UserSettings): boolean {
   if (
     prev.zhVoiceName !== next.zhVoiceName ||
     prev.enVoiceName !== next.enVoiceName ||
-    prev.dialogueVoiceName !== next.dialogueVoiceName ||
+    prev.zhDialogueVoiceName !== next.zhDialogueVoiceName ||
+    prev.enDialogueVoiceName !== next.enDialogueVoiceName ||
     prev.ssmlEnabled !== next.ssmlEnabled
   ) {
     return false;

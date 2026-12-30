@@ -55,6 +55,7 @@ interface LibraryViewProps {
   theme: 'paper' | 'dark';
   aiAssistEnabled: boolean;
   perPageClassify: boolean;
+  templateFingerprintEnabled: boolean;
   mixedLangMode: MixedLangMode;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
@@ -84,6 +85,7 @@ export function LibraryView({
   theme,
   aiAssistEnabled,
   perPageClassify,
+  templateFingerprintEnabled,
   mixedLangMode,
   onToggleTheme,
   onOpenSettings,
@@ -135,8 +137,10 @@ export function LibraryView({
     ? classifyDocumentPages
     : undefined;
 
-  const templateMatcher = (cand: { sourceKind: 'pdf' | 'url'; name: string; signature: Record<string, unknown> }) =>
-    matchTemplate(cand, templates);
+  const templateMatcher = templateFingerprintEnabled
+    ? (cand: { sourceKind: 'pdf' | 'url'; name: string; signature: Record<string, unknown> }) =>
+        matchTemplate(cand, templates)
+    : undefined;
 
   async function handlePasteSubmit(e: FormEvent) {
     e.preventDefault();

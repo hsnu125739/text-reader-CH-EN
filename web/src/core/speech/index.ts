@@ -36,6 +36,7 @@ export {
   isDialogueSentence,
   renderDocumentScript,
   renderSentenceScript,
+  resolveSentenceVoiceName,
   SPAN_TYPE_LABELS,
   type DocumentScript,
   type RenderSentenceOptions,

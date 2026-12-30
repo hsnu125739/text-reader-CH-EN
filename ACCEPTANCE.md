@@ -166,5 +166,8 @@
   - 閱讀頁工具列僅顯示唯讀分類徽章、「朗讀範圍」與 `<fieldset>` 包裹的類別專屬控制群組，**完全不顯示待確認、AI 整理與還原按鈕**。
   - 「僅讀經文」已移除；「附經文」（`role.verse`）與「行內出處」（`bible.skipCitations`，僅限括號內出處）職責正交；「速覽（僅標題）」模式下停用經文控制項並顯示原因提示。
   - 編輯模式集中放置分類選單、AI 整理（設定開啟時每份文件首次進入編輯模式自動執行一次，含還原後與失敗防重試）、還原規則／上一版與待確認導覽。
-- **Sticky 待確認提示框**：採 `position: sticky` 固定於頂部操作列下方、具 AI 判斷／結構異常分類篩選與分色徽章、預覽限 2 行且點擊即跳至區塊，並透過 `ResizeObserver` 更新 `--review-bar-h` 確保跳轉後區塊不被遮蓋；具備 `aria-live="polite"` 狀態播報。
-- **設定抽屜與遷移**：四項文字處理（`prose.dialogueProsody`、`speech.normalize`、`speech.lexicon`、`bible.expandRefs`）與五項 `role.*` 移至設定抽屜並提供「已自訂」標記與「恢復預設」；`migrateSettings` 升至 `settingsVersion = 2`，將舊版 `verses_only` 轉為 `full` 並一次性把四項文字處理預設重設為 `true`（v2 後保留使用者手動關閉）。
+- **Sticky 待確認提示框**：採 `position: sticky` 固定於頂部操作列下方、具 AI 判斷／結構異常分類篩選與分色徽章、預覽限 2 行且點擊即跳至區塊，按下「確認沒問題」或修改焦點區塊角色／跳過狀態跳至下一筆時自動捲動對齊目標區塊，並透過 `ResizeObserver` 更新 `--review-bar-h` 確保跳轉後區塊不被遮蓋；具備 `aria-live="polite"` 狀態播報。
+- **設定抽屜分層、雙語第二聲線與獨立管理彈窗**：
+  - 常用區保留外觀與排版、語音聲線（中文／中文第二聲線、英文／英文第二聲線、中英混讀模式）、AI 智慧整理（含逐頁分類）與本月免費額度。
+  - 「進階設定」預設收合，內含「朗讀文字處理」（含 `ssmlEnabled` 與四項文字處理開關）、「各角色朗讀」、「播放預載」與「本機儲存與管理」（合併本機保存原始檔開關與用量、加入「自動建立範本指紋」開關 `templateFingerprintEnabled`，並由獨立 Modal 彈窗管理範本指紋與發音詞典）。
+  - `migrateSettings` 升至 `settingsVersion = 2`，將舊版 `verses_only` 轉為 `full`、舊 `dialogueVoiceName` 依語系遷至 `zhDialogueVoiceName`/`enDialogueVoiceName`，並一次性把四項文字處理預設重設為 `true`（v2 後保留使用者手動關閉）。

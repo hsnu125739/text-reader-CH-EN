@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  DEFAULT_SETTINGS,
   DOC_CATEGORY_LABELS,
   TIER_FREE_CHARS,
   TIER_HARD_LIMITS,
@@ -163,15 +164,19 @@ export function reconcileVoiceSettings(
     enOptions.length > 0 && !enOptions.includes(settings.enVoiceName)
       ? enOptions[0]
       : settings.enVoiceName;
-  const allOptions = [...zhOptions, ...enOptions];
-  const nextDialogue =
-    settings.dialogueVoiceName && !allOptions.includes(settings.dialogueVoiceName)
+  const nextZhDialogue =
+    settings.zhDialogueVoiceName && !zhOptions.includes(settings.zhDialogueVoiceName)
       ? ''
-      : settings.dialogueVoiceName;
+      : settings.zhDialogueVoiceName;
+  const nextEnDialogue =
+    settings.enDialogueVoiceName && !enOptions.includes(settings.enDialogueVoiceName)
+      ? ''
+      : settings.enDialogueVoiceName;
   if (
     nextZh === settings.zhVoiceName &&
     nextEn === settings.enVoiceName &&
-    nextDialogue === settings.dialogueVoiceName
+    nextZhDialogue === settings.zhDialogueVoiceName &&
+    nextEnDialogue === settings.enDialogueVoiceName
   ) {
     return settings;
   }
@@ -179,7 +184,8 @@ export function reconcileVoiceSettings(
     ...settings,
     zhVoiceName: nextZh,
     enVoiceName: nextEn,
-    dialogueVoiceName: nextDialogue,
+    zhDialogueVoiceName: nextZhDialogue,
+    enDialogueVoiceName: nextEnDialogue,
   };
 }
 
@@ -204,6 +210,7 @@ export function SettingsDrawer({
   onDeleteLexiconEntry,
   onClearLexicon,
 }: SettingsDrawerProps) {
+  const [manageModal, setManageModal] = useState<'templates' | 'lexicon' | null>(null);
   const [lexMatch, setLexMatch] = useState('');
   const [lexAction, setLexAction] = useState<LexiconEntry['action']>('replace');
   const [lexValue, setLexValue] = useState('');
@@ -211,16 +218,24 @@ export function SettingsDrawer({
   const enGroups = buildVoiceGroups(voices, 'en-US');
   const zhOptions = zhGroups.flatMap((g) => g.voices.map((v) => v.name));
   const enOptions = enGroups.flatMap((g) => g.voices.map((v) => v.name));
-  const allVoiceOptions = [...zhOptions, ...enOptions];
 
   const textProcessingOptions = getSettingsReadingOptions('settings-text');
   const roleReadingOptions = getSettingsReadingOptions('settings-role');
-  const hasModifiedTextOptions = textProcessingOptions.some(
+  const isSsmlModified = settings.ssmlEnabled !== DEFAULT_SETTINGS.ssmlEnabled;
+  const modifiedTextCount =
+    (isSsmlModified ? 1 : 0) +
+    textProcessingOptions.filter(
+      (opt) => getReadingOption(settings, opt.id) !== getDefaultReadingOptionValue(opt.id),
+    ).length;
+  const modifiedRoleCount = roleReadingOptions.filter(
     (opt) => getReadingOption(settings, opt.id) !== getDefaultReadingOptionValue(opt.id),
-  );
-  const hasModifiedRoleOptions = roleReadingOptions.some(
-    (opt) => getReadingOption(settings, opt.id) !== getDefaultReadingOptionValue(opt.id),
-  );
+  ).length;
+  const modifiedAdvancedCount =
+    modifiedTextCount +
+    modifiedRoleCount +
+    (settings.prefetchCount !== DEFAULT_SETTINGS.prefetchCount ? 1 : 0) +
+    (settings.saveSourceLocally !== DEFAULT_SETTINGS.saveSourceLocally ? 1 : 0) +
+    (settings.templateFingerprintEnabled !== DEFAULT_SETTINGS.templateFingerprintEnabled ? 1 : 0);
 
   const updateReadingOption = (id: string, value: boolean | string) => {
     onChange({
@@ -232,7 +247,7 @@ export function SettingsDrawer({
     });
   };
 
-  const resetOptionGroup = (ids: readonly string[]) => {
+  const resetOptionGroup = (ids: readonly string[], resetSsml = false) => {
     const nextReadingOptions = { ...settings.readingOptions };
     for (const id of ids) {
       const def = getDefaultReadingOptionValue(id);
@@ -240,403 +255,509 @@ export function SettingsDrawer({
     }
     onChange({
       ...settings,
+      ...(resetSsml ? { ssmlEnabled: DEFAULT_SETTINGS.ssmlEnabled } : {}),
       readingOptions: nextReadingOptions,
     });
   };
 
+  const handleCloseDrawer = () => {
+    setManageModal(null);
+    onClose();
+  };
+
   return (
-    <Dialog open={open} onClose={onClose} title="閱讀與語音設定" variant="drawer-right">
-      <section className="settings-section">
-        <h3 className="settings-heading">外觀與排版</h3>
-        <div className="field">
-          <span className="field-label">佈景主題</span>
-          <div className="theme-toggle-group">
-            <button
-              type="button"
-              className={`btn${settings.theme === 'paper' ? ' btn-active' : ''}`}
-              onClick={() => onChange({ ...settings, theme: 'paper' })}
-            >
-              <IconSun width={18} height={18} />
-              米白紙質
-            </button>
-            <button
-              type="button"
-              className={`btn${settings.theme === 'dark' ? ' btn-active' : ''}`}
-              onClick={() => onChange({ ...settings, theme: 'dark' })}
-            >
-              <IconMoon width={18} height={18} />
-              深色夜間
-            </button>
-          </div>
-        </div>
-
-        <div className="field">
-          <label htmlFor="font-size-slider" className="field-label">字體大小</label>
-          <div className="range-row">
-            <input
-              id="font-size-slider"
-              type="range"
-              min={14}
-              max={28}
-              step={1}
-              value={settings.fontSizePx}
-              onChange={(e) => onChange({ ...settings, fontSizePx: Number(e.target.value) })}
-            />
-            <span className="range-val">{settings.fontSizePx}px</span>
-          </div>
-        </div>
-
-        <div className="field">
-          <label htmlFor="line-height-slider" className="field-label">行距</label>
-          <div className="range-row">
-            <input
-              id="line-height-slider"
-              type="range"
-              min={1.4}
-              max={2.4}
-              step={0.05}
-              value={settings.lineHeight}
-              onChange={(e) => onChange({ ...settings, lineHeight: Number(e.target.value) })}
-            />
-            <span className="range-val">{settings.lineHeight.toFixed(2)}</span>
-          </div>
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <h3 className="settings-heading">語音與混讀</h3>
-        <div className="field">
-          <label htmlFor="zh-voice-select" className="field-label">中文聲線</label>
-          <select
-            id="zh-voice-select"
-            className="select"
-            value={zhOptions.includes(settings.zhVoiceName) ? settings.zhVoiceName : zhOptions[0]}
-            onChange={(e) => onChange({ ...settings, zhVoiceName: e.target.value })}
-          >
-            {zhGroups.map((group) => (
-              <optgroup key={group.label} label={group.label}>
-                {group.voices.map((voice) => (
-                  <option key={voice.name} value={voice.name}>
-                    {formatVoiceOptionLabel(voice)}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <p className="field-hint">
-            各聲線依所屬等級計入對應的每月免費額度（WaveNet 400 萬字、Chirp 3 與 Neural2 各 100 萬字）。
-          </p>
-        </div>
-
-        <div className="field">
-          <label htmlFor="en-voice-select" className="field-label">英文聲線</label>
-          <select
-            id="en-voice-select"
-            className="select"
-            value={enOptions.includes(settings.enVoiceName) ? settings.enVoiceName : enOptions[0]}
-            onChange={(e) => onChange({ ...settings, enVoiceName: e.target.value })}
-          >
-            {enGroups.map((group) => (
-              <optgroup key={group.label} label={group.label}>
-                {group.voices.map((voice) => (
-                  <option key={voice.name} value={voice.name}>
-                    {formatVoiceOptionLabel(voice)}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </div>
-
-        <div className="field">
-          <label htmlFor="dialogue-voice-select" className="field-label">第二聲線（對話／引文）</label>
-          <select
-            id="dialogue-voice-select"
-            className="select"
-            value={
-              settings.dialogueVoiceName && allVoiceOptions.includes(settings.dialogueVoiceName)
-                ? settings.dialogueVoiceName
-                : ''
-            }
-            onChange={(e) => onChange({ ...settings, dialogueVoiceName: e.target.value })}
-          >
-            <option value="">無第二聲線</option>
-            {zhGroups.map((group) => (
-              <optgroup key={`dlg-zh-${group.label}`} label={group.label}>
-                {group.voices.map((voice) => (
-                  <option key={voice.name} value={voice.name}>
-                    {formatVoiceOptionLabel(voice)}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-            {enGroups.map((group) => (
-              <optgroup key={`dlg-en-${group.label}`} label={`英文・${group.label}`}>
-                {group.voices.map((voice) => (
-                  <option key={voice.name} value={voice.name}>
-                    {formatVoiceOptionLabel(voice)}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <p className="field-hint">
-            於含對話特徵的文章中，引號對白句自動切換為此聲線（依所選聲線計入對應等級額度）；未選取時維持單一主聲線並僅套用對白韻律。
-          </p>
-        </div>
-
-        <div className="field">
-          <label htmlFor="mixed-mode-select" className="field-label">中英混讀模式</label>
-          <select
-            id="mixed-mode-select"
-            className="select"
-            value={settings.mixedLangMode}
-            onChange={(e) =>
-              onChange({
-                ...settings,
-                mixedLangMode: e.target.value as UserSettings['mixedLangMode'],
-              })
-            }
-          >
-            <option value="auto_per_sentence">逐句自動切換聲線</option>
-            <option value="document_primary">統一使用全文主語言聲線</option>
-          </select>
-        </div>
-
-        <div className="field">
-          <label className="switch-row" htmlFor="ssml-toggle">
-            <span className="field-label">SSML 抑揚頓挫</span>
-            <input
-              id="ssml-toggle"
-              type="checkbox"
-              checked={settings.ssmlEnabled}
-              onChange={(e) => onChange({ ...settings, ssmlEnabled: e.target.checked })}
-            />
-          </label>
-          <p className="field-hint">
-            提醒：GCP Cloud TTS 會將 SSML 標籤本身計入免費字元數；關閉後改傳純文字，可再省約 15%～25%。
-          </p>
-        </div>
-
-        <div className="field">
-          <label className="switch-row" htmlFor="ai-assist-toggle">
-            <span className="field-label">AI 智慧整理（Gemini Decision 2）</span>
-            <input
-              id="ai-assist-toggle"
-              type="checkbox"
-              checked={settings.aiAssistEnabled}
-              onChange={(e) => onChange({ ...settings, aiAssistEnabled: e.target.checked })}
-            />
-          </label>
-          <p className="field-hint">
-            開啟時：匯入會自動辨識文件類別並套用專屬規則，且進入編輯模式時會自動執行一次 AI 智慧整理。關閉後僅套用通用規則，不會呼叫 AI。
-          </p>
-        </div>
-
-        <div className="field">
-          <label className="switch-row" htmlFor="per-page-classify-toggle">
-            <span className="field-label">每一頁獨立判定類別</span>
-            <input
-              id="per-page-classify-toggle"
-              type="checkbox"
-              checked={settings.perPageClassify}
-              disabled={!settings.aiAssistEnabled}
-              onChange={(e) => onChange({ ...settings, perPageClassify: e.target.checked })}
-            />
-          </label>
-          <p className="field-hint">
-            適用於多類別合在一起的複雜 PDF（例如簡報＋歌譜＋經文綱目）。勾選後匯入時會逐頁批次呼叫 Decision 2，並各自套用專屬規則。
-          </p>
-        </div>
-
-        <div className="field">
-          <label className="switch-row" htmlFor="save-source-toggle">
-            <span className="field-label">本機保存原始檔</span>
-            <input
-              id="save-source-toggle"
-              type="checkbox"
-              checked={settings.saveSourceLocally}
-              onChange={(e) => onChange({ ...settings, saveSourceLocally: e.target.checked })}
-            />
-          </label>
-          <p className="field-hint">
-            僅存於此瀏覽器 IndexedDB，供未來切換分類或新版解析管線完整重跑，不會上傳至伺服器。
-          </p>
-        </div>
-
-        <div className="field">
-          <label htmlFor="prefetch-select" className="field-label">預載句數</label>
-          <select
-            id="prefetch-select"
-            className="select"
-            value={String(settings.prefetchCount)}
-            onChange={(e) => onChange({ ...settings, prefetchCount: Number(e.target.value) })}
-          >
-            <option value="2">預載後 2 句（預設）</option>
-            <option value="3">預載後 3 句</option>
-          </select>
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <div className="switch-row">
-          <h3 className="settings-heading" style={{ margin: 0 }}>朗讀文字處理</h3>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={!hasModifiedTextOptions}
-            onClick={() => resetOptionGroup(textProcessingOptions.map((o) => o.id))}
-          >
-            恢復預設
-          </button>
-        </div>
-        {textProcessingOptions.map((opt) => {
-          const checked = Boolean(getReadingOption(settings, opt.id));
-          const isModified = checked !== Boolean(getDefaultReadingOptionValue(opt.id));
-          const inputId = `setting-opt-${opt.id.replace(/\./g, '-')}`;
-          return (
-            <div className="field" key={opt.id}>
-              <label className="switch-row" htmlFor={inputId}>
-                <span className="field-label settings-opt-label">
-                  {opt.label}
-                  {isModified && <span className="badge badge-modified">已自訂</span>}
-                </span>
-                <input
-                  id={inputId}
-                  type="checkbox"
-                  checked={checked}
-                  onChange={(e) => updateReadingOption(opt.id, e.target.checked)}
-                />
-              </label>
-              {opt.hint && <p className="field-hint">{opt.hint}</p>}
-            </div>
-          );
-        })}
-      </section>
-
-      <section className="settings-section">
-        <div className="switch-row">
-          <h3 className="settings-heading" style={{ margin: 0 }}>進階：各角色朗讀</h3>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={!hasModifiedRoleOptions}
-            onClick={() => resetOptionGroup(roleReadingOptions.map((o) => o.id))}
-          >
-            恢復預設
-          </button>
-        </div>
-        <p className="field-hint" style={{ marginBottom: 10 }}>
-          於「完整」朗讀範圍下套用；切換為「精讀」或「速覽」時會依該範圍略過附屬角色。
-        </p>
-        {roleReadingOptions.map((opt) => {
-          const choices = opt.choices ?? [];
-          const currentVal = String(getReadingOption(settings, opt.id) ?? opt.default);
-          const selectVal = choices.some((c) => c.value === currentVal)
-            ? currentVal
-            : String(opt.default);
-          const isModified = selectVal !== String(getDefaultReadingOptionValue(opt.id));
-          const selectId = `setting-opt-${opt.id.replace(/\./g, '-')}`;
-          return (
-            <div className="field" key={opt.id}>
-              <label htmlFor={selectId} className="field-label settings-opt-label">
-                {opt.label}
-                {isModified && <span className="badge badge-modified">已自訂</span>}
-              </label>
-              <select
-                id={selectId}
-                className="select"
-                value={selectVal}
-                onChange={(e) => updateReadingOption(opt.id, e.target.value)}
+    <>
+      <Dialog open={open} onClose={handleCloseDrawer} title="閱讀與語音設定" variant="drawer-right">
+        <section className="settings-section">
+          <h3 className="settings-heading">外觀與排版</h3>
+          <div className="field">
+            <span className="field-label">佈景主題</span>
+            <div className="theme-toggle-group">
+              <button
+                type="button"
+                className={`btn${settings.theme === 'paper' ? ' btn-active' : ''}`}
+                onClick={() => onChange({ ...settings, theme: 'paper' })}
               >
-                {choices.map((choice) => (
-                  <option key={choice.value} value={choice.value}>
-                    {choice.label}
-                  </option>
-                ))}
-              </select>
+                <IconSun width={18} height={18} />
+                米白紙質
+              </button>
+              <button
+                type="button"
+                className={`btn${settings.theme === 'dark' ? ' btn-active' : ''}`}
+                onClick={() => onChange({ ...settings, theme: 'dark' })}
+              >
+                <IconMoon width={18} height={18} />
+                深色夜間
+              </button>
             </div>
-          );
-        })}
-      </section>
+          </div>
 
-      <section className="settings-section">
-        <div className="switch-row">
-          <h3 className="settings-heading" style={{ margin: 0 }}>
-            本月免費額度{quota ? `（${quota.monthKey}）` : ''}
-          </h3>
-          <button type="button" className="btn btn-sm" onClick={onRefreshQuota}>
-            更新
-          </button>
-        </div>
+          <div className="field">
+            <label htmlFor="font-size-slider" className="field-label">字體大小</label>
+            <div className="range-row">
+              <input
+                id="font-size-slider"
+                type="range"
+                min={14}
+                max={28}
+                step={1}
+                value={settings.fontSizePx}
+                onChange={(e) => onChange({ ...settings, fontSizePx: Number(e.target.value) })}
+              />
+              <span className="range-val">{settings.fontSizePx}px</span>
+            </div>
+          </div>
 
-        {quotaError && <div className="alert alert-warn">{quotaError}</div>}
+          <div className="field">
+            <label htmlFor="line-height-slider" className="field-label">行距</label>
+            <div className="range-row">
+              <input
+                id="line-height-slider"
+                type="range"
+                min={1.4}
+                max={2.4}
+                step={0.05}
+                value={settings.lineHeight}
+                onChange={(e) => onChange({ ...settings, lineHeight: Number(e.target.value) })}
+              />
+              <span className="range-val">{settings.lineHeight.toFixed(2)}</span>
+            </div>
+          </div>
+        </section>
 
-        {(['wavenet', 'neural2', 'chirp3_hd'] as VoiceTier[]).map((tier) => {
-          const usage = quota?.tiers[tier];
-          const used = usage?.usedChars ?? 0;
-          const hard = usage?.hardLimitChars ?? TIER_HARD_LIMITS[tier];
-          const free = usage?.freeTierChars ?? TIER_FREE_CHARS[tier];
-          const pct = hard > 0 ? Math.min(100, (used / hard) * 100) : 0;
-          return (
-            <div className="quota-row" key={tier}>
-              <div className="quota-row-head">
-                <strong>{TIER_LABELS[tier]}</strong>
-                <span>
-                  {used.toLocaleString()} / {hard.toLocaleString()}
-                </span>
+        <section className="settings-section">
+          <h3 className="settings-heading">語音聲線</h3>
+          <div className="field">
+            <label htmlFor="zh-voice-select" className="field-label">中文聲線</label>
+            <select
+              id="zh-voice-select"
+              className="select"
+              value={zhOptions.includes(settings.zhVoiceName) ? settings.zhVoiceName : zhOptions[0]}
+              onChange={(e) => onChange({ ...settings, zhVoiceName: e.target.value })}
+            >
+              {zhGroups.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.voices.map((voice) => (
+                    <option key={voice.name} value={voice.name}>
+                      {formatVoiceOptionLabel(voice)}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <p className="field-hint">
+              各聲線依所屬等級計入對應的每月免費額度（WaveNet 400 萬字、Chirp 3 與 Neural2 各 100 萬字）。
+            </p>
+          </div>
+
+          <div className="field">
+            <label htmlFor="zh-dialogue-voice-select" className="field-label">中文第二聲線（對話／引文）</label>
+            <select
+              id="zh-dialogue-voice-select"
+              className="select"
+              value={
+                settings.zhDialogueVoiceName && zhOptions.includes(settings.zhDialogueVoiceName)
+                  ? settings.zhDialogueVoiceName
+                  : ''
+              }
+              onChange={(e) => onChange({ ...settings, zhDialogueVoiceName: e.target.value })}
+            >
+              <option value="">無第二聲線</option>
+              {zhGroups.map((group) => (
+                <optgroup key={`dlg-zh-${group.label}`} label={group.label}>
+                  {group.voices.map((voice) => (
+                    <option key={voice.name} value={voice.name}>
+                      {formatVoiceOptionLabel(voice)}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="en-voice-select" className="field-label">英文聲線</label>
+            <select
+              id="en-voice-select"
+              className="select"
+              value={enOptions.includes(settings.enVoiceName) ? settings.enVoiceName : enOptions[0]}
+              onChange={(e) => onChange({ ...settings, enVoiceName: e.target.value })}
+            >
+              {enGroups.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.voices.map((voice) => (
+                    <option key={voice.name} value={voice.name}>
+                      {formatVoiceOptionLabel(voice)}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="en-dialogue-voice-select" className="field-label">英文第二聲線（對話／引文）</label>
+            <select
+              id="en-dialogue-voice-select"
+              className="select"
+              value={
+                settings.enDialogueVoiceName && enOptions.includes(settings.enDialogueVoiceName)
+                  ? settings.enDialogueVoiceName
+                  : ''
+              }
+              onChange={(e) => onChange({ ...settings, enDialogueVoiceName: e.target.value })}
+            >
+              <option value="">無第二聲線</option>
+              {enGroups.map((group) => (
+                <optgroup key={`dlg-en-${group.label}`} label={group.label}>
+                  {group.voices.map((voice) => (
+                    <option key={voice.name} value={voice.name}>
+                      {formatVoiceOptionLabel(voice)}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <p className="field-hint">
+              含對話特徵的文章中，中／英文引號對白句會各自切換為對應的第二聲線；未選取時維持主聲線並僅套用對白韻律。
+            </p>
+          </div>
+
+          <div className="field">
+            <label htmlFor="mixed-mode-select" className="field-label">中英混讀模式</label>
+            <select
+              id="mixed-mode-select"
+              className="select"
+              value={settings.mixedLangMode}
+              onChange={(e) =>
+                onChange({
+                  ...settings,
+                  mixedLangMode: e.target.value as UserSettings['mixedLangMode'],
+                })
+              }
+            >
+              <option value="auto_per_sentence">逐句自動切換聲線</option>
+              <option value="document_primary">統一使用全文主語言聲線</option>
+            </select>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h3 className="settings-heading">AI 智慧整理</h3>
+          <div className="field">
+            <label className="switch-row" htmlFor="ai-assist-toggle">
+              <span className="field-label">AI 智慧整理（Gemini Decision 2）</span>
+              <input
+                id="ai-assist-toggle"
+                type="checkbox"
+                checked={settings.aiAssistEnabled}
+                onChange={(e) => onChange({ ...settings, aiAssistEnabled: e.target.checked })}
+              />
+            </label>
+            <p className="field-hint">
+              開啟時：匯入會自動辨識文件類別並套用專屬規則，且進入編輯模式時會自動執行一次 AI 智慧整理。關閉後僅套用通用規則，不會呼叫 AI。
+            </p>
+          </div>
+
+          <div className="field">
+            <label className="switch-row" htmlFor="per-page-classify-toggle">
+              <span className="field-label">每一頁獨立判定類別</span>
+              <input
+                id="per-page-classify-toggle"
+                type="checkbox"
+                checked={settings.perPageClassify}
+                disabled={!settings.aiAssistEnabled}
+                onChange={(e) => onChange({ ...settings, perPageClassify: e.target.checked })}
+              />
+            </label>
+            <p className="field-hint">
+              適用於多類別合在一起的複雜 PDF（例如簡報＋歌譜＋經文綱目）。勾選後匯入時會逐頁批次呼叫 Decision 2，並各自套用專屬規則。
+            </p>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div className="switch-row">
+            <h3 className="settings-heading" style={{ margin: 0 }}>
+              本月免費額度{quota ? `（${quota.monthKey}）` : ''}
+            </h3>
+            <button type="button" className="btn btn-sm" onClick={onRefreshQuota}>
+              更新
+            </button>
+          </div>
+
+          {quotaError && <div className="alert alert-warn">{quotaError}</div>}
+
+          {(['wavenet', 'neural2', 'chirp3_hd'] as VoiceTier[]).map((tier) => {
+            const usage = quota?.tiers[tier];
+            const used = usage?.usedChars ?? 0;
+            const hard = usage?.hardLimitChars ?? TIER_HARD_LIMITS[tier];
+            const free = usage?.freeTierChars ?? TIER_FREE_CHARS[tier];
+            const pct = hard > 0 ? Math.min(100, (used / hard) * 100) : 0;
+            return (
+              <div className="quota-row" key={tier}>
+                <div className="quota-row-head">
+                  <strong>{TIER_LABELS[tier]}</strong>
+                  <span>
+                    {used.toLocaleString()} / {hard.toLocaleString()}
+                  </span>
+                </div>
+                <progress className="app-progress" max={Math.max(1, hard)} value={used}>
+                  {pct.toFixed(0)}%
+                </progress>
+                <p className="field-hint">
+                  硬上限 {pct.toFixed(1)}%（官方免費 {free.toLocaleString()} 字元／月）
+                </p>
               </div>
-              <progress className="app-progress" max={Math.max(1, hard)} value={used}>
-                {pct.toFixed(0)}%
-              </progress>
-              <p className="field-hint">
-                硬上限 {pct.toFixed(1)}%（官方免費 {free.toLocaleString()} 字元／月）
+            );
+          })}
+
+          {quota && (
+            <p className="field-hint">今日 AI 智慧整理呼叫：{quota.aiRequestsToday} 次</p>
+          )}
+        </section>
+
+        <details className="settings-advanced">
+          <summary className="settings-advanced-summary">
+            <span className="settings-advanced-title">進階設定</span>
+            {modifiedAdvancedCount > 0 && (
+              <span className="badge badge-modified">已自訂 {modifiedAdvancedCount} 項</span>
+            )}
+          </summary>
+
+          <div className="settings-advanced-body">
+            <section className="settings-subsection">
+              <div className="switch-row">
+                <h3 className="settings-heading" style={{ margin: 0 }}>朗讀文字處理</h3>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={modifiedTextCount === 0}
+                  onClick={() => resetOptionGroup(textProcessingOptions.map((o) => o.id), true)}
+                >
+                  恢復預設
+                </button>
+              </div>
+
+              <div className="field">
+                <label className="switch-row" htmlFor="ssml-toggle">
+                  <span className="field-label settings-opt-label">
+                    SSML 抑揚頓挫
+                    {isSsmlModified && <span className="badge badge-modified">已自訂</span>}
+                  </span>
+                  <input
+                    id="ssml-toggle"
+                    type="checkbox"
+                    checked={settings.ssmlEnabled}
+                    onChange={(e) => onChange({ ...settings, ssmlEnabled: e.target.checked })}
+                  />
+                </label>
+                <p className="field-hint">
+                  提醒：GCP Cloud TTS 會將 SSML 標籤本身計入免費字元數；關閉後改傳純文字，可再省約 15%～25%。
+                </p>
+              </div>
+
+              {textProcessingOptions.map((opt) => {
+                const checked = Boolean(getReadingOption(settings, opt.id));
+                const isModified = checked !== Boolean(getDefaultReadingOptionValue(opt.id));
+                const inputId = `setting-opt-${opt.id.replace(/\./g, '-')}`;
+                return (
+                  <div className="field" key={opt.id}>
+                    <label className="switch-row" htmlFor={inputId}>
+                      <span className="field-label settings-opt-label">
+                        {opt.label}
+                        {isModified && <span className="badge badge-modified">已自訂</span>}
+                      </span>
+                      <input
+                        id={inputId}
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => updateReadingOption(opt.id, e.target.checked)}
+                      />
+                    </label>
+                    {opt.hint && <p className="field-hint">{opt.hint}</p>}
+                  </div>
+                );
+              })}
+            </section>
+
+            <section className="settings-subsection">
+              <div className="switch-row">
+                <h3 className="settings-heading" style={{ margin: 0 }}>各角色朗讀</h3>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={modifiedRoleCount === 0}
+                  onClick={() => resetOptionGroup(roleReadingOptions.map((o) => o.id))}
+                >
+                  恢復預設
+                </button>
+              </div>
+              <p className="field-hint" style={{ marginBottom: 10 }}>
+                於「完整」朗讀範圍下套用；切換為「精讀」或「速覽」時會依該範圍略過附屬角色。
               </p>
-            </div>
-          );
-        })}
+              {roleReadingOptions.map((opt) => {
+                const choices = opt.choices ?? [];
+                const currentVal = String(getReadingOption(settings, opt.id) ?? opt.default);
+                const selectVal = choices.some((c) => c.value === currentVal)
+                  ? currentVal
+                  : String(opt.default);
+                const isModified = selectVal !== String(getDefaultReadingOptionValue(opt.id));
+                const selectId = `setting-opt-${opt.id.replace(/\./g, '-')}`;
+                return (
+                  <div className="field" key={opt.id}>
+                    <label htmlFor={selectId} className="field-label settings-opt-label">
+                      {opt.label}
+                      {isModified && <span className="badge badge-modified">已自訂</span>}
+                    </label>
+                    <select
+                      id={selectId}
+                      className="select"
+                      value={selectVal}
+                      onChange={(e) => updateReadingOption(opt.id, e.target.value)}
+                    >
+                      {choices.map((choice) => (
+                        <option key={choice.value} value={choice.value}>
+                          {choice.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })}
+            </section>
 
-        {quota && (
-          <p className="field-hint">今日 AI 智慧整理呼叫：{quota.aiRequestsToday} 次</p>
-        )}
-      </section>
+            <section className="settings-subsection">
+              <h3 className="settings-heading">播放預載</h3>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="prefetch-select" className="field-label">預載句數</label>
+                <select
+                  id="prefetch-select"
+                  className="select"
+                  value={String(settings.prefetchCount)}
+                  onChange={(e) => onChange({ ...settings, prefetchCount: Number(e.target.value) })}
+                >
+                  <option value="2">預載後 2 句（預設）</option>
+                  <option value="3">預載後 3 句</option>
+                </select>
+              </div>
+            </section>
 
-      <section className="settings-section">
-        <h3 className="settings-heading">本機離線音訊快取</h3>
+            <section className="settings-subsection">
+              <h3 className="settings-heading">本機儲存與管理</h3>
+
+              <div className="storage-item">
+                <div className="switch-row" style={{ marginBottom: 4 }}>
+                  <span className="field-label">本機離線音訊快取</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={cacheUsage.count === 0}
+                    onClick={onClearCache}
+                  >
+                    清除快取
+                  </button>
+                </div>
+                <p className="field-hint">
+                  已使用 {formatBytes(cacheUsage.bytes)}（{cacheUsage.count} 句，上限 200 MB）
+                </p>
+              </div>
+
+              <div className="storage-item">
+                <label className="switch-row" htmlFor="save-source-toggle" style={{ marginBottom: 4 }}>
+                  <span className="field-label settings-opt-label">
+                    本機保存原始檔
+                    {settings.saveSourceLocally !== DEFAULT_SETTINGS.saveSourceLocally && (
+                      <span className="badge badge-modified">已自訂</span>
+                    )}
+                  </span>
+                  <input
+                    id="save-source-toggle"
+                    type="checkbox"
+                    checked={settings.saveSourceLocally}
+                    onChange={(e) => onChange({ ...settings, saveSourceLocally: e.target.checked })}
+                  />
+                </label>
+                <p className="field-hint">
+                  僅存於此瀏覽器 IndexedDB，供切換分類或新版管線完整重跑，不會上傳至伺服器。
+                </p>
+                <div className="switch-row" style={{ marginTop: 6, marginBottom: 0 }}>
+                  <span className="field-hint">
+                    已保存 {sourcesUsage.count} 份（{formatBytes(sourcesUsage.bytes)}）
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={sourcesUsage.count === 0}
+                    onClick={onClearSources}
+                  >
+                    刪除全部原始檔
+                  </button>
+                </div>
+              </div>
+
+              <div className="storage-item">
+                <label className="switch-row" htmlFor="template-fp-toggle" style={{ marginBottom: 4 }}>
+                  <span className="field-label settings-opt-label">
+                    自動建立範本指紋
+                    {settings.templateFingerprintEnabled !== DEFAULT_SETTINGS.templateFingerprintEnabled && (
+                      <span className="badge badge-modified">已自訂</span>
+                    )}
+                  </span>
+                  <input
+                    id="template-fp-toggle"
+                    type="checkbox"
+                    checked={settings.templateFingerprintEnabled}
+                    onChange={(e) =>
+                      onChange({ ...settings, templateFingerprintEnabled: e.target.checked })
+                    }
+                  />
+                </label>
+                <p className="field-hint">
+                  同版面連續兩次匯入且無人改判時自動記憶分類（僅存本機），關閉後不再自動學習或沿用。
+                </p>
+                <div className="switch-row" style={{ marginTop: 6, marginBottom: 0 }}>
+                  <span className="field-hint">已建立 {templates.length} 筆範本</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setManageModal('templates')}
+                  >
+                    管理範本
+                  </button>
+                </div>
+              </div>
+
+              <div className="storage-item">
+                <div className="switch-row" style={{ marginBottom: 4 }}>
+                  <span className="field-label">發音詞典</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setManageModal('lexicon')}
+                  >
+                    管理詞典
+                  </button>
+                </div>
+                <p className="field-hint">
+                  自訂 {lexicon.length} 筆・內建 {BUILTIN_LEXICON.length} 筆（僅存本機）
+                </p>
+              </div>
+            </section>
+          </div>
+        </details>
+      </Dialog>
+
+      <Dialog
+        open={open && manageModal === 'templates'}
+        onClose={() => setManageModal(null)}
+        title="範本指紋管理"
+        variant="modal"
+      >
         <div className="switch-row">
           <span className="field-hint">
-            已使用 {formatBytes(cacheUsage.bytes)}（{cacheUsage.count} 句，上限 200 MB）
+            共 {templates.length} 筆（同版面連續兩次未改判時自動生效，以略過重複 AI 分類）
           </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={cacheUsage.count === 0}
-            onClick={onClearCache}
-          >
-            清除快取
-          </button>
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <h3 className="settings-heading">本機保留原始檔</h3>
-        <div className="switch-row">
-          <span className="field-hint">
-            已保存 {sourcesUsage.count} 份（{formatBytes(sourcesUsage.bytes)}）
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={sourcesUsage.count === 0}
-            onClick={onClearSources}
-          >
-            刪除全部原始檔（保留文字）
-          </button>
-        </div>
-      </section>
-      <section className="settings-section">
-        <div className="switch-row">
-          <h3 className="settings-heading" style={{ margin: 0 }}>範本指紋管理</h3>
           <button
             type="button"
             className="btn btn-sm"
@@ -647,8 +768,8 @@ export function SettingsDrawer({
           </button>
         </div>
         {templates.length === 0 ? (
-          <p className="field-hint">
-            尚未建立範本。同一版面連續兩次匯入且未手動改判分類時，系統會自動建立範本以略過重複 AI 分類。
+          <p className="field-hint" style={{ marginTop: 8 }}>
+            尚未建立任何本機範本指紋。
           </p>
         ) : (
           <ul className="template-list">
@@ -683,10 +804,18 @@ export function SettingsDrawer({
             })}
           </ul>
         )}
-      </section>
-      <section className="settings-section">
+      </Dialog>
+
+      <Dialog
+        open={open && manageModal === 'lexicon'}
+        onClose={() => setManageModal(null)}
+        title="發音詞典管理"
+        variant="modal"
+      >
         <div className="switch-row">
-          <h3 className="settings-heading" style={{ margin: 0 }}>發音詞典管理</h3>
+          <span className="field-hint">
+            自訂 {lexicon.length} 筆（優先於內建詞典，亦可於「朗讀稿」模式逐句新增）
+          </span>
           <button
             type="button"
             className="btn btn-sm"
@@ -748,7 +877,7 @@ export function SettingsDrawer({
         </form>
         {lexicon.length === 0 ? (
           <p className="field-hint" style={{ marginTop: 8 }}>
-            尚未新增自訂詞條。可於此或「朗讀稿」模式每句旁點選「修正發音」新增。
+            尚未新增自訂詞條。
           </p>
         ) : (
           <ul className="template-list">
@@ -800,7 +929,7 @@ export function SettingsDrawer({
             ))}
           </ul>
         </details>
-      </section>
-    </Dialog>
+      </Dialog>
+    </>
   );
 }

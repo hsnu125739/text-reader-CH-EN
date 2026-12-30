@@ -328,6 +328,16 @@ export function ReaderView({
     };
   }, [reviewBlock]);
 
+  // 目前待確認焦點切換時（展開、上／下一項、切頁籤、確認沒問題或調整角色後跳至下一項），自動捲動對齊目標區塊
+  const activeReviewBlockId = reviewBlock?.id ?? null;
+  useEffect(() => {
+    if (!activeReviewBlockId) return;
+    const rafId = requestAnimationFrame(() =>
+      scrollToElement(blockRefs.current.get(activeReviewBlockId)),
+    );
+    return () => cancelAnimationFrame(rafId);
+  }, [activeReviewBlockId]);
+
   const script = useMemo(
     () => (scriptMode ? renderDocumentScript(doc, settings, userLexicon) : null),
     [scriptMode, doc, settings, userLexicon],
@@ -489,7 +499,7 @@ export function ReaderView({
     const clamped = Math.min(Math.max(0, idx), Math.max(0, queue.length - 1));
     setReviewIndex(clamped);
     const target = queue[clamped];
-    if (target) {
+    if (target && target.id === activeReviewBlockId) {
       requestAnimationFrame(() => scrollToElement(blockRefs.current.get(target.id)));
     }
   }

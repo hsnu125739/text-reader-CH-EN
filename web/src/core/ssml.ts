@@ -14,9 +14,9 @@ import {
   escapeXml,
   getDocOptionContext,
   inferVoiceTier,
-  isDialogueSentence,
   renderSentenceScript,
   resolveReadingProfile,
+  resolveSentenceVoiceName,
   serializeSsml,
   type ReadingProfile,
   type RolePolicyAction,
@@ -155,23 +155,18 @@ export function prepareSentenceSpeech(
     UserSettings,
     'ssmlEnabled' | 'zhVoiceName' | 'enVoiceName' | 'defaultTier'
   > &
-    Partial<Pick<UserSettings, 'skipBibleCitations' | 'readingOptions' | 'dialogueVoiceName'>>,
+    Partial<
+      Pick<
+        UserSettings,
+        'skipBibleCitations' | 'readingOptions' | 'zhDialogueVoiceName' | 'enDialogueVoiceName'
+      >
+    >,
   userLexicon?: readonly LexiconEntry[]
 ): PreparedSentenceSpeech | null {
   const category = getEffectiveCategory(doc, sentence.blockId);
   const docCtx = getDocOptionContext(doc);
   const profile = resolveReadingProfile(category, settings, docCtx.features, userLexicon);
-  const isAnnounce = profile.rolePolicy[sentence.role] === 'announce';
-  const useDialogueVoice =
-    !isAnnounce &&
-    profile.hasDialogue &&
-    Boolean(settings.dialogueVoiceName) &&
-    isDialogueSentence(sentence.text);
-  const voiceName = useDialogueVoice
-    ? settings.dialogueVoiceName!
-    : !isAnnounce && sentence.lang === 'en'
-      ? settings.enVoiceName
-      : settings.zhVoiceName;
+  const voiceName = resolveSentenceVoiceName(sentence, profile, settings);
   const tier = inferVoiceTier(voiceName, settings.defaultTier);
 
   let slidePageNumber: number | undefined;

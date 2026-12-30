@@ -1519,13 +1519,23 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(plainPrepared?.content).not.toContain('<phoneme');
   });
 
-  it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 3 與 dialogueVoiceName 遷移', () => {
+  it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 3 與中英第二聲線／範本開關遷移', () => {
     expect(CURRENT_PIPELINE_VERSION).toBe(3);
-    expect(DEFAULT_SETTINGS.dialogueVoiceName).toBe('');
-    expect(migrateSettings({ skipBibleCitations: false }).dialogueVoiceName).toBe('');
-    expect(
-      migrateSettings({ dialogueVoiceName: 'cmn-TW-Wavenet-B' }).dialogueVoiceName
-    ).toBe('cmn-TW-Wavenet-B');
+    expect(DEFAULT_SETTINGS.zhDialogueVoiceName).toBe('');
+    expect(DEFAULT_SETTINGS.enDialogueVoiceName).toBe('');
+    expect(DEFAULT_SETTINGS.templateFingerprintEnabled).toBe(true);
+    const defaultMigrated = migrateSettings({ skipBibleCitations: false });
+    expect(defaultMigrated.zhDialogueVoiceName).toBe('');
+    expect(defaultMigrated.enDialogueVoiceName).toBe('');
+    expect(defaultMigrated.templateFingerprintEnabled).toBe(true);
+    // 舊 dialogueVoiceName 依語系前綴自動遷移至 zhDialogueVoiceName / enDialogueVoiceName
+    const migratedZh = migrateSettings({ dialogueVoiceName: 'cmn-TW-Wavenet-B' });
+    expect(migratedZh.zhDialogueVoiceName).toBe('cmn-TW-Wavenet-B');
+    expect(migratedZh.enDialogueVoiceName).toBe('');
+    const migratedEn = migrateSettings({ dialogueVoiceName: 'en-US-Chirp3-HD-Charon' });
+    expect(migratedEn.zhDialogueVoiceName).toBe('');
+    expect(migratedEn.enDialogueVoiceName).toBe('en-US-Chirp3-HD-Charon');
+    expect(migrateSettings({ templateFingerprintEnabled: false }).templateFingerprintEnabled).toBe(false);
 
     // 1. 通用角色：toc 與 caption
     const proseDoc = parsePastedText(
@@ -2039,14 +2049,15 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(sceneSsml?.content).toContain('<break time="900ms"/>');
     expect(validateSsmlWellFormed(sceneSsml!.content).valid).toBe(true);
 
-    // 引號對白句套用對白韻律（Chirp 3 無 pitch）且預設 dialogueVoiceName='' 維持主聲線
+    // 引號對白句套用對白韻律（Chirp 3 無 pitch）且預設中英第二聲線為空時維持主聲線
     const dialogueSent = novelDoc.sentences.find((s) => s.text.includes('決定今晚出發'))!;
     const narratorSent = novelDoc.sentences.find((s) => s.text.includes('夜色漸深'))!;
     const chirpSettings = {
       ...DEFAULT_SETTINGS,
       ssmlEnabled: true,
       zhVoiceName: 'cmn-CN-Chirp3-HD-Aoede',
-      dialogueVoiceName: '',
+      zhDialogueVoiceName: '',
+      enDialogueVoiceName: '',
     };
     const defaultDialogue = prepareSentenceSpeech(novelDoc, dialogueSent, chirpSettings);
     expect(defaultDialogue?.voiceName).toBe('cmn-CN-Chirp3-HD-Aoede');
@@ -2055,12 +2066,14 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(defaultDialogue?.content).not.toContain('pitch=');
     expect(validateSsmlWellFormed(defaultDialogue!.content).valid).toBe(true);
 
-    // 設定第二聲線時，對白句自動改用 dialogueVoiceName、敘述句維持主聲線
+    // 設定中文與英文第二聲線時，中／英對白句各自切換對應第二聲線、敘述句維持主聲線
     const dualVoiceSettings = {
       ...DEFAULT_SETTINGS,
       ssmlEnabled: true,
       zhVoiceName: 'cmn-TW-Wavenet-A',
-      dialogueVoiceName: 'cmn-CN-Chirp3-HD-Charon',
+      enVoiceName: 'en-US-Wavenet-D',
+      zhDialogueVoiceName: 'cmn-CN-Chirp3-HD-Charon',
+      enDialogueVoiceName: 'en-US-Chirp3-HD-Aoede',
     };
     const dualDialogue = prepareSentenceSpeech(novelDoc, dialogueSent, dualVoiceSettings);
     const dualNarrator = prepareSentenceSpeech(novelDoc, narratorSent, dualVoiceSettings);
@@ -2069,6 +2082,15 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(dualDialogue?.tier).toBe('chirp3_hd');
     expect(dualDialogue?.cacheKeyInput.startsWith('cmn-CN-Chirp3-HD-Charon|')).toBe(true);
     expect(dualNarrator?.voiceName).toBe('cmn-TW-Wavenet-A');
+
+    const enDialoguePrepared = prepareSentenceSpeech(
+      novelDoc,
+      { ...dialogueSent, text: '"Are you ready to leave tonight?"', lang: 'en' },
+      dualVoiceSettings
+    );
+    expect(enDialoguePrepared?.voiceName).toBe('en-US-Chirp3-HD-Aoede');
+    expect(enDialoguePrepared?.languageCode).toBe('en-US');
+    expect(enDialoguePrepared?.tier).toBe('chirp3_hd');
 
     // 4. 經文綱目（bible_outline）：original（序號後 220ms 停頓）、spoken_level（第一大點…）與 讀經：→本篇讀經：
     const outlineDoc = updateDocumentBlocks(

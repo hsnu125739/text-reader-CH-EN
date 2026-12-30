@@ -280,10 +280,13 @@ const TEXT_PROCESSING_OPTION_IDS = [
 /**
  * 合併預設設定並執行版本遷移：
  * - 舊欄位 skipBibleCitations → readingOptions['bible.skipCitations']
+ * - 舊欄位 dialogueVoiceName → 依前綴遷至 zhDialogueVoiceName / enDialogueVoiceName
  * - 已移除之 reading.preset='verses_only' → 'full'
  * - settingsVersion < 2 時一次性將四項朗讀文字處理重設為預設開啟（true）
  */
-export function migrateSettings(saved?: Partial<UserSettings>): UserSettings {
+export function migrateSettings(
+  saved?: Partial<UserSettings> & { dialogueVoiceName?: string }
+): UserSettings {
   const savedVersion = saved?.settingsVersion ?? 1;
   const readingOptions: Record<string, boolean | string> = {
     ...DEFAULT_SETTINGS.readingOptions,
@@ -303,22 +306,46 @@ export function migrateSettings(saved?: Partial<UserSettings>): UserSettings {
       readingOptions[id] = true;
     }
   }
-  return {
+  const legacyDialogue = saved?.dialogueVoiceName?.trim() ?? '';
+  const zhDialogueVoiceName =
+    saved?.zhDialogueVoiceName ??
+    (legacyDialogue && !legacyDialogue.startsWith('en-')
+      ? legacyDialogue
+      : DEFAULT_SETTINGS.zhDialogueVoiceName);
+  const enDialogueVoiceName =
+    saved?.enDialogueVoiceName ??
+    (legacyDialogue && legacyDialogue.startsWith('en-')
+      ? legacyDialogue
+      : DEFAULT_SETTINGS.enDialogueVoiceName);
+
+  const merged: UserSettings & { dialogueVoiceName?: string } = {
     ...DEFAULT_SETTINGS,
     ...saved,
     settingsVersion: CURRENT_SETTINGS_VERSION,
-    dialogueVoiceName: saved?.dialogueVoiceName ?? DEFAULT_SETTINGS.dialogueVoiceName,
+    zhDialogueVoiceName,
+    enDialogueVoiceName,
     skipBibleCitations: Boolean(readingOptions['bible.skipCitations']),
     readingOptions,
     saveSourceLocally: saved?.saveSourceLocally ?? DEFAULT_SETTINGS.saveSourceLocally,
+    templateFingerprintEnabled:
+      saved?.templateFingerprintEnabled ?? DEFAULT_SETTINGS.templateFingerprintEnabled,
   };
+  delete merged.dialogueVoiceName;
+  return merged;
 }
 
 export async function getSettings(): Promise<UserSettings> {
   const db = await getDb();
-  const saved = await db.get('settings', 'user');
+  const saved = (await db.get('settings', 'user')) as
+    | (UserSettings & { dialogueVoiceName?: string })
+    | undefined;
   const migrated = migrateSettings(saved);
-  if (saved && (saved.settingsVersion ?? 1) < CURRENT_SETTINGS_VERSION) {
+  if (
+    saved &&
+    ((saved.settingsVersion ?? 1) < CURRENT_SETTINGS_VERSION ||
+      saved.dialogueVoiceName !== undefined ||
+      saved.templateFingerprintEnabled === undefined)
+  ) {
     await db.put('settings', migrated, 'user');
   }
   return migrated;

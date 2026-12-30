@@ -709,13 +709,38 @@ export function renderSentenceScript(
   };
 }
 
+/** 依句子語系、角色提示狀態與中英雙第二聲線設定決定實際朗讀聲線（單一真相來源） */
+export function resolveSentenceVoiceName(
+  sentence: Pick<SentenceItem, 'text' | 'lang' | 'role'>,
+  profile: Pick<ReadingProfile, 'rolePolicy' | 'hasDialogue'>,
+  settings: Pick<UserSettings, 'zhVoiceName' | 'enVoiceName'> &
+    Partial<Pick<UserSettings, 'zhDialogueVoiceName' | 'enDialogueVoiceName'>>
+): string {
+  const isAnnounce = profile.rolePolicy[sentence.role] === 'announce';
+  if (isAnnounce) return settings.zhVoiceName;
+  if (profile.hasDialogue && isDialogueSentence(sentence.text)) {
+    if (sentence.lang === 'en' && settings.enDialogueVoiceName) {
+      return settings.enDialogueVoiceName;
+    }
+    if (sentence.lang === 'zh' && settings.zhDialogueVoiceName) {
+      return settings.zhDialogueVoiceName;
+    }
+  }
+  return sentence.lang === 'en' ? settings.enVoiceName : settings.zhVoiceName;
+}
+
 /**
  * 渲染整份文件的朗讀稿、總計費字元數與可匯出的純文字稿（不含 SSML 標籤）。
  */
 export function renderDocumentScript(
   doc: Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks' | 'sentences' | 'features'>,
   settings: Pick<UserSettings, 'ssmlEnabled' | 'zhVoiceName' | 'enVoiceName' | 'defaultTier'> &
-    Partial<Pick<UserSettings, 'skipBibleCitations' | 'readingOptions' | 'dialogueVoiceName'>>,
+    Partial<
+      Pick<
+        UserSettings,
+        'skipBibleCitations' | 'readingOptions' | 'zhDialogueVoiceName' | 'enDialogueVoiceName'
+      >
+    >,
   userLexicon?: readonly LexiconEntry[]
 ): DocumentScript {
   const docCtx = getDocOptionContext(doc);
@@ -743,17 +768,7 @@ export function renderDocumentScript(
     if (profile.category === 'slides' && pageNumber !== undefined) {
       prevSlidePage = pageNumber;
     }
-    const isAnnounce = profile.rolePolicy[sentence.role] === 'announce';
-    const useDialogueVoice =
-      !isAnnounce &&
-      profile.hasDialogue &&
-      Boolean(settings.dialogueVoiceName) &&
-      isDialogueSentence(sentence.text);
-    const voiceName = useDialogueVoice
-      ? settings.dialogueVoiceName!
-      : !isAnnounce && sentence.lang === 'en'
-        ? settings.enVoiceName
-        : settings.zhVoiceName;
+    const voiceName = resolveSentenceVoiceName(sentence, profile, settings);
     const tier = inferVoiceTier(voiceName, settings.defaultTier);
     const rendered = renderSentenceScript(sentence, profile, {
       ssmlEnabled: settings.ssmlEnabled,

@@ -549,8 +549,9 @@ export interface ApiError {
 | **經文綱目** | `bible_outline` | 基督徒聚會／特會信息綱目類別（含聽抄混合綱目）。於閱讀頁以 `<fieldset>` 呈現「經文綱目專屬」控制群組。 |
 | **附經文** | `role.verse` | 經文綱目或含經文區塊文件專屬；控制縮排附經文區塊的朗讀方式：`照唸`、`降速柔和`、`略過`（速覽模式下停用）。 |
 | **行內出處** | `bible.skipCitations` | 經文綱目或含 `bible_refs` 特徵文件專屬；僅處理括號內經文出處（如 `（羅五12）`），`照唸` 或 `略過`（連同括號省略）；括號外與縮排附經文出處維持照唸（速覽模式下停用）。 |
-| **朗讀文字處理** | `prose.dialogueProsody`、`speech.normalize`、`speech.lexicon`、`bible.expandRefs` | 全域預設開啟，集中於設定抽屜「朗讀文字處理」區（附「已自訂」標示與「恢復預設」）。 |
-| **進階：各角色朗讀** | `role.caption`、`role.footnote`、`role.code`、`role.sidenote`、`role.meta` | 全域偏好，集中於設定抽屜「進階：各角色朗讀」區（於「完整」朗讀範圍下套用）。 |
+| **朗讀文字處理** | `ssmlEnabled`、`prose.dialogueProsody`、`speech.normalize`、`speech.lexicon`、`bible.expandRefs` | 全域預設開啟，集中於設定抽屜「進階設定 → 朗讀文字處理」（附「已自訂」標示與「恢復預設」）。 |
+| **各角色朗讀** | `role.caption`、`role.footnote`、`role.code`、`role.sidenote`、`role.meta` | 全域偏好，集中於設定抽屜「進階設定 → 各角色朗讀」（於「完整」朗讀範圍下套用）。 |
+| **本機儲存與管理** | `saveSourceLocally`、`templateFingerprintEnabled`、`audioCache`、`lexicon` | 集中於設定抽屜「進階設定 → 本機儲存與管理」，其中「範本指紋管理」與「發音詞典管理」另開獨立置中彈窗操作。 |
 | **待確認** | `ai_rule_disagree`、`none_answer`、`heading_too_long`、`outline_sequence_break` | 僅顯示於編輯模式（閱讀頁不顯示），分為**AI 判斷**（不一致且信心不足／AI 無法確定）與**結構異常**（標題過長／編號跳號）兩類；提示框採 sticky 固定於頂部操作列下方，預覽文字可點擊捲動跳轉。 |
 
 ### 9.4 PWA 與鎖屏控制

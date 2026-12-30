@@ -270,11 +270,13 @@ export interface UserSettings {
   defaultTier: VoiceTier;
   zhVoiceName: string;
   enVoiceName: string;
-  /** 對話第二聲線名稱（空字串表示無第二聲線，由 P8 接線） */
-  dialogueVoiceName: string;
+  /** 中文對話第二聲線名稱（空字串表示無第二聲線） */
+  zhDialogueVoiceName: string;
+  /** 英文對話第二聲線名稱（空字串表示無第二聲線） */
+  enDialogueVoiceName: string;
   mixedLangMode: MixedLangMode;
   ssmlEnabled: boolean;
-  /** 統合 AI 智慧整理開關（Gemini Decision 2 自動類別判定 + 手動區塊分類；關閉後僅套用通用規則） */
+  /** 統合 AI 智慧整理開關（Gemini Decision 2 自動類別判定 + 編輯頁自動區塊分類；關閉後僅套用通用規則） */
   aiAssistEnabled: boolean;
   /** 匯入 PDF 時針對每一頁獨立判定互斥類別（適用於多類別合併的複雜文件） */
   perPageClassify: boolean;
@@ -284,6 +286,8 @@ export interface UserSettings {
   readingOptions: Record<string, boolean | string>;
   /** 匯入時預設於本機 IndexedDB 保存原始檔（供後續切換類別或新版管線完整重跑） */
   saveSourceLocally: boolean;
+  /** 匯入時自動建立與套用本機範本指紋（連續兩次無人改判分類後生效） */
+  templateFingerprintEnabled: boolean;
   /** 前端即時播放倍速（0.75 ~ 2.0，不重耗 TTS 額度） */
   playbackRate: number;
   prefetchCount: number;
@@ -367,7 +371,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   defaultTier: 'wavenet',
   zhVoiceName: 'cmn-TW-Wavenet-A',
   enVoiceName: 'en-US-Wavenet-D',
-  dialogueVoiceName: '',
+  zhDialogueVoiceName: '',
+  enDialogueVoiceName: '',
   mixedLangMode: 'auto_per_sentence',
   ssmlEnabled: true,
   aiAssistEnabled: true,
@@ -382,6 +387,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     'speech.lexicon': true,
   },
   saveSourceLocally: true,
+  templateFingerprintEnabled: true,
   playbackRate: 1.0,
   prefetchCount: 2,
   cacheLimitBytes: 209_715_200,

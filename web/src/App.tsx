@@ -290,6 +290,7 @@ export function App() {
     await saveDocument(docToSave);
     setDocs((prev) => [docToSave, ...prev.filter((d) => d.id !== docToSave.id)]);
     if (
+      settings.templateFingerprintEnabled &&
       docToSave.fingerprintSignature &&
       (docToSave.categorySource === 'ai' || docToSave.categorySource === 'fingerprint')
     ) {
@@ -572,6 +573,7 @@ export function App() {
           theme={settings.theme}
           aiAssistEnabled={settings.aiAssistEnabled}
           perPageClassify={settings.perPageClassify}
+          templateFingerprintEnabled={settings.templateFingerprintEnabled}
           mixedLangMode={settings.mixedLangMode}
           onToggleTheme={() =>
             handleSettingsChange({
