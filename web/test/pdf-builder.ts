@@ -20,6 +20,8 @@ export interface PdfPageSpec {
   width?: number;
   height?: number;
   ops: PdfTextDrawOp[];
+  /** 選用直線路徑（供測試 opList 水平／垂直分隔線切頁） */
+  lines?: { x1: number; y1: number; x2: number; y2: number }[];
 }
 
 function escapePdfLiteral(str: string): string {
@@ -178,6 +180,10 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
           `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm (${escapePdfLiteral(op.text)}) Tj ET`
         );
       }
+    }
+
+    for (const ln of page.lines ?? []) {
+      cmds.push(`${ln.x1} ${ln.y1} m ${ln.x2} ${ln.y2} l S`);
     }
 
     const stream = cmds.join('\n');

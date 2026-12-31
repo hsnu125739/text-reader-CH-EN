@@ -1370,4 +1370,130 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const leftBody = active.find((b) => b.text.includes('overfitting'));
     expect(leftBody?.text).not.toContain('Introduction');
   });
+
+  it('Recursive XY-Cut：垂直分隔線切開右導言與左雙層直排，並維持右→左、上→下順序', async () => {
+    const addCol = (
+      ops: PdfTextDrawOp[],
+      text: string,
+      x: number,
+      startY: number,
+      step: number,
+      fontSize: number
+    ) => {
+      Array.from(text).forEach((ch, idx) => {
+        ops.push({ text: ch, x, y: startY - idx * step, fontSize, font: 'cjk' });
+      });
+    };
+
+    const ops: PdfTextDrawOp[] = [];
+    // 右欄導言（跨全高，位於垂直分隔線 x=360 右側）
+    addCol(ops, '右欄導言總述本期信息主旨與背景', 500, 760, 20, 16);
+    addCol(ops, '幫助讀者進入基督之豐富的異象。', 470, 760, 20, 16);
+    // 左側上半直排
+    addCol(ops, '左上第一欄講述美地的豫表意義', 310, 760, 18, 16);
+    addCol(ops, '左上第二欄說明流奶與蜜之地。', 280, 760, 18, 16);
+    // 左側下半直排
+    addCol(ops, '左下第一欄接著論到應許之祝福', 310, 380, 18, 16);
+    addCol(ops, '左下第二欄解釋那靈作我們享受。', 280, 380, 18, 16);
+
+    const doc = await parsePdfFile(
+      buildPdfBytes([
+        {
+          ops,
+          lines: [{ x1: 360, y1: 80, x2: 360, y2: 780 }],
+        },
+      ]),
+      'xy-cut-divider.pdf',
+      undefined,
+      { category: 'prose', layoutDirection: 'vertical' }
+    );
+    const active = doc.blocks.filter((b) => !b.skipped);
+    const joined = active.map((b) => b.text).join('');
+    expect(joined.indexOf('右欄導言')).toBeGreaterThanOrEqual(0);
+    expect(joined.indexOf('右欄導言')).toBeLessThan(joined.indexOf('左上第一欄'));
+    expect(joined.indexOf('左上第二欄')).toBeLessThan(joined.indexOf('左下第一欄'));
+    expect([...new Set(active.map((b) => b.subPage))]).toEqual([0, 1, 2]);
+  });
+
+  it('直排多欄共同斷層：單欄小標凸起吃掉全寬空白溝時，仍能切開上下兩層直排', async () => {
+    const addCol = (
+      ops: PdfTextDrawOp[],
+      text: string,
+      x: number,
+      startY: number,
+      step: number,
+      fontSize: number
+    ) => {
+      Array.from(text).forEach((ch, idx) => {
+        ops.push({ text: ch, x, y: startY - idx * step, fontSize, font: 'cjk' });
+      });
+    };
+
+    const ops: PdfTextDrawOp[] = [];
+    // 四欄上下兩層直排，y=500..470 本有共同斷層，但第 2 欄凸起跨過該斷層
+    addCol(ops, '上層甲欄講述第一個重要真理', 500, 760, 18, 16);
+    addCol(ops, '上層乙欄小標凸起延伸跨進中段文字區', 470, 760, 18, 16);
+    addCol(ops, '上層丙欄繼續說明生命的供應', 440, 760, 18, 16);
+    addCol(ops, '上層丁欄總結上半頁信息重點。', 410, 760, 18, 16);
+
+    addCol(ops, '下層甲欄開始第二段的交通。', 500, 420, 18, 16);
+    addCol(ops, '下層丙欄接著闡明聖經啟示。', 440, 420, 18, 16);
+    addCol(ops, '下層丁欄呼籲操練活在靈裏。', 410, 420, 18, 16);
+
+    const doc = await parsePdfFile(
+      buildPdfBytes([{ ops }]),
+      'multi-col-gap.pdf',
+      undefined,
+      { category: 'prose', layoutDirection: 'vertical' }
+    );
+    const active = doc.blocks.filter((b) => !b.skipped);
+    const joined = active.map((b) => b.text).join('');
+    expect(joined.indexOf('上層甲欄')).toBeLessThan(joined.indexOf('上層丁欄'));
+    expect(joined.indexOf('上層丁欄')).toBeLessThan(joined.indexOf('下層甲欄'));
+    expect(joined.indexOf('下層甲欄')).toBeLessThan(joined.indexOf('下層丁欄'));
+    expect([...new Set(active.map((b) => b.subPage))]).toEqual([0, 1]);
+  });
+
+  it('跨頁延續性重排：僅在同實體頁內將樣式相容的延續子頁提前相接，並將不相關方框延後', async () => {
+    const addCol = (
+      ops: PdfTextDrawOp[],
+      text: string,
+      x: number,
+      startY: number,
+      step: number,
+      fontSize: number
+    ) => {
+      Array.from(text).forEach((ch, idx) => {
+        ops.push({ text: ch, x, y: startY - idx * step, fontSize, font: 'cjk' });
+      });
+    };
+
+    // 第 1 頁末段未完句（無句號結尾），直排 16pt
+    const p1Ops: PdfTextDrawOp[] = [];
+    addCol(p1Ops, '前一頁結尾的句子尚未說完這裏先停在半途等待下頁', 500, 760, 18, 16);
+
+    // 第 2 頁：上半為橫排獨立方框（3 行確保高度 >= 8%，預設位置在前），下半為直排 16pt 正文延續（應被提前至 sp=0）
+    const p2Ops: PdfTextDrawOp[] = [
+      { text: '這是一個獨立的橫排補充方框內容與前頁無關應延後。', x: 90, y: 720, fontSize: 16, font: 'cjk' },
+      { text: '第二行補充說明文字用來確認跨頁延續性僅在頁內重排。', x: 90, y: 690, fontSize: 16, font: 'cjk' },
+      { text: '第三行補充說明文字讓方框達到標準子頁高度門檻以上。', x: 90, y: 660, fontSize: 16, font: 'cjk' },
+    ];
+    addCol(p2Ops, '這一段直排正文承接前一頁尚未完成的長句繼續說明', 500, 420, 18, 16);
+    addCol(p2Ops, '直排第二欄把整句真理清楚交代完畢。', 470, 420, 18, 16);
+
+    const doc = await parsePdfFile(
+      buildPdfBytes([{ ops: p1Ops }, { ops: p2Ops }]),
+      'continuity-reorder.pdf',
+      undefined,
+      { category: 'prose', layoutDirection: 'vertical' }
+    );
+    const active = doc.blocks.filter((b) => !b.skipped);
+    const fullText = active.map((b) => b.text).join('');
+    // 跨頁延續子頁已被提前到獨立橫排方框之前
+    expect(fullText.indexOf('承接前一頁')).toBeGreaterThanOrEqual(0);
+    expect(fullText.indexOf('承接前一頁')).toBeLessThan(fullText.indexOf('獨立的橫排補充方框'));
+    const boxBlock = active.find((b) => b.text.includes('獨立的橫排補充方框'));
+    expect(boxBlock?.pageNumber).toBe(2);
+    expect(boxBlock?.subPage).toBe(1);
+  });
 });

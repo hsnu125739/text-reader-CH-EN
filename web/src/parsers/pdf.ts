@@ -307,11 +307,20 @@ interface RawGlyph {
   color?: string;
 }
 
+interface DividerLine {
+  orientation: 'h' | 'v';
+  /** 橫線為 Y 座標，直線為 X 座標 */
+  pos: number;
+  start: number;
+  end: number;
+}
+
 interface PageData {
   pageNumber: number;
   width: number;
   height: number;
   items: RawGlyph[];
+  dividers?: DividerLine[];
 }
 
 interface PageLine {
@@ -394,51 +403,150 @@ function rgbArgsToHex(args: unknown[] | undefined): string | undefined {
   return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
 }
 
+function mulMatrix(ctm: readonly number[], m: readonly number[]): number[] {
+  return [
+    m[0] * ctm[0] + m[1] * ctm[2],
+    m[0] * ctm[1] + m[1] * ctm[3],
+    m[2] * ctm[0] + m[3] * ctm[2],
+    m[2] * ctm[1] + m[3] * ctm[3],
+    m[4] * ctm[0] + m[5] * ctm[2] + ctm[4],
+    m[4] * ctm[1] + m[5] * ctm[3] + ctm[5],
+  ];
+}
+
+function applyMatrix(ctm: readonly number[], x: number, y: number): [number, number] {
+  return [
+    x * ctm[0] + y * ctm[2] + ctm[4],
+    x * ctm[1] + y * ctm[3] + ctm[5],
+  ];
+}
+
 /**
- * 單次掃描 operatorList，同時追蹤 Fake Bold（Tr = 2）與文字填色（setFillRGBColor）。
- * 若整頁未出現 Tr = 2 也未出現非黑色文字填色，直接回傳 null 保持零額外開銷。
+ * 單次掃描 operatorList，同時追蹤 Fake Bold（Tr = 2）、文字填色（setFillRGBColor）與純水平／垂直分隔線（constructPath）。
  */
 function extractTextOpStyles(
   opList: { fnArray: number[]; argsArray: unknown[] },
   ops: PdfjsModule['OPS']
-): { fakeBold: boolean[] | null; colors: (string | undefined)[] | null } {
+): {
+  fakeBold: boolean[] | null;
+  colors: (string | undefined)[] | null;
+  dividers: DividerLine[];
+} {
   let hasFakeBold = false;
   let hasNonBlackColor = false;
+  let hasPaths = false;
   for (let i = 0; i < opList.fnArray.length; i++) {
     const fn = opList.fnArray[i];
     if (fn === ops.setTextRenderingMode && (opList.argsArray[i] as unknown[])?.[0] === 2) {
       hasFakeBold = true;
     } else if (fn === ops.setFillRGBColor && rgbArgsToHex(opList.argsArray[i] as unknown[])) {
       hasNonBlackColor = true;
+    } else if (fn === ops.constructPath) {
+      hasPaths = true;
     }
-    if (hasFakeBold && hasNonBlackColor) break;
+    if (hasFakeBold && hasNonBlackColor && hasPaths) break;
   }
-  if (!hasFakeBold && !hasNonBlackColor) return { fakeBold: null, colors: null };
+  if (!hasFakeBold && !hasNonBlackColor && !hasPaths) {
+    return { fakeBold: null, colors: null, dividers: [] };
+  }
 
   const fakeBold: boolean[] | null = hasFakeBold ? [] : null;
   const colors: (string | undefined)[] | null = hasNonBlackColor ? [] : null;
-  const stateStack: { tr: number; color: string | undefined }[] = [];
+  const dividers: DividerLine[] = [];
+  const stateStack: { tr: number; color: string | undefined; ctm: number[] }[] = [];
   let tr = 0;
   let color: string | undefined;
+  let ctm: number[] = [1, 0, 0, 1, 0, 0];
+
+  const pushSegment = (x1: number, y1: number, x2: number, y2: number) => {
+    const [tx1, ty1] = applyMatrix(ctm, x1, y1);
+    const [tx2, ty2] = applyMatrix(ctm, x2, y2);
+    const dx = Math.abs(tx2 - tx1);
+    const dy = Math.abs(ty2 - ty1);
+    if (dy <= 2 && dx >= 40) {
+      dividers.push({
+        orientation: 'h',
+        pos: (ty1 + ty2) / 2,
+        start: Math.min(tx1, tx2),
+        end: Math.max(tx1, tx2),
+      });
+    } else if (dx <= 2 && dy >= 40) {
+      dividers.push({
+        orientation: 'v',
+        pos: (tx1 + tx2) / 2,
+        start: Math.min(ty1, ty2),
+        end: Math.max(ty1, ty2),
+      });
+    }
+  };
 
   for (let i = 0; i < opList.fnArray.length; i++) {
     const fn = opList.fnArray[i];
     const args = opList.argsArray[i] as unknown[];
     if (fn === ops.save) {
-      stateStack.push({ tr, color });
+      stateStack.push({ tr, color, ctm });
     } else if (fn === ops.restore) {
       const prev = stateStack.pop();
       tr = prev?.tr ?? 0;
       color = prev?.color;
+      ctm = prev?.ctm ?? [1, 0, 0, 1, 0, 0];
+    } else if (fn === ops.transform && Array.isArray(args) && args.length >= 6) {
+      ctm = mulMatrix(ctm, args as number[]);
     } else if (fn === ops.setTextRenderingMode && typeof args?.[0] === 'number') {
       tr = args[0];
     } else if (fn === ops.setFillRGBColor) {
       color = rgbArgsToHex(args);
+    } else if (hasPaths && fn === ops.constructPath && Array.isArray(args)) {
+      const subOps = args[0] as number[] | undefined;
+      const coords = args[1] as ArrayLike<number> | undefined;
+      if (!subOps || !coords) continue;
+      // 僅處理直線與矩形（跳過含曲線的圖示／QR／字形路徑）
+      const straightOnly = subOps.every(
+        (op) =>
+          op === ops.moveTo ||
+          op === ops.lineTo ||
+          op === ops.closePath ||
+          op === ops.rectangle
+      );
+      if (!straightOnly) continue;
+      let ci = 0;
+      let curX = 0;
+      let curY = 0;
+      let startX = 0;
+      let startY = 0;
+      for (const op of subOps) {
+        if (op === ops.moveTo && ci + 1 < coords.length) {
+          curX = coords[ci++];
+          curY = coords[ci++];
+          startX = curX;
+          startY = curY;
+        } else if (op === ops.lineTo && ci + 1 < coords.length) {
+          const nx = coords[ci++];
+          const ny = coords[ci++];
+          pushSegment(curX, curY, nx, ny);
+          curX = nx;
+          curY = ny;
+        } else if (op === ops.closePath) {
+          pushSegment(curX, curY, startX, startY);
+          curX = startX;
+          curY = startY;
+        } else if (op === ops.rectangle && ci + 3 < coords.length) {
+          const rx = coords[ci++];
+          const ry = coords[ci++];
+          const rw = coords[ci++];
+          const rh = coords[ci++];
+          pushSegment(rx, ry, rx + rw, ry);
+          pushSegment(rx, ry + rh, rx + rw, ry + rh);
+          pushSegment(rx, ry, rx, ry + rh);
+          pushSegment(rx + rw, ry, rx + rw, ry + rh);
+        }
+      }
     } else if (
-      fn === ops.showText ||
-      fn === ops.showSpacedText ||
-      fn === ops.nextLineShowText ||
-      fn === ops.nextLineSetSpacingShowText
+      (fakeBold || colors) &&
+      (fn === ops.showText ||
+        fn === ops.showSpacedText ||
+        fn === ops.nextLineShowText ||
+        fn === ops.nextLineSetSpacingShowText)
     ) {
       const glyphs = args?.[0];
       if (!Array.isArray(glyphs)) continue;
@@ -454,7 +562,20 @@ function extractTextOpStyles(
       }
     }
   }
-  return { fakeBold, colors };
+
+  // 去重重疊線段（如填色方框繪製兩次同邊）
+  const deduped: DividerLine[] = [];
+  for (const d of dividers) {
+    const dup = deduped.some(
+      (e) =>
+        e.orientation === d.orientation &&
+        Math.abs(e.pos - d.pos) <= 2 &&
+        Math.abs(e.start - d.start) <= 4 &&
+        Math.abs(e.end - d.end) <= 4
+    );
+    if (!dup) deduped.push(d);
+  }
+  return { fakeBold, colors, dividers: deduped };
 }
 
 function pickDominantFontFamily(
@@ -746,8 +867,86 @@ interface VirtualPageSplitResult {
 }
 
 /**
- * 偵測貫穿全寬的水平空白溝（Y 軸投影），將雙層直排頁或「上橫下直」混排頁切為虛擬子頁。
- * 實體頁頂／底 10% 偏小頁眉頁腳先行保留，不納入切頁投影以維持跨頁去噪與奇偶頁碼遞增。
+ * 偵測直排區域內「多欄共同出現」的水平斷層（解決雙層直排頁因個別小標凸起吃掉全寬空白溝而漏切的問題）。
+ */
+function findVerticalMultiColYCut(
+  items: readonly RawGlyph[],
+  medianFs: number,
+  regionHeight: number
+): number | null {
+  const xTol = 0.6 * medianFs;
+  const cols: { centerX: number; items: RawGlyph[] }[] = [];
+  for (const it of items) {
+    let target = cols.find((c) => Math.abs(c.centerX - it.x) <= xTol);
+    if (!target) {
+      target = { centerX: it.x, items: [] };
+      cols.push(target);
+    }
+    target.items.push(it);
+    target.centerX = target.items.reduce((s, g) => s + g.x, 0) / target.items.length;
+  }
+  const multiCols = cols.filter((c) => c.items.length >= 4);
+  if (multiCols.length < 3) return null;
+
+  const minColGap = Math.max(medianFs * 0.45, 7);
+  const gapHits: { midY: number; colIdx: number }[] = [];
+  for (let cIdx = 0; cIdx < multiCols.length; cIdx++) {
+    const sorted = [...multiCols[cIdx].items].sort((a, b) => b.y - a.y);
+    for (let i = 1; i < sorted.length; i++) {
+      const upperBottom = sorted[i - 1].y;
+      const lowerTop = sorted[i].y + Math.max(sorted[i].fontSize, 1);
+      const gap = upperBottom - lowerTop;
+      if (gap >= minColGap) {
+        gapHits.push({ midY: (upperBottom + lowerTop) / 2, colIdx: cIdx });
+      }
+    }
+  }
+  if (gapHits.length < 3) return null;
+
+  // 群聚相近 Y 座標的欄內斷層（容差 24pt，涵蓋個別小標凸起偏移）
+  gapHits.sort((a, b) => a.midY - b.midY);
+  let bestMidYs: number[] = [];
+  let bestColCount = 0;
+  let curMidYs: number[] = [gapHits[0].midY];
+  let curCols = new Set<number>([gapHits[0].colIdx]);
+  for (let i = 1; i <= gapHits.length; i++) {
+    if (
+      i < gapHits.length &&
+      gapHits[i].midY - curMidYs[curMidYs.length - 1] <= Math.max(medianFs * 1.4, 24)
+    ) {
+      curMidYs.push(gapHits[i].midY);
+      curCols.add(gapHits[i].colIdx);
+    } else {
+      if (curCols.size > bestColCount) {
+        bestColCount = curCols.size;
+        bestMidYs = curMidYs;
+      }
+      if (i < gapHits.length) {
+        curMidYs = [gapHits[i].midY];
+        curCols = new Set<number>([gapHits[i].colIdx]);
+      }
+    }
+  }
+
+  if (bestColCount < Math.max(3, Math.ceil(multiCols.length * 0.6))) {
+    return null;
+  }
+  const cutY = median(bestMidYs);
+  const topCount = items.filter((it) => it.y + it.fontSize * 0.5 >= cutY).length;
+  const botCount = items.length - topCount;
+  if (topCount < 15 || botCount < 15) return null;
+  const minY = Math.min(...items.map((it) => it.y));
+  const maxY = Math.max(...items.map((it) => it.y + Math.max(it.fontSize, 1)));
+  if (maxY - cutY < regionHeight * 0.1 || cutY - minY < regionHeight * 0.1) return null;
+  return cutY;
+}
+
+/**
+ * Recursive XY-Cut 遞迴矩形切頁：
+ * 1. 先依實體頁 height 隔離頁眉頁腳（極端上下 6% 或頂／底 10% 偏小／獨立頁碼），維持跨頁去噪與奇偶頁碼。
+ * 2. 優先以 opList 水平／垂直分隔線切開（右導言｜左正文、左橫方框｜右直正文、上橫導言—下直正文），
+ *    再以全寬 Y 軸空白溝與直排多欄共同斷層（抗小標凸起）切開雙層直排頁。
+ * 3. 嚴格依切割樹輸出順序（橫切：上→下；直切：直排右→左、橫排左→右），各葉節點正規化座標後各自判定方向。
  */
 function splitPageIntoRegions(
   page: PageData,
@@ -768,11 +967,15 @@ function splitPageIntoRegions(
 
   for (const item of page.items) {
     const band = getBand(item.y, page.height);
+    const isExtremeMargin =
+      (item.y >= page.height * 0.94 || item.y <= page.height * 0.06) &&
+      item.fontSize < medianFs * 0.95;
     const isSmallMargin =
-      (band === 'top' || band === 'bottom') &&
-      (isStandalonePageNumber(item.str, band) || item.fontSize <= medianFs * 0.85);
+      isExtremeMargin ||
+      ((band === 'top' || band === 'bottom') &&
+        (isStandalonePageNumber(item.str, band) || item.fontSize <= medianFs * 0.85));
     if (isSmallMargin) {
-      if (band === 'top') topMarginItems.push(item);
+      if (item.y >= page.height * 0.5) topMarginItems.push(item);
       else bottomMarginItems.push(item);
     } else {
       bodyItems.push(item);
@@ -781,104 +984,205 @@ function splitPageIntoRegions(
 
   if (bodyItems.length < 20 || countEffectiveChars(bodyItems) < 40) return singleResult;
 
-  // 建立 Y 軸佔用區間（升冪）
-  const intervals = bodyItems
-    .map((it) => [it.y, it.y + Math.max(it.fontSize, 1)] as [number, number])
-    .sort((a, b) => a[0] - b[0]);
-  const merged: [number, number][] = [];
-  for (const [lo, hi] of intervals) {
-    if (merged.length === 0 || lo > merged[merged.length - 1][1]) {
-      merged.push([lo, hi]);
-    } else {
-      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], hi);
-    }
-  }
-
-  const minGutter = Math.max(medianFs * 1.2, page.height * 0.025);
-  const splitYs: number[] = [];
-  for (let i = 1; i < merged.length; i++) {
-    const lo = merged[i - 1][1];
-    const hi = merged[i][0];
-    if (hi - lo >= minGutter) {
-      splitYs.push((lo + hi) / 2);
-    }
-  }
-  if (splitYs.length === 0) return singleResult;
-
-  // 依候選切線從上到下分組
-  const bounds: [number, number][] = [];
-  const cutsDesc = [...splitYs].sort((a, b) => b - a);
-  const bodyMinY = merged[0][0];
-  const bodyMaxY = merged[merged.length - 1][1];
-  let upper = bodyMaxY + 1;
-  for (const cut of cutsDesc) {
-    bounds.push([cut, upper]);
-    upper = cut;
-  }
-  bounds.push([bodyMinY - 1, upper]);
-
-  const groups: { items: RawGlyph[]; yLo: number; yHi: number }[] = bounds
-    .map(([lo, hi]) => {
-      const grp = bodyItems.filter((it) => {
-        const cy = it.y + Math.max(it.fontSize, 1) * 0.5;
-        return cy >= lo && cy < hi;
-      });
-      if (grp.length === 0) return null;
-      return {
-        items: grp,
-        yLo: Math.min(...grp.map((it) => it.y)),
-        yHi: Math.max(...grp.map((it) => it.y + Math.max(it.fontSize, 1))),
-      };
-    })
-    .filter((g): g is { items: RawGlyph[]; yLo: number; yHi: number } => g !== null);
-
-  if (groups.length < 2) return singleResult;
-
-  // 合併過矮或純頁碼的薄帶（例如直排目錄標題與頁碼之間的留白，或頂部獨立大標題）
-  const minRegionHeight = page.height * 0.08;
+  const pageDividers = page.dividers ?? [];
   const isPurePageNumGroup = (items: RawGlyph[]): boolean =>
     items.every((it) => PURE_PAGE_NUM_TOKEN_RE.test(it.str.replace(/\s+/g, '')));
 
-  let changed = true;
-  while (changed && groups.length > 1) {
-    changed = false;
-    for (let i = 0; i < groups.length; i++) {
-      const g = groups[i];
-      const h = g.yHi - g.yLo;
-      const pureNum = isPurePageNumGroup(g.items);
-      if (h < minRegionHeight || pureNum || countEffectiveChars(g.items) < 15) {
-        let mergeInto: number;
-        if (i === 0) mergeInto = 1;
-        else if (i === groups.length - 1) mergeInto = i - 1;
-        else if (pureNum) mergeInto = i - 1; // 目錄頁碼一定屬於上方標題
-        else {
-          const gapUp = groups[i - 1].yLo - g.yHi;
-          const gapDown = g.yLo - groups[i + 1].yHi;
-          mergeInto = gapUp <= gapDown ? i - 1 : i + 1;
+  let usedVerticalDivider = false;
+  const cutNode = (items: RawGlyph[], depth: number): RawGlyph[][] => {
+    if (countEffectiveChars(items) < 30 || depth >= 5) {
+      return [items];
+    }
+    const minX = Math.min(...items.map((it) => it.x));
+    const maxX = Math.max(...items.map((it) => it.x + it.width));
+    const minY = Math.min(...items.map((it) => it.y));
+    const maxY = Math.max(...items.map((it) => it.y + Math.max(it.fontSize, 1)));
+    const regW = maxX - minX;
+    const regH = maxY - minY;
+    const regFs = median(items.map((it) => it.fontSize)) || medianFs;
+
+    const trySplitPair = (
+      axis: 'h' | 'v',
+      pos: number,
+      allowPureNum = false
+    ): [RawGlyph[], RawGlyph[]] | null => {
+      const first: RawGlyph[] = [];
+      const second: RawGlyph[] = [];
+      for (const it of items) {
+        if (axis === 'h') {
+          const cy = it.y + Math.max(it.fontSize, 1) * 0.5;
+          if (cy >= pos) first.push(it);
+          else second.push(it);
+        } else {
+          const cx = it.x + it.width * 0.5;
+          if (cx < pos) first.push(it);
+          else second.push(it);
         }
-        const target = groups[mergeInto];
-        target.items = [...target.items, ...g.items];
-        target.yLo = Math.min(target.yLo, g.yLo);
-        target.yHi = Math.max(target.yHi, g.yHi);
-        groups.splice(i, 1);
-        changed = true;
-        break;
+      }
+      if (countEffectiveChars(first) < 15 || countEffectiveChars(second) < 15) return null;
+      if (!allowPureNum && (isPurePageNumGroup(first) || isPurePageNumGroup(second))) return null;
+      const firstH =
+        Math.max(...first.map((i) => i.y + i.fontSize)) - Math.min(...first.map((i) => i.y));
+      const secondH =
+        Math.max(...second.map((i) => i.y + i.fontSize)) - Math.min(...second.map((i) => i.y));
+      if (axis === 'h' && (firstH < regFs * 2 || secondH < regFs * 2)) return null;
+      return axis === 'h'
+        ? [first, second] // 上 → 下
+        : docLayout === 'vertical'
+          ? [second, first] // 直排：右 → 左
+          : [first, second]; // 橫排：左 → 右
+    };
+
+    // 1. 優先以 opList 垂直分隔線切開（如直排右導言｜左正文、左橫方框｜右直正文）
+    let bestVDiv: { pos: number; score: number } | null = null;
+    for (const d of pageDividers) {
+      if (d.orientation !== 'v') continue;
+      if (d.pos <= minX + regFs * 2 || d.pos >= maxX - regFs * 2) continue;
+      const overlap = Math.min(d.end, maxY) - Math.max(d.start, minY);
+      if (overlap < regH * 0.55) continue;
+      const pair = trySplitPair('v', d.pos);
+      if (!pair) continue;
+      const balance = Math.min(pair[0].length, pair[1].length);
+      const score = overlap * 10 + balance;
+      if (!bestVDiv || score > bestVDiv.score) bestVDiv = { pos: d.pos, score };
+    }
+    if (bestVDiv) {
+      const pair = trySplitPair('v', bestVDiv.pos)!;
+      usedVerticalDivider = true;
+      return [...cutNode(pair[0], depth + 1), ...cutNode(pair[1], depth + 1)];
+    }
+
+    // 2. 次優先以 opList 水平分隔線切開（如上橫導言—下直正文、上直正文—下橫方框）
+    let bestHDiv: { pos: number; score: number } | null = null;
+    for (const d of pageDividers) {
+      if (d.orientation !== 'h') continue;
+      if (d.pos <= minY + regFs * 2 || d.pos >= maxY - regFs * 2) continue;
+      const overlap = Math.min(d.end, maxX) - Math.max(d.start, minX);
+      if (overlap < regW * 0.55) continue;
+      const pair = trySplitPair('h', d.pos);
+      if (!pair) continue;
+      if (docLayout === 'horizontal') {
+        const l0 = detectRegionLayout({ pageNumber: page.pageNumber, width: regW, height: regH, items: pair[0] }, docLayout);
+        const l1 = detectRegionLayout({ pageNumber: page.pageNumber, width: regW, height: regH, items: pair[1] }, docLayout);
+        if (l0 === l1) continue; // 橫排文件不依一般分隔線／譜線／底線誤切同向內容
+      }
+      const balance = Math.min(pair[0].length, pair[1].length);
+      const score = overlap * 10 + balance;
+      if (!bestHDiv || score > bestHDiv.score) bestHDiv = { pos: d.pos, score };
+    }
+    if (bestHDiv) {
+      const pair = trySplitPair('h', bestHDiv.pos)!;
+      return [...cutNode(pair[0], depth + 1), ...cutNode(pair[1], depth + 1)];
+    }
+
+    // 3. 全寬 Y 軸空白溝偵測（雙層直排與無分隔線之上橫下直混排）
+    const intervals = items
+      .map((it) => [it.y, it.y + Math.max(it.fontSize, 1)] as [number, number])
+      .sort((a, b) => a[0] - b[0]);
+    const merged: [number, number][] = [];
+    for (const [lo, hi] of intervals) {
+      if (merged.length === 0 || lo > merged[merged.length - 1][1]) {
+        merged.push([lo, hi]);
+      } else {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], hi);
       }
     }
+    const minGutter = Math.max(regFs * 1.2, page.height * 0.025);
+    let bestGap: { pos: number; size: number } | null = null;
+    for (let i = 1; i < merged.length; i++) {
+      const lo = merged[i - 1][1];
+      const hi = merged[i][0];
+      const size = hi - lo;
+      if (size < minGutter) continue;
+      const pos = (lo + hi) / 2;
+      const pair = trySplitPair('h', pos);
+      if (!pair) continue;
+      const topH = Math.max(...pair[0].map((it) => it.y + it.fontSize)) - Math.min(...pair[0].map((it) => it.y));
+      const botH = Math.max(...pair[1].map((it) => it.y + it.fontSize)) - Math.min(...pair[1].map((it) => it.y));
+      if (topH < page.height * 0.08 || botH < page.height * 0.08) continue;
+      if (!bestGap || size > bestGap.size) bestGap = { pos, size };
+    }
+    if (bestGap) {
+      const pair = trySplitPair('h', bestGap.pos)!;
+      const l0 = detectRegionLayout({ pageNumber: page.pageNumber, width: page.width, height: regH, items: pair[0] }, docLayout);
+      const l1 = detectRegionLayout({ pageNumber: page.pageNumber, width: page.width, height: regH, items: pair[1] }, docLayout);
+      // 橫排文件若上下皆為橫排，視為一般段落間距，不切頁
+      if (docLayout === 'vertical' || l0 !== l1) {
+        return [...cutNode(pair[0], depth + 1), ...cutNode(pair[1], depth + 1)];
+      }
+    }
+
+    // 4. 直排多欄共同斷層（解決個別大字級小標凸起吃掉全寬空白溝；排除直排目錄頁與切後變橫排的薄帶）
+    const nodeLayout = detectRegionLayout(
+      { pageNumber: page.pageNumber, width: page.width, height: page.height, items },
+      docLayout
+    );
+    if (nodeLayout === 'vertical') {
+      let tocLeaderChars = 0;
+      for (const it of items) {
+        if (/[…⋯·‧]/.test(it.str)) tocLeaderChars += it.str.length;
+      }
+      if (tocLeaderChars < 4) {
+        const colCutY = findVerticalMultiColYCut(items, regFs, regH);
+        if (colCutY !== null) {
+          const pair = trySplitPair('h', colCutY);
+          if (pair) {
+            const l0 = detectRegionLayout(
+              { pageNumber: page.pageNumber, width: page.width, height: page.height, items: pair[0] },
+              docLayout
+            );
+            const l1 = detectRegionLayout(
+              { pageNumber: page.pageNumber, width: page.width, height: page.height, items: pair[1] },
+              docLayout
+            );
+            if (l0 === 'vertical' && l1 === 'vertical') {
+              return [...cutNode(pair[0], depth + 1), ...cutNode(pair[1], depth + 1)];
+            }
+          }
+        }
+      }
+    }
+
+    return [items];
+  };
+
+  const leafGroups = cutNode(bodyItems, 0);
+  if (leafGroups.length < 2) {
+    // 僅直排文件在未切出多子頁時仍隔離頂／底邊緣頁眉頁腳（橫排交由 restoreHorizontalPage 原生 band 處理，避免誤拆同行小字如 "G 大調 3/4" 或日期頁眉數字）
+    if (docLayout === 'vertical' && (topMarginItems.length > 0 || bottomMarginItems.length > 0)) {
+      return {
+        regions: [
+          {
+            page: { pageNumber: page.pageNumber, width: page.width, height: page.height, items: bodyItems },
+            layout: detectRegionLayout(
+              { pageNumber: page.pageNumber, width: page.width, height: page.height, items: bodyItems },
+              docLayout
+            ),
+          },
+        ],
+        topMarginItems,
+        bottomMarginItems,
+      };
+    }
+    return singleResult;
   }
 
-  if (groups.length < 2) return singleResult;
-
-  // 建立子頁並正規化座標（y 平移、height 縮至該區高度）
-  const regions = groups.map((g, idx) => {
+  // 建立葉節點虛擬子頁並正規化 X/Y 座標與寬／高
+  const regions = leafGroups.map((items, idx) => {
     const pad = medianFs * 0.5;
-    const baseLo = Math.max(0, g.yLo - pad);
-    const height = Math.max(medianFs * 2, g.yHi + pad - baseLo);
+    const xLo = Math.min(...items.map((it) => it.x));
+    const xHi = Math.max(...items.map((it) => it.x + it.width));
+    const yLo = Math.min(...items.map((it) => it.y));
+    const yHi = Math.max(...items.map((it) => it.y + Math.max(it.fontSize, 1)));
+    const baseX = Math.max(0, xLo - pad);
+    const baseY = Math.max(0, yLo - pad);
+    const width = Math.max(medianFs * 2, xHi + pad - baseX);
+    const height = Math.max(medianFs * 2, yHi + pad - baseY);
     const normPage: PageData = {
       pageNumber: page.pageNumber,
-      width: page.width,
+      width,
       height,
-      items: g.items.map((it) => ({ ...it, y: it.y - baseLo })),
+      items: items.map((it) => ({ ...it, x: it.x - baseX, y: it.y - baseY })),
     };
     return {
       page: normPage,
@@ -887,13 +1191,113 @@ function splitPageIntoRegions(
     };
   });
 
-  // 橫排文件若全部子頁仍為橫排，視作一般段落間距，不切頁
+  // 橫排文件若全部子頁仍為橫排且未實際使用垂直分隔線切頁，交給 restoreHorizontalPage 雙欄切分處理
   const hasMixedDirection = regions.some((r) => r.layout !== regions[0].layout);
-  if (docLayout === 'horizontal' && !hasMixedDirection) {
+  if (docLayout === 'horizontal' && !hasMixedDirection && !usedVerticalDivider) {
     return singleResult;
   }
 
   return { regions, topMarginItems, bottomMarginItems };
+}
+
+/**
+ * 依跨頁延續性調整「同一實體頁內」的多子頁順序：
+ * 若前頁末段非句末結尾，依序將與前段同方向且段落樣式相容的延續子頁提前相接，
+ * 並以該子頁末段繼續鏈式尋找下一段延續內容；其餘不相關區塊（如補充方框）自然延後至該頁末尾。
+ */
+function reorderSubPagesByContinuity(lines: PageLine[]): PageLine[] {
+  const byPage = new Map<number, PageLine[]>();
+  const pageOrder: number[] = [];
+  for (const l of lines) {
+    let arr = byPage.get(l.pageNumber);
+    if (!arr) {
+      arr = [];
+      byPage.set(l.pageNumber, arr);
+      pageOrder.push(l.pageNumber);
+    }
+    arr.push(l);
+  }
+
+  const result: PageLine[] = [];
+  let prevLastLine: PageLine | undefined;
+  let nextVirtualPage = 0;
+
+  const isContinuable = (prev: PageLine, next: PageLine): boolean => {
+    if (prev.layout !== next.layout) return false;
+    const prevEnd = prev.text.trimEnd();
+    if (!prevEnd || STRICT_SENTENCE_END_RE.test(prevEnd) || /[.!?]$/.test(prevEnd)) {
+      return false;
+    }
+    return isStyleCompatible(lineStyleView(prev), lineStyleView(next), {
+      fontSizeTol: 1.5,
+      checkBold: true,
+      checkFont: true,
+      checkColor: true,
+    });
+  };
+
+  for (const pageNum of pageOrder) {
+    const pLines = byPage.get(pageNum)!;
+    const topLines = pLines.filter((l) => l.band === 'top');
+    const bottomLines = pLines.filter((l) => l.band === 'bottom');
+    const middleLines = pLines.filter((l) => l.band === 'middle');
+
+    const subIds = [...new Set(middleLines.filter((l) => !l.isNoise && l.subPage !== undefined).map((l) => l.subPage!))];
+    if (subIds.length >= 2 && prevLastLine) {
+      // 依原有幾何順序切出子頁單元
+      const units: { subPage: number; lines: PageLine[] }[] = [];
+      for (const l of middleLines) {
+        const sp = l.subPage ?? -1;
+        const lastUnit = units[units.length - 1];
+        if (!lastUnit || lastUnit.subPage !== sp) {
+          units.push({ subPage: sp, lines: [l] });
+        } else {
+          lastUnit.lines.push(l);
+        }
+      }
+
+      const remaining = [...units];
+      const ordered: typeof units = [];
+      let cursor: PageLine | undefined = prevLastLine;
+
+      while (cursor && remaining.length > 0) {
+        const matchIdx = remaining.findIndex((u) => {
+          const firstContent = u.lines.find((l) => !l.isNoise);
+          return firstContent !== undefined && isContinuable(cursor!, firstContent);
+        });
+        if (matchIdx === -1) break;
+        const [picked] = remaining.splice(matchIdx, 1);
+        ordered.push(picked);
+        const pickedContent = picked.lines.filter((l) => !l.isNoise);
+        cursor = pickedContent[pickedContent.length - 1];
+      }
+
+      const finalUnits = [...ordered, ...remaining];
+      const reorderedMiddle: PageLine[] = [];
+      let newSub = 0;
+      for (const u of finalUnits) {
+        const vp = nextVirtualPage++;
+        const spIdx = u.subPage >= 0 ? newSub++ : undefined;
+        for (const l of u.lines) {
+          l.virtualPage = vp;
+          if (spIdx !== undefined) l.subPage = spIdx;
+        }
+        reorderedMiddle.push(...u.lines);
+      }
+      for (const l of topLines) l.virtualPage = reorderedMiddle[0]?.virtualPage ?? nextVirtualPage;
+      for (const l of bottomLines) l.virtualPage = reorderedMiddle[reorderedMiddle.length - 1]?.virtualPage ?? nextVirtualPage;
+      result.push(...topLines, ...reorderedMiddle, ...bottomLines);
+      const lastContent = [...reorderedMiddle].reverse().find((l) => !l.isNoise);
+      if (lastContent) prevLastLine = lastContent;
+    } else {
+      // 未重排：維持原順序並更新 prevLastLine
+      result.push(...pLines);
+      const lastContent = [...middleLines].reverse().find((l) => !l.isNoise);
+      if (lastContent) prevLastLine = lastContent;
+      nextVirtualPage += Math.max(1, subIds.length);
+    }
+  }
+  return result;
 }
 
 /**
@@ -1326,7 +1730,11 @@ function restoreHorizontalPage(
  * §4.3.3 直排文字順序還原：
  * 依 X 座標分欄（容差 0.6 * medianFontSize），欄序由右至左（降冪），欄內由上至下（PDF Y 降冪）。
  */
-function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] {
+function restoreVerticalPage(
+  page: PageData,
+  category: DocCategory,
+  isSubPage = false
+): PageLine[] {
   const { items, pageNumber, width: pageWidth, height: pageHeight } = page;
   if (items.length === 0) return [];
 
@@ -1433,6 +1841,7 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     const modeFontSize = pickModeKey(fontSizeWeights) ?? medianFontSize;
     const modeColor = pickModeKey(colorWeights);
     const isSmallMarginCol =
+      !isSubPage &&
       pageWidth > 0 &&
       modeFontSize <= bodySizeEst * 0.85 &&
       !(isTocLeaderLine(trimmed) && !trimmed.includes('\t')) &&
@@ -1519,12 +1928,20 @@ function markHeaderFooterAndPageNumbers(
     .map((l) => l.fontSize);
   const middleBodySize = median(middleFontSizes) || median(lines.map((l) => l.fontSize)) || 12;
   const isSmallStyled = (line: PageLine): boolean => line.fontSize <= middleBodySize * 0.85;
+  const isSlightlySmallStyled = (line: PageLine): boolean => line.fontSize < middleBodySize * 0.95;
   const isHeaderCandidate = (text: string): boolean =>
     text.length <= 80 && !/[。！？!?]$/.test(text);
 
   const bandPageStats = new Map<
     string,
-    { pages: Set<number>; maxLen: number; hasSentenceEnd: boolean; allSmall: boolean; allMutedColor: boolean }
+    {
+      pages: Set<number>;
+      maxLen: number;
+      hasSentenceEnd: boolean;
+      allSmall: boolean;
+      allSlightlySmall: boolean;
+      allMutedColor: boolean;
+    }
   >();
   const bandNumbered: Record<
     'top' | 'bottom',
@@ -1566,6 +1983,7 @@ function markHeaderFooterAndPageNumbers(
       const normalized = normalizeBandText(trimmed);
       if (!normalized) continue;
       const small = isSmallStyled(line);
+      const slightlySmall = isSlightlySmallStyled(line);
       const mutedColor = isLineMutedColor(line.color);
       const key = `${line.band}:${normalized}`;
       let stats = bandPageStats.get(key);
@@ -1575,6 +1993,7 @@ function markHeaderFooterAndPageNumbers(
           maxLen: 0,
           hasSentenceEnd: false,
           allSmall: true,
+          allSlightlySmall: true,
           allMutedColor: true,
         };
         bandPageStats.set(key, stats);
@@ -1583,6 +2002,7 @@ function markHeaderFooterAndPageNumbers(
       stats.maxLen = Math.max(stats.maxLen, trimmed.length);
       if (/[。！？!?]$/.test(trimmed)) stats.hasSentenceEnd = true;
       if (!small) stats.allSmall = false;
+      if (!slightlySmall) stats.allSlightlySmall = false;
       if (!mutedColor) stats.allMutedColor = false;
 
       const headerNum = extractBandHeaderNumber(trimmed);
@@ -1625,7 +2045,18 @@ function markHeaderFooterAndPageNumbers(
       stats.pages.size >= 2 &&
       stats.maxLen <= 80 &&
       !stats.hasSentenceEnd;
-    if ((stats.pages.size >= 3 && ratio >= 0.4) || isChapterScopedHeader || isSmallRepeatingHeader) {
+    const isSectionRunningHeader =
+      stats.allSlightlySmall &&
+      totalPages >= 10 &&
+      stats.pages.size >= 5 &&
+      stats.maxLen <= 20 &&
+      !stats.hasSentenceEnd;
+    if (
+      (stats.pages.size >= 3 && ratio >= 0.4) ||
+      isChapterScopedHeader ||
+      isSmallRepeatingHeader ||
+      isSectionRunningHeader
+    ) {
       repeatingKeys.add(key);
     }
   }
@@ -2909,12 +3340,14 @@ export async function parsePdfFile(
       // 載入頁面字型物件以讀取真實字族／粗細、Fake Bold（Tr = 2）與文字填色
       let fakeBoldFlags: boolean[] | null = null;
       let fillColorFlags: (string | undefined)[] | null = null;
+      let pageDividers: DividerLine[] = [];
       const resolvedFonts = new Map<string, { fontFamily: string; isBold: boolean }>();
       try {
         const opList = await page.getOperatorList();
         const opStyles = extractTextOpStyles(opList, pdfjs.OPS);
         fakeBoldFlags = opStyles.fakeBold;
         fillColorFlags = opStyles.colors;
+        pageDividers = opStyles.dividers;
         for (const fname of Object.keys(styles ?? {})) {
           const commonObj = page.commonObjs.has(fname) ? page.commonObjs.get(fname) : null;
           resolvedFonts.set(fname, resolvePdfFontInfo(fname, styles[fname]?.fontFamily, commonObj));
@@ -2990,6 +3423,7 @@ export async function parsePdfFile(
         width: viewport.width,
         height: viewport.height,
         items,
+        ...(pageDividers.length > 0 ? { dividers: pageDividers } : {}),
       });
 
       const pageStruct = await extractPageStructHints(page, pageNum);
@@ -3162,7 +3596,7 @@ export async function parsePdfFile(
       for (const region of split.regions) {
         const restored =
           region.layout === 'vertical'
-            ? restoreVerticalPage(region.page, pageCat)
+            ? restoreVerticalPage(region.page, pageCat, isMultiRegion)
             : restoreHorizontalPage(region.page, pagePolicy.enableTwoColumnSplit, pageCat);
         const internalSubVp = new Map<number, { vp: number; subPage: number }>();
         const hasInternalSubPages = restored.some((l) => l.subPage !== undefined);
@@ -3219,7 +3653,10 @@ export async function parsePdfFile(
     // §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪（分段解析以實際解析頁數計算比例，避免 200 頁分母失真）
     markHeaderFooterAndPageNumbers(allLines, scannedPageCount);
 
-    const normalizedLines = normalizeCenteredTableRows(allLines);
+    // 依跨頁延續性調整同實體頁內多子頁順序（將延續前頁未完句且樣式相容之區塊提前相接，不相關區塊延後）
+    const continuityLines = reorderSubPagesByContinuity(allLines);
+
+    const normalizedLines = normalizeCenteredTableRows(continuityLines);
 
     // §4.3.6 ~ §4.3.7 字級眾數、斷行合併、連字號修復與標題偵測 + 區塊專屬規則 + 跨格式結構分析
     const bodySize = computeBodyFontSize(normalizedLines);
