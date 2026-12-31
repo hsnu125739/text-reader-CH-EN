@@ -1496,4 +1496,35 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(boxBlock?.pageNumber).toBe(2);
     expect(boxBlock?.subPage).toBe(1);
   });
+
+  it('忽略不可見 eoClip 裁切框、正規化康熙部首、濾除上標註號並跨類別歸位表格置中標籤', async () => {
+    const doc = await parsePdfFile(
+      buildPdfBytes([
+        {
+          width: 596,
+          height: 842,
+          clipRects: [
+            { x: 0, y: 0, w: 298, h: 842 },
+            { x: 298, y: 0, w: 298, h: 842 },
+          ],
+          ops: [
+            { text: '神的話，來作\u2F63命與光，產\u2F63神的兒女', x: 184, y: 810, fontSize: 14, font: 'cjk-bold' },
+            { text: '1:12', x: 34, y: 286.4, fontSize: 12, font: 'regular' },
+            { text: '凡接受祂的，就是信入祂名的人，祂就賜', x: 65, y: 294.2, fontSize: 12, font: 'cjk' },
+            { text: '他們權柄，成為', x: 65, y: 278.6, fontSize: 12, font: 'cjk' },
+            { text: '2', x: 149, y: 283.7, fontSize: 7.2, font: 'regular' },
+            { text: '神的兒女。', x: 153, y: 278.6, fontSize: 12, font: 'cjk' },
+            { text: '話是神的解釋、說明和彰顯；(\u2F17\u2F0025)', x: 28, y: 120, fontSize: 12, font: 'cjk' },
+          ],
+        },
+      ]),
+      'gdocs-clip-and-superscript.pdf',
+      undefined,
+      { category: 'prose' }
+    );
+    const texts = doc.blocks.filter((b) => !b.skipped).map((b) => b.text);
+    expect(texts).toContain('神的話，來作生命與光，產生神的兒女');
+    expect(texts).toContain('1:12 凡接受祂的，就是信入祂名的人，祂就賜他們權柄，成為神的兒女。');
+    expect(texts).toContain('話是神的解釋、說明和彰顯；(十一25)');
+  });
 });

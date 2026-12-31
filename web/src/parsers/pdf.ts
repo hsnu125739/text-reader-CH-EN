@@ -65,7 +65,7 @@ const OUTLINE_SUB_RE = /^[a-zａ-ｚ](?:(?:[、，]\s*|[.．](?![A-Za-z0-9.．])
 const OUTLINE_WEEKDAY_RE = /^週\s*[一二三四五六日]$/;
 const BOPOMOFO_OR_EMPHASIS_RE = /^(?:[\u3105-\u312F\u02CA\u02C7\u02CB\u02D9\s]+|[•·・●○、。]+)$/;
 const BAD_META_TITLE_RE =
-  /^(?:<[0-9A-Fa-f\s]+>|(?:Microsoft Word|PowerPoint)\b.*|.*\.(?:docx?|pptx?|rtf|pdf|txt|pub))$/i;
+  /^(?:<[0-9A-Fa-f\s]+>|(?:Microsoft Word|PowerPoint)\b.*|.*\.(?:docx?|pptx?|rtf|pdf|txt|pub)|.*\s*-\s*Google\s*(?:文件|簡報|試算表|Docs|Slides|Sheets))$/i;
 
 interface PdfOutlineHint {
   pageNumber: number;
@@ -422,19 +422,22 @@ function applyMatrix(ctm: readonly number[], x: number, y: number): [number, num
 }
 
 /**
- * 單次掃描 operatorList，同時追蹤 Fake Bold（Tr = 2）、文字填色（setFillRGBColor）與純水平／垂直分隔線（constructPath）。
+ * 單次掃描 operatorList，同時追蹤 Fake Bold（Tr = 2）、文字填色（setFillRGBColor）、純水平／垂直分隔線（constructPath）與大面積圖片。
  */
 function extractTextOpStyles(
   opList: { fnArray: number[]; argsArray: unknown[] },
-  ops: PdfjsModule['OPS']
+  ops: PdfjsModule['OPS'],
+  pageArea = 0
 ): {
   fakeBold: boolean[] | null;
   colors: (string | undefined)[] | null;
   dividers: DividerLine[];
+  hasLargeImage: boolean;
 } {
   let hasFakeBold = false;
   let hasNonBlackColor = false;
   let hasPaths = false;
+  let hasImages = false;
   for (let i = 0; i < opList.fnArray.length; i++) {
     const fn = opList.fnArray[i];
     if (fn === ops.setTextRenderingMode && (opList.argsArray[i] as unknown[])?.[0] === 2) {
@@ -443,16 +446,19 @@ function extractTextOpStyles(
       hasNonBlackColor = true;
     } else if (fn === ops.constructPath) {
       hasPaths = true;
+    } else if (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject) {
+      hasImages = true;
     }
-    if (hasFakeBold && hasNonBlackColor && hasPaths) break;
+    if (hasFakeBold && hasNonBlackColor && hasPaths && hasImages) break;
   }
-  if (!hasFakeBold && !hasNonBlackColor && !hasPaths) {
-    return { fakeBold: null, colors: null, dividers: [] };
+  if (!hasFakeBold && !hasNonBlackColor && !hasPaths && !hasImages) {
+    return { fakeBold: null, colors: null, dividers: [], hasLargeImage: false };
   }
 
   const fakeBold: boolean[] | null = hasFakeBold ? [] : null;
   const colors: (string | undefined)[] | null = hasNonBlackColor ? [] : null;
   const dividers: DividerLine[] = [];
+  let hasLargeImage = false;
   const stateStack: { tr: number; color: string | undefined; ctm: number[] }[] = [];
   let tr = 0;
   let color: string | undefined;
@@ -497,6 +503,18 @@ function extractTextOpStyles(
     } else if (fn === ops.setFillRGBColor) {
       color = rgbArgsToHex(args);
     } else if (hasPaths && fn === ops.constructPath && Array.isArray(args)) {
+      // 僅收集真正會描邊繪製的線條／外框，排除 eoClip / clip / fill / endPath 等不可見裁切框
+      const nextFn = opList.fnArray[i + 1];
+      if (
+        nextFn !== ops.stroke &&
+        nextFn !== ops.closeStroke &&
+        nextFn !== ops.fillStroke &&
+        nextFn !== ops.eoFillStroke &&
+        nextFn !== ops.closeFillStroke &&
+        nextFn !== ops.closeEOFillStroke
+      ) {
+        continue;
+      }
       const subOps = args[0] as number[] | undefined;
       const coords = args[1] as ArrayLike<number> | undefined;
       if (!subOps || !coords) continue;
@@ -542,6 +560,14 @@ function extractTextOpStyles(
         }
       }
     } else if (
+      hasImages &&
+      !hasLargeImage &&
+      pageArea > 0 &&
+      (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject)
+    ) {
+      const area = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]);
+      if (area >= pageArea * 0.15) hasLargeImage = true;
+    } else if (
       (fakeBold || colors) &&
       (fn === ops.showText ||
         fn === ops.showSpacedText ||
@@ -575,7 +601,7 @@ function extractTextOpStyles(
     );
     if (!dup) deduped.push(d);
   }
-  return { fakeBold, colors, dividers: deduped };
+  return { fakeBold, colors, dividers: deduped, hasLargeImage };
 }
 
 function pickDominantFontFamily(
@@ -1301,6 +1327,23 @@ function reorderSubPagesByContinuity(lines: PageLine[]): PageLine[] {
 }
 
 /**
+ * 判斷是否為緊貼正文且基準線抬高的上標註號數字（如 `有²話`、`¹生命`、`成為²神的兒女`）。
+ * 依相鄰主字而非列平均 Y 判斷，避免跨折行的 `1:12` 等垂直置中標籤誤吸入上標數字。
+ */
+function isSuperscriptFootnoteDigit(g: RawGlyph, allItems: readonly RawGlyph[], refFontSize: number): boolean {
+  if (g.fontSize > refFontSize * 0.72 || !/^\d{1,3}$/.test(g.str.trim())) return false;
+  const maxGap = refFontSize * 0.5;
+  return allItems.some((anchor) => {
+    if (anchor === g || anchor.fontSize < refFontSize * 0.85) return false;
+    const leftGap = Math.abs(g.x - (anchor.x + anchor.width));
+    const rightGap = Math.abs(anchor.x - (g.x + g.width));
+    if (leftGap > maxGap && rightGap > maxGap) return false;
+    const dy = g.y - anchor.y;
+    return dy >= anchor.fontSize * 0.25 && dy <= anchor.fontSize * 0.85;
+  });
+}
+
+/**
  * 將一組同欄橫排 glyph 依 Y 座標分行並於行內由左至右組合成文字行。
  */
 function buildHorizontalLines(
@@ -1313,8 +1356,10 @@ function buildHorizontalLines(
   category: DocCategory
 ): PageLine[] {
   if (items.length === 0) return [];
+  const filteredItems = items.filter((g) => !isSuperscriptFootnoteDigit(g, items, medianFontSize));
+  if (filteredItems.length === 0) return [];
   const yTol = 0.45 * medianFontSize;
-  const sorted = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
+  const sorted = [...filteredItems].sort((a, b) => b.y - a.y || a.x - b.x);
 
   const rawRows: { y: number; items: RawGlyph[] }[] = [];
   for (const item of sorted) {
@@ -2150,7 +2195,6 @@ function normalizeCenteredTableRows(lines: PageLine[]): PageLine[] {
         mid.pageNumber === next.pageNumber &&
         prev.category === mid.category &&
         mid.category === next.category &&
-        Boolean(getPdfLayoutPolicy(prev.category).fixCenteredTableLabels) &&
         prev.layout === 'horizontal' &&
         mid.layout === 'horizontal' &&
         next.layout === 'horizontal' &&
@@ -2204,7 +2248,8 @@ function classifyPdfHeadingRole(
   bodySize: number,
   allowQuestionHeading = false,
   prevLine?: PageLine,
-  nextLine?: PageLine
+  nextLine?: PageLine,
+  hasBoldContrast = false
 ): BlockRole {
   const trimmed = line.text.trim();
   if (!trimmed || trimmed.length > 60 || isFakeHeading(trimmed, line.fontSize, bodySize)) {
@@ -2242,6 +2287,31 @@ function classifyPdfHeadingRole(
   if (line.fontSize >= bodySize * 1.2) return 'heading';
   if (line.fontSize >= bodySize * 1.08 && (line.isBold || isChapter)) {
     return 'heading';
+  }
+  // 同字級獨立粗體短小標（如「讀經」「註解」「討論」「信息選讀：」），須有非粗體對比且相鄰行非同字級粗體
+  if (
+    hasBoldContrast &&
+    line.isBold &&
+    line.fontSize >= bodySize * 0.95 &&
+    trimmed.length <= 16 &&
+    !/[，、；,;]$/.test(trimmed) &&
+    !LIST_ITEM_START_RE.test(trimmed) &&
+    !BIBLE_VERSE_LINE_RE.test(trimmed)
+  ) {
+    const isSameSizeBoldNeighbor = (nb: PageLine | undefined): boolean =>
+      Boolean(
+        nb &&
+          !nb.isNoise &&
+          nb.pageNumber === line.pageNumber &&
+          nb.subPage === line.subPage &&
+          nb.colId === line.colId &&
+          nb.layout === line.layout &&
+          nb.isBold &&
+          Math.abs(nb.fontSize - line.fontSize) <= 0.8
+      );
+    if (!isSameSizeBoldNeighbor(prevLine) && !isSameSizeBoldNeighbor(nextLine)) {
+      return 'heading';
+    }
   }
   return 'body';
 }
@@ -2367,6 +2437,7 @@ function assembleBlocks(
   }
 
   const slidePageHasBoldContrast = new Set<number>();
+  const physicalPageHasBoldContrast = new Set<number>();
   for (const [pageNum, pageLines] of byPage) {
     const pagePolicy = getPdfLayoutPolicy(pageLines[0].category);
     if (pagePolicy.perPageHeadingScale) {
@@ -2379,6 +2450,20 @@ function assembleBlocks(
         slidePageHasBoldContrast.add(pageNum);
       }
     }
+  }
+  const physBoldState = new Map<number, { bold: boolean; regular: boolean }>();
+  for (const line of lines) {
+    if (line.isNoise) continue;
+    let st = physBoldState.get(line.pageNumber);
+    if (!st) {
+      st = { bold: false, regular: false };
+      physBoldState.set(line.pageNumber, st);
+    }
+    if (line.isBold) st.bold = true;
+    else st.regular = true;
+  }
+  for (const [pNum, st] of physBoldState) {
+    if (st.bold && st.regular) physicalPageHasBoldContrast.add(pNum);
   }
   if (pageCategories) {
     for (const [cat, catLines] of byCategory) {
@@ -2783,14 +2868,22 @@ function assembleBlocks(
       const isSmallStart: boolean = isOutlineSize && !isContinuingSameFont && OUTLINE_SMALL_RE.test(trimmed);
       const isSubStart: boolean = isOutlineSize && !isContinuingSameFont && OUTLINE_SUB_RE.test(trimmed);
 
-      if (isVerseStart || isMajorStart || isWeekday) {
+      if (
+        isVerseStart ||
+        isMajorStart ||
+        isWeekday ||
+        trimmed.length > 40 ||
+        STRICT_SENTENCE_END_RE.test(trimmed)
+      ) {
         inOutlineCover = false;
       }
 
       const isCenteredShortCover =
+        line.subPage === undefined &&
         line.x >= line.pageWidth * 0.12 &&
         Math.abs(line.x + line.width / 2 - line.pageWidth / 2) <= line.pageWidth * 0.15 &&
         trimmed.length <= 40 &&
+        !STRICT_SENTENCE_END_RE.test(trimmed) &&
         !isWeekday;
       const isCoverLine: boolean =
         inOutlineCover &&
@@ -2894,7 +2987,8 @@ function assembleBlocks(
       effectiveBodySize,
       Boolean(policy.allowQuestionHeading),
       prevNonNoise,
-      nextNonNoise
+      nextNonNoise,
+      physicalPageHasBoldContrast.has(line.pageNumber)
     );
     let isBoldPromotedHeading = false;
     if (
@@ -3321,6 +3415,7 @@ export async function parsePdfFile(
     const rangeEnd = isRanged ? Math.min(numPages, options!.pageRange!.end) : numPages;
     const pages: PageData[] = [];
     const structHints: PdfStructHint[] = [];
+    const largeImagePageSet = new Set<number>();
     let totalEffectiveChars = 0;
 
     for (let pageNum = rangeStart; pageNum <= rangeEnd; pageNum++) {
@@ -3346,10 +3441,11 @@ export async function parsePdfFile(
       const resolvedFonts = new Map<string, { fontFamily: string; isBold: boolean }>();
       try {
         const opList = await page.getOperatorList();
-        const opStyles = extractTextOpStyles(opList, pdfjs.OPS);
+        const opStyles = extractTextOpStyles(opList, pdfjs.OPS, viewport.width * viewport.height);
         fakeBoldFlags = opStyles.fakeBold;
         fillColorFlags = opStyles.colors;
         pageDividers = opStyles.dividers;
+        if (opStyles.hasLargeImage) largeImagePageSet.add(pageNum);
         for (const fname of Object.keys(styles ?? {})) {
           const commonObj = page.commonObjs.has(fname) ? page.commonObjs.get(fname) : null;
           resolvedFonts.set(fname, resolvePdfFontInfo(fname, styles[fname]?.fontFamily, commonObj));
@@ -3362,7 +3458,9 @@ export async function parsePdfFile(
       let opCursor = 0;
       for (const raw of textContent.items) {
         if (!('str' in raw) || !raw.str) continue;
-        const cleanStr = raw.str.replace(/\u0000/g, '');
+        const cleanStr = raw.str
+          .replace(/\u0000/g, '')
+          .replace(/[\u2F00-\u2FDF]/g, (ch) => ch.normalize('NFKC'));
         const nonWsCount = cleanStr.replace(/\s+/g, '').length;
         if (nonWsCount === 0) continue;
 
@@ -3443,6 +3541,9 @@ export async function parsePdfFile(
 
     const nonEmptyPages = pages.filter((p) => p.items.length > 0);
     const skippedImagePages = pages.filter((p) => p.items.length === 0).map((p) => p.pageNumber);
+    const largeImagePages = nonEmptyPages
+      .map((p) => p.pageNumber)
+      .filter((n) => largeImagePageSet.has(n));
 
     // 預先讀取 PDF 元資料（兼供範本指紋 Producer 與最終文件標題使用）
     let metaTitle = '';
@@ -3709,6 +3810,7 @@ export async function parsePdfFile(
       ...(pageCategories ? { pageCategories } : {}),
       ...(pageCategoryConfidences ? { pageCategoryConfidences } : {}),
       ...(skippedImagePages.length > 0 ? { skippedImagePages } : {}),
+      ...(largeImagePages.length > 0 ? { largeImagePages } : {}),
       fingerprintSignature,
       ...(templateId ? { templateId } : {}),
       blocks,

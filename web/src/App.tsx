@@ -989,6 +989,7 @@ export function App() {
             newChunkRecord,
             updatedMeta,
             parsedChunkDoc.skippedImagePages,
+            parsedChunkDoc.largeImagePages,
           );
           const fromBlockIndex = fresh.blocks.length;
           await commitLoadedChunk(mergedDoc, mergedChunkRecord);

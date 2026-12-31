@@ -9,7 +9,7 @@ export type SourceFormat =
   | 'paste';
 
 /** 目前解析管線版本號（供文件庫偵測舊版文件並提示重新分析） */
-export const CURRENT_PIPELINE_VERSION = 5;
+export const CURRENT_PIPELINE_VERSION = 6;
 
 export type LayoutDirection = 'horizontal' | 'vertical' | 'mixed';
 
@@ -321,6 +321,8 @@ export interface DocumentRecord {
   pageCategoryConfidences?: Record<number, number>;
   /** PDF 中無內嵌文字層而略過的純圖片頁碼清單 */
   skippedImagePages?: number[];
+  /** PDF 中含文字層但也含大面積嵌入圖片（面積 ≥ 頁面積 15%，未做 OCR）的頁碼清單 */
+  largeImagePages?: number[];
   /** 使用者確認的 PUA 私用區造字對映表（key: 單一 PUA 字元，value: 目標文字） */
   glyphMap?: Record<string, string>;
   /** AI 背景辨識的 PUA 造字預填建議（key: 單一 PUA 字元，未經確認不直接覆寫原文） */
@@ -473,6 +475,7 @@ export interface ParseResult {
   pageCategories?: Record<number, DocCategory>;
   pageCategoryConfidences?: Record<number, number>;
   skippedImagePages?: number[];
+  largeImagePages?: number[];
   fingerprintSignature?: FingerprintSignature;
   templateId?: string;
   blocks: TextBlock[];

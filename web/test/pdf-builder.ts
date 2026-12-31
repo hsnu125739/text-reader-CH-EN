@@ -22,6 +22,8 @@ export interface PdfPageSpec {
   ops: PdfTextDrawOp[];
   /** 選用直線路徑（供測試 opList 水平／垂直分隔線切頁） */
   lines?: { x1: number; y1: number; x2: number; y2: number }[];
+  /** 選用不可見 eoClip 裁切矩形（供確認裁切框不被誤判為分隔線） */
+  clipRects?: { x: number; y: number; w: number; h: number }[];
 }
 
 function escapePdfLiteral(str: string): string {
@@ -180,6 +182,10 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
           `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm (${escapePdfLiteral(op.text)}) Tj ET`
         );
       }
+    }
+
+    for (const r of page.clipRects ?? []) {
+      cmds.push(`q ${r.x} ${r.y} ${r.w} ${r.h} re W* n Q`);
     }
 
     for (const ln of page.lines ?? []) {

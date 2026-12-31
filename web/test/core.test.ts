@@ -1612,7 +1612,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
   });
 
   it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 4 與中英第二聲線／範本開關遷移', () => {
-    expect(CURRENT_PIPELINE_VERSION).toBe(5);
+    expect(CURRENT_PIPELINE_VERSION).toBe(6);
     expect(DEFAULT_SETTINGS.zhDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.enDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.templateFingerprintEnabled).toBe(true);

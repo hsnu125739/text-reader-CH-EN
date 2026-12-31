@@ -1109,6 +1109,14 @@ export function ReaderView({
         </div>
       )}
 
+      {doc.largeImagePages && doc.largeImagePages.length > 0 && (
+        <div className="reader-toolbar-sub">
+          <div className="alert alert-info" style={{ width: '100%', marginBottom: 0 }} role="status">
+            此 PDF 第 {formatPageRanges(doc.largeImagePages)} 頁含有大面積圖片（如簡譜或掃描區塊），因不支援 OCR，圖片內的文字未被讀取。
+          </div>
+        </div>
+      )}
+
       {puaGlyphs.length > 0 &&
         (puaSummary.unmapped === 0
           ? doc.puaBannerDismissedKey !== puaSummary.appliedKey

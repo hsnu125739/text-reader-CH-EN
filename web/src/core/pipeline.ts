@@ -214,6 +214,7 @@ function finalizeDocument(
       ? { pageCategoryConfidences: parsed.pageCategoryConfidences }
       : {}),
     ...(parsed.skippedImagePages?.length ? { skippedImagePages: parsed.skippedImagePages } : {}),
+    ...(parsed.largeImagePages?.length ? { largeImagePages: parsed.largeImagePages } : {}),
     features,
     analysis: {
       pipelineVersion: CURRENT_PIPELINE_VERSION,
@@ -429,6 +430,7 @@ export async function loadPendingChunk(
 
   let rawBlocks: TextBlock[];
   let chunkSkippedImagePages: number[] = [];
+  let chunkLargeImagePages: number[] = [];
   if (doc.sourceFormat === 'pdf') {
     const { parsePdfFile } = await import('../parsers/pdf');
     const parsed = await parsePdfFile(buffer, fileName, undefined, {
@@ -442,6 +444,7 @@ export async function loadPendingChunk(
     });
     rawBlocks = parsed.blocks;
     if (parsed.skippedImagePages?.length) chunkSkippedImagePages = parsed.skippedImagePages;
+    if (parsed.largeImagePages?.length) chunkLargeImagePages = parsed.largeImagePages;
   } else if (doc.sourceFormat === 'epub') {
     const { parseEpubFile } = await import('../parsers/epub');
     const parsed = await parseEpubFile(buffer, fileName, undefined, {
@@ -498,7 +501,8 @@ export async function loadPendingChunk(
     doc,
     rawChunkRecord,
     target,
-    chunkSkippedImagePages
+    chunkSkippedImagePages,
+    chunkLargeImagePages
   );
   return { doc: nextDoc, newChunkRecord: mergedChunkRecord, meta: updatedMeta };
 }
@@ -510,7 +514,8 @@ export function mergeChunkIntoDocument(
   doc: DocumentRecord,
   newChunkRecord: DocChunkRecord,
   targetMeta: DocChunkMeta,
-  chunkSkippedImagePages?: readonly number[]
+  chunkSkippedImagePages?: readonly number[],
+  chunkLargeImagePages?: readonly number[]
 ): { doc: DocumentRecord; mergedChunkRecord: DocChunkRecord; updatedMeta: DocChunkMeta } {
   const existingIds = new Set(doc.blocks.map((b) => b.id));
   const freshNewBlocks = newChunkRecord.blocks.filter((b) => !existingIds.has(b.id));
@@ -544,6 +549,12 @@ export function mergeChunkIntoDocument(
           (a, b) => a - b
         )
       : doc.skippedImagePages;
+  const mergedLargeImagePages =
+    chunkLargeImagePages && chunkLargeImagePages.length > 0
+      ? Array.from(new Set([...(doc.largeImagePages ?? []), ...chunkLargeImagePages])).sort(
+          (a, b) => a - b
+        )
+      : doc.largeImagePages;
   const nextBlocks = [...doc.blocks, ...freshNewBlocks];
   const nextSentences = [...doc.sentences, ...reindexedSentences];
   const nextStyleState = buildDocStyleState(freshNewBlocks, doc.styleState);
@@ -556,6 +567,7 @@ export function mergeChunkIntoDocument(
     features: nextFeatures,
     styleState: nextStyleState,
     ...(mergedSkippedImagePages ? { skippedImagePages: mergedSkippedImagePages } : {}),
+    ...(mergedLargeImagePages ? { largeImagePages: mergedLargeImagePages } : {}),
     totalSentencesCount: nextSentences.length,
     totalEstimatedSeconds: doc.totalEstimatedSeconds + chunkSeconds,
     updatedAt: new Date().toISOString(),
@@ -629,6 +641,7 @@ export function rebuildDocument(
       | 'previousSnapshot'
       | 'styleState'
       | 'skippedImagePages'
+      | 'largeImagePages'
       | 'aiCleaned'
       | 'aiAutoRan'
       | 'aiAutoPaused'
