@@ -5,6 +5,7 @@ import {
   analyzeNumberingHierarchy,
   assignHeadingLevels,
   inferNumberingHierarchy,
+  isFakeHeading,
   selectNumberingGroupSamples,
 } from '../src/core/structure/hierarchy';
 import {
@@ -479,5 +480,43 @@ describe('M1 層次確認引擎（hierarchy.ts）', () => {
     expect(byId.get('nav1')?.skipped).toBe(true);
     expect(byId.get('nav2')?.role).toBe('noise');
     expect(byId.get('nav2')?.skipped).toBe(true);
+  });
+
+  it('標題相似度分群＋DAG 分層＋上限 h6＋假標題過濾', () => {
+    // 不同字型／顏色／2pt 微差縮排＋依字數微調的大字級篇名應聚成同一層 h1
+    const levels = assignHeadingLevels([
+      { index: 0, text: '篇名甲', hint: { fontSize: 56, alignment: 'left', isBold: true, fontFamily: 'fontA', color: '#4d4d4d', leftIndent: 8 } },
+      { index: 1, text: '篇名乙', hint: { fontSize: 52, alignment: 'center', isBold: false, fontFamily: 'fontB', color: '#676767', leftIndent: 0 } },
+      { index: 2, text: '篇名丙', hint: { fontSize: 47, alignment: 'left', isBold: true, fontFamily: 'fontC', color: '#4d4d4d', leftIndent: 28 } },
+      { index: 3, text: '篇名丁', hint: { fontSize: 43, alignment: 'left', isBold: false, fontFamily: 'fontD', color: '#828282', leftIndent: 26 } },
+      { index: 4, text: '方框標甲', hint: { fontSize: 27, alignment: 'center', isBold: false, fontFamily: 'fontE' } },
+      { index: 5, text: '方框標乙', hint: { fontSize: 25.5, alignment: 'center', isBold: false, fontFamily: 'fontF' } },
+      { index: 6, text: '文內小標甲', hint: { fontSize: 19.5, alignment: 'left', isBold: false, leftIndent: 14 } },
+      { index: 7, text: '文內小標乙', hint: { fontSize: 19.5, alignment: 'left', isBold: false, leftIndent: 20 } },
+    ]);
+    expect([0, 1, 2, 3].map((i) => levels.get(i))).toEqual([1, 1, 1, 1]);
+    expect([4, 5].map((i) => levels.get(i))).toEqual([2, 2]);
+    expect([6, 7].map((i) => levels.get(i))).toEqual([3, 3]);
+
+    // 超過 6 層的標題一律壓平為 h6
+    const deep = assignHeadingLevels([
+      { index: 0, text: 'H1', hint: { fontSize: 48 } },
+      { index: 1, text: 'H2', hint: { fontSize: 38 } },
+      { index: 2, text: 'H3', hint: { fontSize: 30 } },
+      { index: 3, text: 'H4', hint: { fontSize: 24 } },
+      { index: 4, text: 'H5', hint: { fontSize: 19 } },
+      { index: 5, text: 'H6', hint: { fontSize: 15 } },
+      { index: 6, text: 'H7', hint: { fontSize: 12 } },
+      { index: 7, text: 'H8', hint: { fontSize: 9.5 } },
+    ]);
+    expect([0, 1, 2, 3, 4, 5, 6, 7].map((i) => deep.get(i))).toEqual([1, 2, 3, 4, 5, 6, 6, 6]);
+
+    // 假標題過濾：純數字、單字亂碼裝飾、小於正文 95% 的標記；保留真實漢字與多字亂碼篇名
+    expect(isFakeHeading('9 10', 15.5, 16)).toBe(true);
+    expect(isFakeHeading('14 65', 14, 16)).toBe(true);
+    expect(isFakeHeading('ۋ', 57, 17)).toBe(true);
+    expect(isFakeHeading('3 D', 7, 17)).toBe(true);
+    expect(isFakeHeading('序', 24, 16)).toBe(false);
+    expect(isFakeHeading('ԧࣇ࡚۞ г', 54, 17)).toBe(false);
   });
 });

@@ -24,7 +24,7 @@ import {
 import { LOW_CONFIDENCE_THRESHOLD } from '../core/confidence';
 import { parseChineseNumber } from '../core/features';
 import { getPdfLayoutPolicy } from '../core/rule-registry';
-import { structureBlocks, type WebParseResult } from '../core/structure/hierarchy';
+import { isFakeHeading, structureBlocks, type WebParseResult } from '../core/structure/hierarchy';
 import {
   isStyleCompatible,
   mergeStyleFingerprints,
@@ -2207,7 +2207,9 @@ function classifyPdfHeadingRole(
   nextLine?: PageLine
 ): BlockRole {
   const trimmed = line.text.trim();
-  if (!trimmed || trimmed.length > 60) return 'body';
+  if (!trimmed || trimmed.length > 60 || isFakeHeading(trimmed, line.fontSize, bodySize)) {
+    return 'body';
+  }
   const endRe = allowQuestionHeading
     ? HEADING_DISALLOWED_END_ALLOW_Q_RE
     : HEADING_DISALLOWED_END_RE;

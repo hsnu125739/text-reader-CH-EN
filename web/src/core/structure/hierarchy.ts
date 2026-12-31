@@ -90,6 +90,36 @@ export interface GroupSampleSelection {
 }
 
 const STRONG_EDGE_WEIGHT = 1_000_000;
+const MAX_HEADING_LEVEL = 6;
+const HEADING_REAL_LETTER_RE = /\p{L}/u;
+const HEADING_CJK_OR_ASCII_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFFA-Za-z]/;
+
+/**
+ * 過濾明顯非標題雜訊：
+ * - 無任何語言字母（如純數字對照表 "9 10"、"14 65"、純符號）
+ * - 單一非漢字／非英文字母的裝飾大字（如亂碼單字 "ۋ"、"჊"）
+ * - 字級明顯小於正文（如 7pt 簡譜和弦／小節標記 "3 D"、"3 G"）
+ */
+export function isFakeHeading(
+  text: string,
+  fontSize?: number,
+  bodyFontSize?: number
+): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || !HEADING_REAL_LETTER_RE.test(trimmed)) return true;
+  const compact = trimmed.replace(/\s+/g, '');
+  if (compact.length === 1 && !HEADING_CJK_OR_ASCII_RE.test(compact)) return true;
+  if (
+    fontSize !== undefined &&
+    fontSize > 0 &&
+    bodyFontSize !== undefined &&
+    bodyFontSize > 0 &&
+    fontSize < bodyFontSize * 0.95
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function toNumberingStyle(item: NumberedEvent): StyleFingerprint {
   const h = item.hint;
@@ -133,28 +163,135 @@ function compareHeadingVisual(a: BlockLayoutHint | undefined, b: BlockLayoutHint
 
 /**
  * 階段三 A：無 AI 標題層次確認。
- * - 原生明確層級優先（並壓縮為連續 1-based 整數）
- * - 無原生層級者依字級降冪 → 對齊（置中優先）→ 粗體 → 左縮排升冪排序分層
- * - 混合來源：鎖定明確層級，未標記標題依視覺大小插入高於／對齊／介於／低於書籤的對應區間
+ * - 原生明確層級優先（壓縮為連續 1..6 整數）
+ * - 無原生層級者：依核心視覺鍵（字級、對齊、粗細）去重 → 連續字級相似度分群（相鄰差距 < 10%）
+ *   → 建立大小關係單向無環圖（DAG）→ 拓樸分層分配 1..6，超過 h6 一律壓為 6
+ * - 混合來源：鎖定明確層級，未標記標題依視覺大小插入對應區間並限制於 1..6
  */
 export function assignHeadingLevels(items: readonly HeadingInputItem[]): Map<number, number> {
   const result = new Map<number, number>();
   if (items.length === 0) return result;
 
+  const clampLevel = (lvl: number): number => Math.min(MAX_HEADING_LEVEL, Math.max(1, lvl));
   const explicitItems = items.filter((it) => (it.hint?.explicitHeadingLevel ?? 0) >= 1);
   const visualItems = items.filter((it) => (it.hint?.explicitHeadingLevel ?? 0) < 1);
 
   if (explicitItems.length === 0) {
-    const uniqueKeys = new Map<string, BlockLayoutHint | undefined>();
+    // 1. 依核心視覺鍵去重（字級、對齊、粗細；不含字型名、顏色與 2pt 微差縮排）
+    const styleNodes = new Map<string, { fs: number; align: number; bold: number; indices: number[] }>();
     for (const it of visualItems) {
       const k = headingVisualKey(it.hint);
-      if (!uniqueKeys.has(k)) uniqueKeys.set(k, it.hint);
+      let node = styleNodes.get(k);
+      if (!node) {
+        node = {
+          fs: quantizeFontSize(it.hint?.fontSize),
+          align: alignmentRank(it.hint?.alignment),
+          bold: it.hint?.isBold ? 0 : 1,
+          indices: [],
+        };
+        styleNodes.set(k, node);
+      }
+      node.indices.push(it.index);
     }
-    const sortedKeys = Array.from(uniqueKeys.entries())
-      .sort((a, b) => compareHeadingVisual(a[1], b[1]))
-      .map(([k]) => k);
-    const rankMap = new Map(sortedKeys.map((k, idx) => [k, idx + 1]));
-    for (const it of visualItems) result.set(it.index, rankMap.get(headingVisualKey(it.hint))!);
+
+    // 2. 字級相似度連續分群（相鄰差距 < 10% 歸同群，如雜誌依字數微調之篇名 57..39.5pt）
+    const distinctFs = Array.from(new Set(Array.from(styleNodes.values()).map((n) => n.fs))).sort(
+      (a, b) => b - a
+    );
+    const fsToGroup = new Map<number, number>();
+    const fsGroups: number[][] = [];
+    for (const fs of distinctFs) {
+      const curGroup = fsGroups[fsGroups.length - 1];
+      const prevFs = curGroup?.[curGroup.length - 1];
+      if (
+        curGroup &&
+        fs > 0 &&
+        prevFs !== undefined &&
+        prevFs > 0 &&
+        prevFs - fs < prevFs * 0.1
+      ) {
+        curGroup.push(fs);
+      } else {
+        fsGroups.push([fs]);
+      }
+      fsToGroup.set(fs, fsGroups.length - 1);
+    }
+
+    // 3. 組建 DAG 節點：多字級大型篇名群（maxFs >= 36pt）忽略美術對齊／粗細差異併為單一節點
+    interface HeadingCluster {
+      groupId: number;
+      maxFs: number;
+      align: number;
+      bold: number;
+      indices: number[];
+    }
+    const clusterMap = new Map<string, HeadingCluster>();
+    for (const node of styleNodes.values()) {
+      const gId = fsToGroup.get(node.fs)!;
+      const gSizes = fsGroups[gId];
+      const isDisplayTitleCluster = gSizes.length >= 2 && gSizes[0] >= 36;
+      const cKey = isDisplayTitleCluster ? `${gId}|*` : `${gId}|${node.align}|${node.bold}`;
+      let cluster = clusterMap.get(cKey);
+      if (!cluster) {
+        cluster = {
+          groupId: gId,
+          maxFs: gSizes[0],
+          align: isDisplayTitleCluster ? 0 : node.align,
+          bold: isDisplayTitleCluster ? 0 : node.bold,
+          indices: [],
+        };
+        clusterMap.set(cKey, cluster);
+      }
+      cluster.indices.push(...node.indices);
+    }
+
+    const clusters = Array.from(clusterMap.values());
+    const n = clusters.length;
+    const edges = new Map<string, { u: number; v: number; weight: number }>();
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        if (i === j) continue;
+        const a = clusters[i];
+        const b = clusters[j];
+        if (a.groupId < b.groupId) {
+          // 嚴格較大字級群優先於較小字級群
+          edges.set(edgeKey(i, j), { u: i, v: j, weight: 2 });
+        } else if (a.groupId === b.groupId) {
+          // 同字級群內：置中 > 靠左 > 靠右；同對齊則粗體 > 非粗體
+          if (a.align < b.align || (a.align === b.align && a.bold < b.bold)) {
+            edges.set(edgeKey(i, j), { u: i, v: j, weight: 1 });
+          }
+        }
+      }
+    }
+
+    // 4. 去環成 DAG 並以最長路徑拓樸深度指派 h1..h6（> 6 壓成 6）
+    breakCyclesToDag(
+      n,
+      edges,
+      clusters.map((_, idx) => idx)
+    );
+    const adj = buildAdjacency(n, edges);
+    const inDeg = Array<number>(n).fill(0);
+    for (const e of edges.values()) inDeg[e.v]++;
+    const queue: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (inDeg[i] === 0) queue.push(i);
+    }
+    const depth = Array<number>(n).fill(0);
+    while (queue.length > 0) {
+      const u = queue.shift()!;
+      for (const v of adj.get(u)!) {
+        depth[v] = Math.max(depth[v], depth[u] + 1);
+        inDeg[v]--;
+        if (inDeg[v] === 0) queue.push(v);
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      const lvl = clampLevel(depth[i] + 1);
+      for (const idx of clusters[i].indices) result.set(idx, lvl);
+    }
     return result;
   }
 
@@ -166,7 +303,7 @@ export function assignHeadingLevels(items: readonly HeadingInputItem[]): Map<num
 
   if (visualItems.length === 0) {
     for (const it of explicitItems) {
-      result.set(it.index, explicitRankMap.get(it.hint!.explicitHeadingLevel!)!);
+      result.set(it.index, clampLevel(explicitRankMap.get(it.hint!.explicitHeadingLevel!)!));
     }
     return result;
   }
@@ -218,7 +355,7 @@ export function assignHeadingLevels(items: readonly HeadingInputItem[]): Map<num
 
   const rankMap = compressTupleRanks(Array.from(itemTuples.values()));
   for (const [idx, tuple] of itemTuples) {
-    result.set(idx, rankMap.get(`${tuple[0]}|${tuple[1]}`)!);
+    result.set(idx, clampLevel(rankMap.get(`${tuple[0]}|${tuple[1]}`)!));
   }
   return result;
 }
@@ -935,6 +1072,7 @@ export function analyzeDocumentStructure(
 
   const numberedByIdx = new Map<number, { meta: ParsedNumbering; level: number }>();
   const headingLevelByIdx = new Map<number, number>();
+  const demotedHeadingIdxs = new Set<number>();
 
   for (const [cat, idxs] of indicesByCat) {
     const subItems = idxs.map((idx) => ({
@@ -958,6 +1096,13 @@ export function analyzeDocumentStructure(
           level: priorNum?.level ?? hierarchy.levels.get(pos) ?? 1,
         });
       } else if (blocks[origIdx].role === 'heading') {
+        if (
+          (hint?.explicitHeadingLevel ?? 0) < 1 &&
+          isFakeHeading(blocks[origIdx].text, hint?.fontSize, hint?.bodyFontSize)
+        ) {
+          demotedHeadingIdxs.add(origIdx);
+          continue;
+        }
         const hKey = computeStyleKey(hint, 'heading');
         const priorHeadingLvl = priorStyleState?.headingStyleLevels[hKey];
         if (priorHeadingLvl !== undefined) {
@@ -987,6 +1132,16 @@ export function analyzeDocumentStructure(
         numbering: toBlockNumberingMeta(meta),
         ...(nextStyle ? { style: nextStyle } : {}),
       };
+    }
+
+    if (demotedHeadingIdxs.has(idx)) {
+      const next: TextBlock = { ...block, role: 'body', ruleRole: 'body' };
+      delete next.level;
+      delete next.ruleLevel;
+      delete next.levelSource;
+      delete next.levelConfidence;
+      delete next.numbering;
+      return next;
     }
 
     const hLevel = headingLevelByIdx.get(idx);

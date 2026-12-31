@@ -191,7 +191,7 @@ export function computeStyleKey(
   }
   const indent = effectiveIndent(fp) ?? 'c';
   if (purpose === 'heading') {
-    return `${fs}|${align}|${bold}|${font}|${color}|${indent}`;
+    return `${fs}|${align}|${bold}`;
   }
   return `${fp?.numberingSig ?? ''}|${fs}|${bold}|${font}|${color}|${align}|${indent}|${fp?.styleId ?? ''}|${fp?.outlineLvl ?? -1}`;
 }
