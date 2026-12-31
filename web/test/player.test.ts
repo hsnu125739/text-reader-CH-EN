@@ -413,4 +413,54 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     expect(h.lastState().errorMessage).toBeNull();
     h.player.destroy();
   });
+
+  it('NotAllowedError 時保留已載入 blob URL、顯示原始訊息，重按播放改為同步直播不重走 TTS／靜音解鎖', async () => {
+    const h = createHarness({ settings: { prefetchCount: 0 } });
+    const doc = makeDoc({
+      id: 'd-not-allowed',
+      blocks: [{ id: 'b-1', order: 0, role: 'body', ruleRole: 'body', text: 'x', skipped: false }],
+      sentences: [
+        { id: 's-0', blockId: 'b-1', index: 0, text: '測試句。', lang: 'zh', role: 'body', isBlockEnd: true, estimatedSeconds: 1 },
+      ],
+    });
+
+    const playSrcs: string[] = [];
+    const origPlay = h.audio.play.bind(h.audio);
+    let rejectUnlock = true;
+    let rejectBlobPlay = true;
+    h.audio.play = async () => {
+      playSrcs.push(h.audio.src);
+      if (h.audio.src.startsWith('data:audio/wav') && rejectUnlock) {
+        rejectUnlock = false;
+        throw new DOMException('unlock blocked', 'NotAllowedError');
+      }
+      if (h.audio.src.startsWith('blob:') && rejectBlobPlay) {
+        rejectBlobPlay = false;
+        throw new DOMException('play() failed because user gesture expired', 'NotAllowedError');
+      }
+      return origPlay();
+    };
+
+    h.player.setDocument(doc);
+    await h.player.playFrom(0);
+
+    // 1. 保留 blob URL、不撤銷、錯誤訊息同時帶出真實 NotAllowedError 與 unlock 原因
+    expect(h.audio.src.startsWith('blob:')).toBe(true);
+    expect(h.revoked).toEqual([]);
+    expect(h.lastState().isPlaying).toBe(false);
+    expect(h.lastState().errorMessage).toContain('play() failed because user gesture expired');
+    expect(h.lastState().errorMessage).toContain('unlock: NotAllowedError: unlock blocked');
+    const firstBlobSrc = h.audio.src;
+
+    // 2. 重按 play() 應直接在同一個 blob URL 上同步呼叫 audio.play()，不重新切回靜音 WAV 也不重抓 TTS
+    const playPromise = h.player.play();
+    expect(playSrcs[playSrcs.length - 1]).toBe(firstBlobSrc);
+    await playPromise;
+
+    expect(playSrcs.filter((s) => s.startsWith('data:audio/wav')).length).toBe(1);
+    expect(h.ttsCalls.length).toBe(1);
+    expect(h.lastState().isPlaying).toBe(true);
+    expect(h.lastState().errorMessage).toBeNull();
+    h.player.destroy();
+  });
 });

@@ -118,9 +118,16 @@ function sameSpeechOptions(
   return true;
 }
 
-function formatError(err: unknown): string {
+function formatError(err: unknown, unlockError?: string | null): string {
   if (isNotAllowedError(err)) {
-    return '瀏覽器阻擋自動播放，請再點一次播放鍵。';
+    const detail =
+      (err instanceof Error || err instanceof DOMException) && err.message ? err.message : '';
+    const extra = [detail, unlockError ? `unlock: ${unlockError}` : '']
+      .filter(Boolean)
+      .join('；');
+    return extra
+      ? `瀏覽器阻擋自動播放，請再點一次播放鍵。（${extra}）`
+      : '瀏覽器阻擋自動播放，請再點一次播放鍵。';
   }
   if (err instanceof ApiClientError) {
     if (err.code === 'QUOTA_EXCEEDED') return err.message;
@@ -146,6 +153,7 @@ export class ReaderPlayer {
   private activeBlobUrl: string | null = null;
   private audioUnlocked = false;
   private unlocking = false;
+  private lastUnlockError: string | null = null;
   private generation = 0;
   private inFlight = new Map<string, { promise: Promise<Blob>; controller: AbortController }>();
   private sleepInterval: number | null = null;
@@ -206,15 +214,22 @@ export class ReaderPlayer {
   private unlockAudio(): void {
     if (this.audioUnlocked || this.unlocking) return;
     this.unlocking = true;
+    this.lastUnlockError = null;
     this.audio.src = SILENT_WAV_DATA_URI;
     const p = this.audio.play();
     if (p && typeof p.then === 'function') {
       p.then(
         () => {
           this.audioUnlocked = true;
+          this.lastUnlockError = null;
         },
-        () => {
-          // 忽略被後續真實音訊中斷或尚未獲得手勢的錯誤
+        (err: unknown) => {
+          // 忽略被後續真實音訊 src 切換中斷的 AbortError，其餘錯誤保留供診斷
+          if (isAbortError(err)) return;
+          this.lastUnlockError =
+            err instanceof Error || err instanceof DOMException
+              ? `${err.name}: ${err.message}`
+              : String(err);
         }
       );
     }
@@ -258,6 +273,7 @@ export class ReaderPlayer {
     this.generation++;
     this.abortAllInFlight();
     this.unlocking = false;
+    this.lastUnlockError = null;
     this.audio.pause();
     this.revokeBlobUrl();
     this.clearSleepTimer();
@@ -351,6 +367,7 @@ export class ReaderPlayer {
       this.audio.playbackRate = this.settings.playbackRate;
       await this.audio.play();
       this.audioUnlocked = true;
+      this.lastUnlockError = null;
 
       if (gen !== this.generation) return;
       this.patchState({ isLoading: false, isPlaying: true });
@@ -358,13 +375,18 @@ export class ReaderPlayer {
       this.prefetchNext(this.doc, clamped, gen);
     } catch (err) {
       if (gen !== this.generation || isAbortError(err)) return;
-      if (isNotAllowedError(err)) this.audioUnlocked = false;
+      const blocked = isNotAllowedError(err);
       this.unlocking = false;
-      this.revokeBlobUrl();
+      if (blocked) {
+        this.audioUnlocked = false;
+        // 若真實音訊 URL 已掛上，保留供使用者下次點擊時同步直接呼叫 audio.play()，避免重走 await 迴圈
+      } else {
+        this.revokeBlobUrl();
+      }
       this.patchState({
         isLoading: false,
         isPlaying: false,
-        errorMessage: formatError(err),
+        errorMessage: formatError(err, blocked ? this.lastUnlockError : null),
       });
       this.updateMediaSessionState('paused');
     }
@@ -372,15 +394,32 @@ export class ReaderPlayer {
 
   async play(): Promise<void> {
     if (!this.doc || this.doc.sentences.length === 0) return;
-    if (this.activeBlobUrl && this.audio.src && !this.audio.ended && !this.state.errorMessage) {
+    if (this.activeBlobUrl && this.audio.src === this.activeBlobUrl && !this.audio.ended) {
+      const gen = ++this.generation;
       try {
+        this.unlocking = false;
         this.audio.playbackRate = this.settings.playbackRate;
+        this.patchState({ isPlaying: true, isLoading: false, errorMessage: null });
         await this.audio.play();
-        this.patchState({ isPlaying: true, errorMessage: null });
+        if (gen !== this.generation) return;
+        this.audioUnlocked = true;
+        this.lastUnlockError = null;
         this.updateMediaSessionState('playing');
+        this.prefetchNext(this.doc, this.state.currentIndex, gen);
         return;
-      } catch {
-        // Fall through to reload current sentence
+      } catch (err) {
+        if (gen !== this.generation || isAbortError(err)) return;
+        if (isNotAllowedError(err)) {
+          this.audioUnlocked = false;
+          this.patchState({
+            isPlaying: false,
+            isLoading: false,
+            errorMessage: formatError(err, this.lastUnlockError),
+          });
+          this.updateMediaSessionState('paused');
+          return;
+        }
+        this.revokeBlobUrl();
       }
     }
     await this.playFrom(this.state.currentIndex);
@@ -390,6 +429,7 @@ export class ReaderPlayer {
     this.generation++;
     this.abortAllInFlight();
     this.unlocking = false;
+    this.lastUnlockError = null;
     this.audio.pause();
     this.patchState({ isPlaying: false, isLoading: false });
     this.updateMediaSessionState('paused');
