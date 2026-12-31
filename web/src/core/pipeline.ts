@@ -31,13 +31,10 @@ import { detectBlockQualityFlags, LOW_CONFIDENCE_THRESHOLD } from './confidence'
 import { detectDocumentFeatures } from './features';
 import { applyGlyphMapToBlocks } from './pua';
 import {
-  applyRulesForBlocksByPage,
-  ensureBibleHeadingSpaces,
-} from './rule-registry';
-import {
-  analyzeDocumentStructure,
   analyzeNumberingHierarchy,
+  buildDocStyleState,
   selectNumberingGroupSamples,
+  structureBlocks,
   type WebParseResult,
 } from './structure/hierarchy';
 import {
@@ -45,6 +42,11 @@ import {
   toBlockNumberingMeta,
   type BlockLayoutHint,
 } from './structure/numbering';
+import {
+  computeStyleKey,
+  isStyleCompatible,
+  mergeStyleFingerprints,
+} from './structure/style';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
 import { isPolicyOverridableSkippedRole, resolveRolePolicy } from './speech';
 
@@ -182,32 +184,13 @@ function finalizeDocument(
   const categorySource = meta.categorySource ?? parsed.categorySource ?? 'default';
   const categoryConfidence = meta.categoryConfidence ?? parsed.categoryConfidence;
   const templateId = meta.templateId ?? parsed.templateId;
-  // PDF 解析器內部已完成規則套用、結構分析與編號間距修正，避免重複處理
-  let structuredBlocks: TextBlock[];
-  if (parsed.sourceFormat === 'pdf') {
-    structuredBlocks = parsed.blocks;
-  } else {
-    const hintsById = new Map<string, BlockLayoutHint>();
-    const preBlocks = parsed.blocks.map((b, i) => {
-      const id = b.id || `b-${String(i + 1).padStart(3, '0')}`;
-      const hint = parsed.layoutHints?.[i];
-      if (hint) hintsById.set(id, hint);
-      return b.id === id ? b : { ...b, id };
-    });
-    const ruledBlocks = applyRulesForBlocksByPage(
-      preBlocks,
-      category,
-      parsed.pageCategories,
-      detectDocumentFeatures(preBlocks, category)
-    );
-    const alignedHints = ruledBlocks.map((b) => hintsById.get(b.id));
-    structuredBlocks = ensureBibleHeadingSpaces(
-      analyzeDocumentStructure(ruledBlocks, alignedHints, category, parsed.pageCategories),
-      category,
-      parsed.pageCategories
-    );
-  }
+  // PDF 解析器內部已完成結構化（共用 structureBlocks），避免重複處理
+  const structuredBlocks =
+    parsed.sourceFormat === 'pdf'
+      ? parsed.blocks
+      : structureBlocks(parsed.blocks, parsed.layoutHints, category, parsed.pageCategories).blocks;
   const blocks = detectBlockQualityFlags(assignBlockAnchors(structuredBlocks), category);
+  const styleState = buildDocStyleState(blocks);
   const features = detectDocumentFeatures(blocks, category);
   const primaryLang = detectPrimaryLang(blocks);
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
@@ -239,6 +222,7 @@ function finalizeDocument(
       ...(templateId ? { templateId } : {}),
     },
     ...(parsed.fingerprintSignature ? { fingerprintSignature: parsed.fingerprintSignature } : {}),
+    styleState,
     primaryLang,
     blocks,
     sentences,
@@ -453,6 +437,7 @@ export async function loadPendingChunk(
       ...(doc.detectedLayout === 'horizontal' || doc.detectedLayout === 'vertical'
         ? { layoutDirection: doc.detectedLayout }
         : {}),
+      ...(doc.styleState ? { priorStyleState: doc.styleState } : {}),
       pageRange: { start, end },
     });
     rawBlocks = parsed.blocks;
@@ -462,17 +447,13 @@ export async function loadPendingChunk(
     const parsed = await parseEpubFile(buffer, fileName, undefined, {
       chapterRange: { start, end },
     });
-    const ruled = applyRulesForBlocksByPage(
+    rawBlocks = structureBlocks(
       parsed.blocks,
+      parsed.layoutHints,
       category,
       doc.pageCategories,
-      detectDocumentFeatures(parsed.blocks, category)
-    );
-    rawBlocks = ensureBibleHeadingSpaces(
-      analyzeDocumentStructure(ruled, parsed.layoutHints, category, doc.pageCategories),
-      category,
-      doc.pageCategories
-    );
+      doc.styleState
+    ).blocks;
   } else {
     throw new Error(`目前不支援 ${doc.sourceFormat} 的分段續載。`);
   }
@@ -496,30 +477,59 @@ export async function loadPendingChunk(
 
   const rolePolicy =
     readingOptions !== undefined ? resolveRolePolicy({ readingOptions }) : undefined;
-  const { sentences: rawSentences, totalEstimatedSeconds: chunkSeconds } =
-    buildSentencesFromBlocks(prefixedBlocks, doc.primaryLang, mixedLangMode, rolePolicy, {
+  const { sentences: rawSentences } = buildSentencesFromBlocks(
+    prefixedBlocks,
+    doc.primaryLang,
+    mixedLangMode,
+    rolePolicy,
+    {
       category,
       repeatChorus: Boolean(readingOptions?.['sheet.repeatChorus']),
-    });
+    }
+  );
+  const rawChunkRecord: DocChunkRecord = {
+    key: `${doc.id}:${chunkIndex}`,
+    documentId: doc.id,
+    index: chunkIndex,
+    blocks: prefixedBlocks,
+    sentences: rawSentences,
+  };
+  const { doc: nextDoc, mergedChunkRecord, updatedMeta } = mergeChunkIntoDocument(
+    doc,
+    rawChunkRecord,
+    target,
+    chunkSkippedImagePages
+  );
+  return { doc: nextDoc, newChunkRecord: mergedChunkRecord, meta: updatedMeta };
+}
 
-  // 將新句接在原有句子清單後方，並連續重編 index（不影響舊句索引）
+/**
+ * 將已解析的單一 Chunk 合併進最新 DocumentRecord 快照（共用函式，確保 loadPendingChunk 與樂觀併發合併同步更新 styleState／skippedImagePages／totalEstimatedSeconds）。
+ */
+export function mergeChunkIntoDocument(
+  doc: DocumentRecord,
+  newChunkRecord: DocChunkRecord,
+  targetMeta: DocChunkMeta,
+  chunkSkippedImagePages?: readonly number[]
+): { doc: DocumentRecord; mergedChunkRecord: DocChunkRecord; updatedMeta: DocChunkMeta } {
+  const existingIds = new Set(doc.blocks.map((b) => b.id));
+  const freshNewBlocks = newChunkRecord.blocks.filter((b) => !existingIds.has(b.id));
   const sentenceStart = doc.sentences.length;
-  const reindexedSentences = rawSentences.map((s, i) => ({
+  const reindexedSentences = newChunkRecord.sentences.map((s, i) => ({
     ...s,
     index: sentenceStart + i,
   }));
-
+  const chunkSeconds = reindexedSentences.reduce((sum, s) => sum + s.estimatedSeconds, 0);
   const updatedMeta: DocChunkMeta = {
-    ...target,
+    ...targetMeta,
     parseStatus: 'parsed',
-    blockCount: prefixedBlocks.length,
+    blockCount: freshNewBlocks.length,
     sentenceCount: reindexedSentences.length,
     sentenceStart,
   };
-
   let cursor = 0;
-  const nextChunks = chunks.map((c) => {
-    const item = c.index === chunkIndex ? updatedMeta : { ...c };
+  const nextChunks = (doc.chunks ?? []).map((c) => {
+    const item = c.index === updatedMeta.index ? updatedMeta : { ...c };
     if (item.parseStatus === 'parsed') {
       item.sentenceStart = cursor;
       cursor += item.sentenceCount;
@@ -528,35 +538,34 @@ export async function loadPendingChunk(
     }
     return item;
   });
-
   const mergedSkippedImagePages =
-    chunkSkippedImagePages.length > 0
+    chunkSkippedImagePages && chunkSkippedImagePages.length > 0
       ? Array.from(new Set([...(doc.skippedImagePages ?? []), ...chunkSkippedImagePages])).sort(
           (a, b) => a - b
         )
       : doc.skippedImagePages;
-
-  const nextBlocks = [...doc.blocks, ...prefixedBlocks];
+  const nextBlocks = [...doc.blocks, ...freshNewBlocks];
   const nextSentences = [...doc.sentences, ...reindexedSentences];
+  const nextStyleState = buildDocStyleState(freshNewBlocks, doc.styleState);
+  const nextFeatures = detectDocumentFeatures(nextBlocks, doc.category ?? 'prose');
   const nextDoc: DocumentRecord = {
     ...doc,
     blocks: nextBlocks,
     sentences: nextSentences,
     chunks: nextChunks,
+    features: nextFeatures,
+    styleState: nextStyleState,
     ...(mergedSkippedImagePages ? { skippedImagePages: mergedSkippedImagePages } : {}),
     totalSentencesCount: nextSentences.length,
     totalEstimatedSeconds: doc.totalEstimatedSeconds + chunkSeconds,
     updatedAt: new Date().toISOString(),
   };
-  const newChunkRecord: DocChunkRecord = {
-    key: `${doc.id}:${chunkIndex}`,
-    documentId: doc.id,
-    index: chunkIndex,
-    blocks: prefixedBlocks,
+  const mergedChunkRecord: DocChunkRecord = {
+    ...newChunkRecord,
+    blocks: freshNewBlocks,
     sentences: reindexedSentences,
   };
-
-  return { doc: nextDoc, newChunkRecord, meta: updatedMeta };
+  return { doc: nextDoc, mergedChunkRecord, updatedMeta };
 }
 
 /**
@@ -601,15 +610,25 @@ export async function parseFetchedHtmlAsync(
 }
 
 /**
- * 統一文件異動核心：重算句子與秒數、夾限 lastSentenceIndex、更新 updatedAt。
+ * 統一文件異動核心：重算品質旗標／特徵／句子與秒數、夾限 lastSentenceIndex、更新 updatedAt。
  */
-function rebuildDocument(
+export function rebuildDocument(
   doc: DocumentRecord,
   blocks: TextBlock[],
   mixedLangMode: MixedLangMode,
   patch?: Partial<
     Pick<
       DocumentRecord,
+      | 'title'
+      | 'sourceId'
+      | 'createdAt'
+      | 'primaryLang'
+      | 'analysis'
+      | 'overrides'
+      | 'unmatchedOverrides'
+      | 'previousSnapshot'
+      | 'styleState'
+      | 'skippedImagePages'
       | 'aiCleaned'
       | 'aiAutoRan'
       | 'aiAutoPaused'
@@ -627,11 +646,12 @@ function rebuildDocument(
   const effectiveCategory = patch?.category ?? doc.category ?? 'prose';
   const flaggedBlocks = detectBlockQualityFlags(blocks, effectiveCategory);
   const features = detectDocumentFeatures(flaggedBlocks, effectiveCategory);
+  const primaryLang = patch?.primaryLang ?? doc.primaryLang;
   const rolePolicy =
     readingOptions !== undefined ? resolveRolePolicy({ readingOptions }) : undefined;
   const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
     flaggedBlocks,
-    doc.primaryLang,
+    primaryLang,
     mixedLangMode,
     rolePolicy,
     {
@@ -642,6 +662,7 @@ function rebuildDocument(
   const next: DocumentRecord = {
     ...doc,
     ...patch,
+    primaryLang,
     features,
     blocks: flaggedBlocks,
     sentences,
@@ -652,23 +673,19 @@ function rebuildDocument(
     ),
     updatedAt: new Date().toISOString(),
   };
-  if (next.categoryConfidence === undefined) {
-    delete next.categoryConfidence;
-  }
-  if (next.pageCategories === undefined) {
-    delete next.pageCategories;
-  }
-  if (next.pageCategoryConfidences === undefined) {
-    delete next.pageCategoryConfidences;
-  }
-  if (next.aiPreviewCache === undefined) {
-    delete next.aiPreviewCache;
-  }
-  if (next.aiAutoPaused === undefined) {
-    delete next.aiAutoPaused;
-  }
-  if (next.glyphMap === undefined) {
-    delete next.glyphMap;
+  for (const key of [
+    'categoryConfidence',
+    'pageCategories',
+    'pageCategoryConfidences',
+    'aiPreviewCache',
+    'aiAutoPaused',
+    'glyphMap',
+    'previousSnapshot',
+    'unmatchedOverrides',
+  ] as const) {
+    if (patch && key in patch && patch[key] === undefined) {
+      delete next[key];
+    }
   }
   return next;
 }
@@ -687,12 +704,62 @@ export function applyGlyphMapToDocument(
     const val = v.trim();
     if (k.length > 0 && val.length > 0) cleaned[k] = val;
   }
-  const blocks = applyGlyphMapToBlocks(doc.blocks, cleaned);
+  const prevById = new Map(doc.blocks.map((b) => [b.id, b]));
+  const mapped = applyGlyphMapToBlocks(doc.blocks, cleaned);
+  const category = doc.category ?? 'prose';
+  const anyTextChanged = mapped.some((b) => prevById.get(b.id)?.text !== b.text);
+  const structured = anyTextChanged
+    ? structureBlocks(
+        mapped,
+        mapped.map((b) => b.style),
+        category,
+        doc.pageCategories
+      ).blocks
+    : mapped;
+
+  const finalBlocks = structured.map((b) => {
+    const prev = prevById.get(b.id);
+    if (!prev) return b;
+    const textChanged = prev.text !== b.text;
+    const next: TextBlock = { ...b };
+    if (textChanged) {
+      delete next.aiChecked;
+      delete next.mergeChecked;
+    } else if (prev.aiChecked) {
+      next.aiChecked = true;
+    }
+    if (!textChanged && prev.mergeChecked) {
+      next.mergeChecked = true;
+    }
+    if (prev.roleSource === 'user') {
+      next.role = prev.role;
+      next.skipped = prev.skipped;
+      next.roleSource = 'user';
+    } else if (!textChanged && prev.roleSource === 'ai') {
+      next.role = prev.role;
+      next.skipped = prev.skipped;
+      next.roleSource = 'ai';
+      if (prev.roleConfidence !== undefined) next.roleConfidence = prev.roleConfidence;
+    }
+    if (prev.levelSource === 'user' && prev.level !== undefined) {
+      next.level = prev.level;
+      next.levelSource = 'user';
+    } else if (!textChanged && prev.levelSource === 'ai' && prev.level !== undefined) {
+      next.level = prev.level;
+      next.levelSource = 'ai';
+      if (prev.levelConfidence !== undefined) next.levelConfidence = prev.levelConfidence;
+    }
+    return next;
+  });
+
   return rebuildDocument(
     doc,
-    blocks,
+    finalBlocks,
     mixedLangMode,
-    { glyphMap: Object.keys(cleaned).length > 0 ? cleaned : undefined },
+    {
+      glyphMap: Object.keys(cleaned).length > 0 ? cleaned : undefined,
+      ...(anyTextChanged ? { styleState: buildDocStyleState(finalBlocks) } : {}),
+    },
     readingOptions
   );
 }
@@ -739,16 +806,17 @@ export function restructureBlocksForCategory(
   category: DocCategory,
   pageCategories?: Record<number, DocCategory>
 ): TextBlock[] {
-  const initialFeatures = detectDocumentFeatures(blocks, category);
-  const ruled = applyRulesForBlocksByPage(blocks, category, pageCategories, initialFeatures);
-  const levelHints = ruled.map((b) =>
-    b.role === 'heading' && b.level !== undefined ? { explicitHeadingLevel: b.level } : undefined
-  );
-  return ensureBibleHeadingSpaces(
-    analyzeDocumentStructure(ruled, levelHints, category, pageCategories),
-    category,
-    pageCategories
-  );
+  const levelHints = blocks.map((b) => {
+    if (b.style) {
+      return b.role === 'heading' && b.level !== undefined
+        ? { ...b.style, explicitHeadingLevel: b.level }
+        : b.style;
+    }
+    return b.role === 'heading' && b.level !== undefined
+      ? { explicitHeadingLevel: b.level }
+      : undefined;
+  });
+  return structureBlocks(blocks, levelHints, category, pageCategories).blocks;
 }
 
 /**
@@ -1088,6 +1156,13 @@ export interface NextAiActionInfo {
 export function describeNextAiAction(doc: DocumentRecord, fromBlockIndex = 0): NextAiActionInfo {
   const plan = selectAiWindow(doc, fromBlockIndex);
   if (plan.remainingCount === 0) {
+    const pendingMerge = selectCrossPageMergePairs(doc.blocks).length;
+    const hPlan = selectBlocksForAiHierarchy(doc.blocks, doc.category, { onlyUnconfirmed: true });
+    const pendingHierarchy = hPlan.headingItems.length + hPlan.numberedItems.length;
+    const pendingExtra = pendingMerge + pendingHierarchy;
+    if (pendingExtra > 0) {
+      return { mode: 'full', label: '整理全文', remainingCount: pendingExtra, startBlockIndex: 0 };
+    }
     return { mode: 'done', label: '', remainingCount: 0, startBlockIndex: 0 };
   }
   if (plan.remainingCount <= plan.windowCandidateCount) {
@@ -1263,12 +1338,18 @@ export function applyAiDecisions(
       finalBlocks.map((b) => ({
         text: b.text,
         skip: b.role !== 'numbered',
+        hint: b.style,
       })),
       doc.category ?? 'prose'
     );
     finalBlocks = finalBlocks.map((b, i) => {
       if (b.role !== 'numbered' || b.numbering || !nums[i]) return b;
-      return { ...b, numbering: toBlockNumberingMeta(nums[i]!) };
+      const num = nums[i]!;
+      return {
+        ...b,
+        numbering: toBlockNumberingMeta(num),
+        ...(b.style ? { style: { ...b.style, numberingSig: num.sig } } : {}),
+      };
     });
   }
 
@@ -1409,14 +1490,23 @@ export function selectBlocksForAiHierarchy(
     return { headingItems, numberedItems, headingGroupMembers, numberedGroupMembers };
   }
 
-  // > 80 筆：方案一群組代表抽樣；以 ruleLevel 作為 styleId 避免遺失 layoutHints 而誤併同樣式不同層群組
+  // > 80 筆：方案一群組代表抽樣；保留真實 b.style，若缺 styleId 則補 ruleLevel 避免誤併不同層群組
   const { hierarchy } = analyzeNumberingHierarchy(
     numberedIndices.map((idx) => {
       const b = blocks[idx];
       const ruleLvl = b.ruleLevel ?? b.level;
+      const styleIdFallback = ruleLvl !== undefined ? `L${ruleLvl}` : undefined;
+      const hint = b.style
+        ? {
+            ...b.style,
+            ...(styleIdFallback && !b.style.styleId ? { styleId: styleIdFallback } : {}),
+          }
+        : styleIdFallback
+          ? { styleId: styleIdFallback }
+          : undefined;
       return {
         text: b.text,
-        ...(ruleLvl !== undefined ? { hint: { styleId: `L${ruleLvl}` } } : {}),
+        ...(hint ? { hint } : {}),
       };
     }),
     category
@@ -1533,10 +1623,12 @@ function joinCrossPageText(prevText: string, nextText: string): string {
   return `${left} ${right}`;
 }
 
+const NON_MERGEABLE_ROLES = new Set<BlockRole>(['noise', 'toc', 'code', 'table', 'meta']);
+
 /**
- * 挑選需由 AI Decision 判斷是否跨頁合併的正文配對：
- * 僅限相鄰頁、同 styleSig、皆為未手動編輯之 body（中間僅允許略過的 noise）、
- * 且前段未以句末標點結尾、後段非章節／目錄標題。
+ * 挑選需由 AI Decision 判斷是否跨頁合併的配對：
+ * 不限角色（排除非連續結構區塊 noise／toc／code／table／meta 與使用者鎖定區塊），
+ * 僅限相鄰頁、樣式指紋相容、中間僅允許略過的 noise、前段未以句末標點結尾且後段非章節／目錄標題。
  */
 export function selectCrossPageMergePairs(
   blocks: readonly TextBlock[]
@@ -1546,10 +1638,10 @@ export function selectCrossPageMergePairs(
     const prev = blocks[i];
     if (
       prev.skipped ||
-      prev.role !== 'body' ||
+      NON_MERGEABLE_ROLES.has(prev.role) ||
       prev.roleSource === 'user' ||
       prev.mergeChecked ||
-      !prev.styleSig ||
+      !prev.style ||
       prev.pageNumber === undefined
     ) {
       continue;
@@ -1563,10 +1655,12 @@ export function selectCrossPageMergePairs(
     if (
       !next ||
       next.skipped ||
-      next.role !== 'body' ||
+      NON_MERGEABLE_ROLES.has(next.role) ||
       next.roleSource === 'user' ||
       next.pageNumber !== prev.pageNumber + 1 ||
-      next.styleSig !== prev.styleSig
+      !next.style ||
+      computeStyleKey(prev.style, 'merge') !== computeStyleKey(next.style, 'merge') ||
+      !isStyleCompatible(prev.style, next.style)
     ) {
       continue;
     }
@@ -1631,11 +1725,19 @@ export function applyAiMergeDecisions(
     const isConfidentMerge =
       d.merge && (d.confidence === undefined || d.confidence >= LOW_CONFIDENCE_THRESHOLD);
     if (isConfidentMerge) {
-      working[prevIdx] = {
+      const mergedStyle = mergeStyleFingerprints([prevBlock.style, nextBlock.style]);
+      const roleDiffers = prevBlock.role !== nextBlock.role;
+      const mergedBlock: TextBlock = {
         ...prevBlock,
         text: joinCrossPageText(prevBlock.text, nextBlock.text),
+        ...(mergedStyle ? { style: mergedStyle } : {}),
         mergeChecked: true,
       };
+      // 跨角色合併保留前塊角色，但清掉 aiChecked 讓 AI 以合併後全文重判角色
+      if (roleDiffers) {
+        delete mergedBlock.aiChecked;
+      }
+      working[prevIdx] = mergedBlock;
       absorbed.add(nextId);
       redirect.set(nextId, prevId);
       mergedCount++;
@@ -1663,7 +1765,8 @@ export function applyAiHierarchyDecisions(
   doc: DocumentRecord,
   decisions: AiHierarchyDecisionInput[],
   mixedLangMode: MixedLangMode,
-  groupMembers?: Map<string, string[]>
+  groupMembers?: Map<string, string[]>,
+  readingOptions?: Record<string, boolean | string>
 ): DocumentRecord {
   const byBlockId = new Map<string, { level: number | 'none'; confidence?: number }>();
   for (const d of decisions) {
@@ -1743,7 +1846,8 @@ export function applyAiHierarchyDecisions(
     return applySingleLevelDecision(block, dec);
   });
 
-  return rebuildDocument(doc, updatedBlocks, mixedLangMode);
+  const nextStyleState = buildDocStyleState(updatedBlocks, doc.styleState, true);
+  return rebuildDocument(doc, updatedBlocks, mixedLangMode, { styleState: nextStyleState }, readingOptions);
 }
 
 /**

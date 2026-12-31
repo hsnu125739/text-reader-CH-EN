@@ -39,6 +39,7 @@ import {
   buildAiPreviewKey,
   expandAiDecisions,
   loadPendingChunk,
+  mergeChunkIntoDocument,
   restoreRuleRoles,
   selectAiWindow,
   selectBlocksForAiHierarchy,
@@ -616,15 +617,11 @@ export function App() {
         ? activeDocRef.current
         : ((await getDocument(targetDoc.id)) ?? targetDoc);
     const source = await getSourceByDocumentId(fullTarget.id);
-    const { doc: rawUpdated, mode } = await reanalyzeDocument(fullTarget, source, {
+    const { doc: updated, mode } = await reanalyzeDocument(fullTarget, source, {
       category: categoryOverride,
       mixedLangMode: settings.mixedLangMode,
+      readingOptions: settings.readingOptions,
     });
-    const updated = updateDocumentReadingOptions(
-      rawUpdated,
-      settings.readingOptions,
-      settings.mixedLangMode,
-    );
     if (deletedDocIdsRef.current.has(fullTarget.id)) return;
     await saveDocument(updated);
     const summary = toDocumentSummary(updated);
@@ -666,10 +663,10 @@ export function App() {
 
   const handleRestorePreviousSnapshot = async () => {
     if (!activeDoc?.previousSnapshot) return;
-    const restored = updateDocumentReadingOptions(
-      restorePreviousSnapshot(activeDoc, settings.mixedLangMode),
-      settings.readingOptions,
+    const restored = restorePreviousSnapshot(
+      activeDoc,
       settings.mixedLangMode,
+      settings.readingOptions,
     );
     await saveDocument(restored);
     commitActiveDoc(restored);
@@ -846,10 +843,12 @@ export function App() {
                 const fresh = getFreshDoc();
                 if (!fresh) return;
                 const curSettings = settingsRef.current;
-                const next = updateDocumentReadingOptions(
-                  applyAiHierarchyDecisions(fresh, hDecisions, curSettings.mixedLangMode, plan.headingGroupMembers),
-                  curSettings.readingOptions,
+                const next = applyAiHierarchyDecisions(
+                  fresh,
+                  hDecisions,
                   curSettings.mixedLangMode,
+                  plan.headingGroupMembers,
+                  curSettings.readingOptions,
                 );
                 await commitDoc(next);
               }
@@ -858,10 +857,12 @@ export function App() {
                 const fresh = getFreshDoc();
                 if (!fresh) return;
                 const curSettings = settingsRef.current;
-                const next = updateDocumentReadingOptions(
-                  applyAiHierarchyDecisions(fresh, nDecisions, curSettings.mixedLangMode, plan.numberedGroupMembers),
-                  curSettings.readingOptions,
+                const next = applyAiHierarchyDecisions(
+                  fresh,
+                  nDecisions,
                   curSettings.mixedLangMode,
+                  plan.numberedGroupMembers,
+                  curSettings.readingOptions,
                 );
                 await commitDoc(next);
               }
@@ -971,7 +972,7 @@ export function App() {
           const latest = activeDocRef.current;
           if (!latest || latest.id !== targetDocId) return;
           const curSettings = settingsRef.current;
-          const { newChunkRecord, meta: updatedMeta } = await loadPendingChunk(
+          const { doc: parsedChunkDoc, newChunkRecord, meta: updatedMeta } = await loadPendingChunk(
             latest,
             buffer,
             target.index,
@@ -980,52 +981,28 @@ export function App() {
           );
           if (deletedDocIdsRef.current.has(targetDocId)) return;
 
-          // 合併進最新 activeDoc 快照，避免解析期間的使用者編輯／AI 整理／分類切換被舊快照覆蓋
+          // 共用 mergeChunkIntoDocument 合併進最新 activeDoc 快照，避免遺失 styleState／skippedImagePages／totalEstimatedSeconds
           const fresh = activeDocRef.current;
           if (!fresh || fresh.id !== targetDocId) return;
-          const existingIds = new Set(fresh.blocks.map((b) => b.id));
-          const freshNewBlocks = newChunkRecord.blocks.filter((b) => !existingIds.has(b.id));
-          const sentenceStart = fresh.sentences.length;
-          const reindexedNewSentences = newChunkRecord.sentences.map((s, i) => ({
-            ...s,
-            index: sentenceStart + i,
-          }));
-          const mergedChunkRecord = {
-            ...newChunkRecord,
-            blocks: freshNewBlocks,
-            sentences: reindexedNewSentences,
-          };
-          let cursor = 0;
-          const nextChunks = (fresh.chunks ?? []).map((c) => {
-            const item =
-              c.index === updatedMeta.index
-                ? {
-                    ...updatedMeta,
-                    blockCount: freshNewBlocks.length,
-                    sentenceCount: reindexedNewSentences.length,
-                    sentenceStart,
-                  }
-                : { ...c };
-            if (item.parseStatus === 'parsed') {
-              item.sentenceStart = cursor;
-              cursor += item.sentenceCount;
-            } else {
-              item.sentenceStart = cursor;
-            }
-            return item;
-          });
-          const mergedDoc: DocumentRecord = {
-            ...fresh,
-            blocks: [...fresh.blocks, ...freshNewBlocks],
-            sentences: [...fresh.sentences, ...reindexedNewSentences],
-            chunks: nextChunks,
-            totalSentencesCount: fresh.sentences.length + reindexedNewSentences.length,
-            updatedAt: new Date().toISOString(),
-          };
+          const { doc: mergedDoc, mergedChunkRecord } = mergeChunkIntoDocument(
+            fresh,
+            newChunkRecord,
+            updatedMeta,
+            parsedChunkDoc.skippedImagePages,
+          );
+          const fromBlockIndex = fresh.blocks.length;
           await commitLoadedChunk(mergedDoc, mergedChunkRecord);
           if (activeDocIdRef.current === targetDocId) {
             commitActiveDoc(mergedDoc);
             setMissingSourceDocId(null);
+            // 每載入完新 chunk，若開啟 AI 且未暫停，自動對新段落續跑一輪 AI 整理
+            if (
+              settingsRef.current.aiAssistEnabled &&
+              !mergedDoc.aiAutoPaused &&
+              mergedChunkRecord.blocks.length > 0
+            ) {
+              handleAiClean({ auto: true, fromBlockIndex });
+            }
           }
         } catch (err) {
           if (activeDocIdRef.current === targetDocId) {
@@ -1039,7 +1016,7 @@ export function App() {
 
       return true;
     },
-    [commitActiveDoc],
+    [commitActiveDoc, handleAiClean],
   );
 
   const handleReuploadSource = useCallback(

@@ -1108,7 +1108,7 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(doc.blocks.find((b) => b.text === 'Fake Bold Subheading')?.role).toBe('heading');
   });
 
-  it('整份 PDF 依字數加權統一判定直／橫排，且 body 區塊輸出 styleSig', async () => {
+  it('整份 PDF 依字數加權統一判定直／橫排，且 body 區塊持久化段落指紋 style 與 styleState', async () => {
     const p1Ops: PdfTextDrawOp[] = [];
     Array.from('春眠不覺曉處處聞啼鳥').forEach((ch, idx) => {
       p1Ops.push({ text: ch, x: 480, y: 700 - idx * 24, fontSize: 16, font: 'cjk' });
@@ -1127,7 +1127,10 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const doc = await parseLocalFile(makeFile(pdfBytes, 'unified-vertical.pdf'));
     expect(doc.detectedLayout).toBe('vertical');
     const bodyBlock = doc.blocks.find((b) => b.role === 'body');
-    expect(bodyBlock?.styleSig).toMatch(/^\d+(\.5)?\|[01]\|/);
+    expect(bodyBlock?.style?.fontSize).toBe(16);
+    expect(bodyBlock?.style?.indentStep).toBe(2);
+    expect(bodyBlock?.style?.weight).toBeGreaterThan(0);
+    expect(doc.styleState?.bodyFontSize).toBe(16);
   });
 
   it('直排 Y 軸對齊與縮排、兩行章標題續接、prose 通用壹/貳與懸掛續行不誤切', async () => {

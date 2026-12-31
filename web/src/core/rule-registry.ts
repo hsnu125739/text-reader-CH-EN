@@ -3,8 +3,10 @@ import type {
   DocCategory,
   DocumentRecord,
   FeatureId,
+  StyleFingerprint,
   TextBlock,
 } from '@reader/shared';
+import { isStyleCompatible } from './structure/style';
 import {
   BIBLE_VERSE_LINE_RE,
   CHAPTER_HEADING_RE,
@@ -146,6 +148,13 @@ function splitBibleSidenote(block: TextBlock): TextBlock[] {
     return [block];
   }
 
+  const childStyle: StyleFingerprint | undefined = block.style
+    ? { ...block.style }
+    : undefined;
+  if (childStyle) {
+    delete childStyle.numberingSig;
+    delete childStyle.gapBeforeRatio;
+  }
   const sidenote: TextBlock = {
     id: block.id ? `${block.id}-sn` : '',
     order: block.order,
@@ -153,6 +162,7 @@ function splitBibleSidenote(block: TextBlock): TextBlock[] {
     ruleRole: 'sidenote',
     text: suffix,
     ...(block.pageNumber !== undefined ? { pageNumber: block.pageNumber } : {}),
+    ...(childStyle ? { style: childStyle } : {}),
     skipped: false,
   };
   return [{ ...block, text: head }, sidenote];
@@ -309,7 +319,7 @@ function toTocBlock(block: TextBlock): TextBlock {
 
 /**
  * 偵測以「目錄 / 目录 / Table of Contents」開頭的無點線／無頁碼目錄區段（可跨頁）。
- * 遇重複出現的章節序號即視為正文開始並立即停止，避免誤標正文第一章。
+ * 遇重複出現的章節序號或樣式指紋明顯跳變時立即停止，避免誤標正文第一章／說明。
  */
 export function markTocSections(blocks: TextBlock[]): TextBlock[] {
   let out: TextBlock[] | null = null;
@@ -321,27 +331,49 @@ export function markTocSections(blocks: TextBlock[]): TextBlock[] {
     const seenKeys = new Set<string>();
     let itemCount = 0;
     let lastWasItem = false;
+    let lastItemPage = start.pageNumber;
+    let tocRepStyle: StyleFingerprint | undefined;
 
     for (let j = i + 1; j < blocks.length; j++) {
       const b = blocks[j];
       if (b.role === 'noise') continue;
+      const trimmed = b.text.trim();
       if (b.role === 'toc') {
+        const chMatchToc = CHAPTER_HEADING_RE.exec(trimmed);
+        if (chMatchToc) seenKeys.add(chMatchToc[0].replace(/\s+/g, '').toLowerCase());
+        tocRepStyle ??= b.style;
         tocIndices.push(j);
         itemCount++;
         lastWasItem = true;
+        lastItemPage = b.pageNumber;
         continue;
       }
-      const trimmed = b.text.trim();
       if (!trimmed || trimmed.length > 100 || /[。！？!?]$/.test(trimmed)) break;
+
+      // 若已建立目錄條目代表指紋，樣式明顯跳變即視為正文開始（略過超連結已讀／未讀色差如紫／藍）
+      if (
+        tocRepStyle &&
+        b.style &&
+        !isStyleCompatible(tocRepStyle, b.style, {
+          fontSizeTol: 1.5,
+          checkBold: true,
+          checkFont: true,
+          checkColor: false,
+        })
+      ) {
+        break;
+      }
 
       const chMatch = CHAPTER_HEADING_RE.exec(trimmed);
       if (chMatch) {
         const key = chMatch[0].replace(/\s+/g, '').toLowerCase();
         if (seenKeys.has(key)) break;
         seenKeys.add(key);
+        tocRepStyle ??= b.style;
         tocIndices.push(j);
         itemCount++;
         lastWasItem = true;
+        lastItemPage = b.pageNumber;
         continue;
       }
 
@@ -351,8 +383,8 @@ export function markTocSections(blocks: TextBlock[]): TextBlock[] {
         lastWasItem = false;
         continue;
       }
-      // 容忍單行超長目錄條目的短折行續接（最多 1 行）
-      if (lastWasItem && trimmed.length <= 12) {
+      // 容忍同頁超長目錄條目的短折行續接（最多 1 行，禁止跨頁誤吞正文標題）
+      if (lastWasItem && trimmed.length <= 12 && b.pageNumber === lastItemPage) {
         tocIndices.push(j);
         lastWasItem = false;
         continue;
@@ -493,12 +525,6 @@ export const BLOCK_RULES: readonly BlockRule[] = [
       }),
   },
   {
-    id: 'bible_outline.heading-space',
-    description: '確保大點與中點標題序號與內文間保留單一空白',
-    appliesTo: ['bible_outline'],
-    apply: (blocks) => ensureBibleHeadingSpaces(blocks, 'bible_outline'),
-  },
-  {
     id: 'bible_outline.split-sidenote',
     description: '將破折號經文出處句號後的短旁註拆分為緊隨的 sidenote 區塊',
     appliesTo: ['bible_outline'],
@@ -569,17 +595,29 @@ export function applyRulesForBlocksByPage(
     return applyRulesForCategory(blocks, fallbackCategory, features);
   }
   const out: TextBlock[] = [];
+  let runCat: DocCategory | null = null;
+  let runBlocks: TextBlock[] = [];
+  const flushRun = () => {
+    if (runCat === null || runBlocks.length === 0) return;
+    let current = runBlocks;
+    for (const rule of getRulesForCategory(runCat, features)) {
+      current = rule.apply(current);
+    }
+    out.push(...current);
+    runBlocks = [];
+  };
   for (const block of blocks) {
     if (block.text.trim().length === 0) continue;
     const category =
       (block.pageNumber !== undefined ? pageCategories[block.pageNumber] : undefined) ??
       fallbackCategory;
-    let current = [block];
-    for (const rule of getRulesForCategory(category, features)) {
-      current = rule.apply(current);
+    if (runCat !== null && category !== runCat) {
+      flushRun();
     }
-    out.push(...current);
+    runCat = category;
+    runBlocks.push(block);
   }
+  flushRun();
   return markTocSections(out).map((block, index) => ({
     ...block,
     id: block.id || `b-${String(index + 1).padStart(3, '0')}`,

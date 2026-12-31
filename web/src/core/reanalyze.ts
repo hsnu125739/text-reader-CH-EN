@@ -9,8 +9,6 @@ import {
   type TextBlock,
   type UnmatchedOverride,
 } from '@reader/shared';
-import { detectBlockQualityFlags } from './confidence';
-import { detectDocumentFeatures } from './features';
 import {
   assignBlockAnchors,
   parseFetchedHtml,
@@ -18,12 +16,13 @@ import {
   parseLocalFile,
   parsePastedText,
   parsePastedTextAsync,
+  rebuildDocument,
   restructureBlocksForCategory,
-  updateDocumentCategory,
   type DocumentClassifier,
   type DocumentPagesClassifier,
 } from './pipeline';
-import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
+import { buildDocStyleState } from './structure/hierarchy';
+import { detectPrimaryLang } from './sentences';
 import { computeSha256Hex } from './staged-loader';
 
 export { assignBlockAnchors };
@@ -242,6 +241,7 @@ export async function buildSourceBlobRecord(
 export interface ReanalyzeOptions {
   category?: DocCategory;
   mixedLangMode: MixedLangMode;
+  readingOptions?: Record<string, boolean | string>;
   classify?: DocumentClassifier;
   classifyPages?: DocumentPagesClassifier;
 }
@@ -324,144 +324,86 @@ export async function reanalyzeDocument(
     );
 
     const finalCategory = options.category ?? reparsed.category ?? 'prose';
-    const blocks = detectBlockQualityFlags(mergedBlocks, finalCategory);
     const categorySource = options.category ? 'user' : (reparsed.categorySource ?? 'default');
     const categoryConfidence = options.category ? undefined : reparsed.categoryConfidence;
     const templateId = options.category ? undefined : reparsed.analysis?.templateId;
-    const features = detectDocumentFeatures(blocks, finalCategory);
-    const primaryLang = detectPrimaryLang(blocks);
-    const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
-      blocks,
-      primaryLang,
-      options.mixedLangMode
-    );
-
-    const nextDoc: DocumentRecord = {
-      ...reparsed,
-      id: doc.id,
-      title: doc.title || reparsed.title,
-      createdAt: doc.createdAt,
-      updatedAt: now,
-      sourceId: doc.sourceId ?? source.id,
-      category: finalCategory,
-      categorySource,
-      ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
-      ...(options.category
-        ? {}
-        : reparsed.pageCategories
-          ? { pageCategories: reparsed.pageCategories }
-          : {}),
-      ...(options.category
-        ? {}
-        : reparsed.pageCategoryConfidences
-          ? { pageCategoryConfidences: reparsed.pageCategoryConfidences }
-          : {}),
-      features,
-      analysis: {
-        pipelineVersion: CURRENT_PIPELINE_VERSION,
+    const nextDoc = rebuildDocument(
+      { ...reparsed, lastSentenceIndex: doc.lastSentenceIndex },
+      mergedBlocks,
+      options.mixedLangMode,
+      {
+        title: doc.title || reparsed.title,
+        createdAt: doc.createdAt,
+        sourceId: doc.sourceId ?? source.id,
+        primaryLang: detectPrimaryLang(mergedBlocks),
+        category: finalCategory,
         categorySource,
-        ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
-        ...(templateId ? { templateId } : {}),
+        categoryConfidence,
+        pageCategories: options.category ? undefined : reparsed.pageCategories,
+        pageCategoryConfidences: options.category ? undefined : reparsed.pageCategoryConfidences,
+        analysis: {
+          pipelineVersion: CURRENT_PIPELINE_VERSION,
+          categorySource,
+          ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
+          ...(templateId ? { templateId } : {}),
+        },
+        ...(doc.overrides?.length ? { overrides: doc.overrides } : {}),
+        unmatchedOverrides: unmatchedOverrides.length > 0 ? unmatchedOverrides : undefined,
+        ...(doc.aiAutoRan !== undefined ? { aiAutoRan: doc.aiAutoRan } : {}),
+        styleState: buildDocStyleState(mergedBlocks),
+        previousSnapshot,
       },
-      ...(doc.overrides?.length ? { overrides: doc.overrides } : {}),
-      ...(unmatchedOverrides.length > 0 ? { unmatchedOverrides } : {}),
-      ...(doc.aiAutoRan !== undefined ? { aiAutoRan: doc.aiAutoRan } : {}),
-      previousSnapshot,
-      primaryLang,
-      blocks,
-      sentences,
-      totalEstimatedSeconds,
-      lastSentenceIndex: Math.min(doc.lastSentenceIndex, Math.max(0, sentences.length - 1)),
-    };
-    if (options.category) {
-      delete nextDoc.categoryConfidence;
-      delete nextDoc.pageCategories;
-      delete nextDoc.pageCategoryConfidences;
-    }
+      options.readingOptions
+    );
+    nextDoc.id = doc.id;
+    nextDoc.updatedAt = now;
 
     return { doc: nextDoc, mode: 'full' };
   }
 
-  // 無原始檔：退回階段 ③～⑤ 重套規則
-  let updated: DocumentRecord;
-  if (options.category) {
-    const categoryChanged = options.category !== (doc.category ?? 'prose');
-    const cleanedBlocks = categoryChanged
-      ? doc.blocks.map((b) => {
-          if (!b.aiChecked) return b;
-          const next = { ...b };
-          delete next.aiChecked;
-          return next;
-        })
-      : doc.blocks;
-    const baseUpdated = updateDocumentCategory(
-      { ...doc, blocks: cleanedBlocks },
-      options.category,
-      options.mixedLangMode
-    );
-    const { blocks: merged } = applyOverridesToBlocks(baseUpdated.blocks, doc.overrides ?? []);
-    const blocks = detectBlockQualityFlags(merged, options.category);
-    const features = detectDocumentFeatures(blocks, options.category);
-    const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
-      blocks,
-      baseUpdated.primaryLang,
-      options.mixedLangMode
-    );
-    updated = {
-      ...baseUpdated,
-      blocks,
-      features,
-      sentences,
-      totalEstimatedSeconds,
-      lastSentenceIndex: Math.min(doc.lastSentenceIndex, Math.max(0, sentences.length - 1)),
-      updatedAt: now,
-    };
-    if (categoryChanged) {
-      delete updated.aiPreviewCache;
-      delete updated.aiAutoPaused;
-    }
-  } else {
-    const category = doc.category ?? 'prose';
-    const ruled = assignBlockAnchors(
-      restructureBlocksForCategory(doc.blocks, category, doc.pageCategories)
-    );
-    const { blocks: merged } = applyOverridesToBlocks(ruled, doc.overrides ?? []);
-    const blocks = detectBlockQualityFlags(merged, category);
-    const features = detectDocumentFeatures(blocks, category);
-    const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
-      blocks,
-      doc.primaryLang,
-      options.mixedLangMode
-    );
-    updated = {
-      ...doc,
-      blocks,
-      features,
-      sentences,
-      totalEstimatedSeconds,
-      lastSentenceIndex: Math.min(doc.lastSentenceIndex, Math.max(0, sentences.length - 1)),
-      updatedAt: now,
-    };
-  }
-
-  const categorySource = updated.categorySource ?? doc.analysis?.categorySource ?? 'default';
-  const ensuredBlocks = updated.blocks.every((b) => b.anchor)
-    ? updated.blocks
-    : assignBlockAnchors(updated.blocks);
-  const nextDoc: DocumentRecord = {
-    ...updated,
-    blocks: ensuredBlocks,
-    analysis: {
-      pipelineVersion: CURRENT_PIPELINE_VERSION,
+  // 無原始檔：退回階段 ③～⑤ 重套規則（單次 rebuildDocument）
+  const finalCategory = options.category ?? doc.category ?? 'prose';
+  const categoryChanged = Boolean(options.category && options.category !== (doc.category ?? 'prose'));
+  const baseBlocks = categoryChanged
+    ? doc.blocks.map((b) => {
+        if (!b.aiChecked) return b;
+        const next = { ...b };
+        delete next.aiChecked;
+        return next;
+      })
+    : doc.blocks;
+  const rawRuled = options.category
+    ? restructureBlocksForCategory(baseBlocks, options.category)
+    : restructureBlocksForCategory(baseBlocks, finalCategory, doc.pageCategories);
+  const ruled = rawRuled.every((b) => b.anchor) ? rawRuled : assignBlockAnchors(rawRuled);
+  const { blocks: mergedBlocks } = applyOverridesToBlocks(ruled, doc.overrides ?? []);
+  const categorySource = options.category
+    ? 'user'
+    : (doc.categorySource ?? doc.analysis?.categorySource ?? 'default');
+  const categoryConfidence = options.category ? undefined : doc.categoryConfidence;
+  const nextDoc = rebuildDocument(
+    doc,
+    mergedBlocks,
+    options.mixedLangMode,
+    {
+      category: finalCategory,
       categorySource,
-      ...(updated.categoryConfidence !== undefined
-        ? { categoryConfidence: updated.categoryConfidence }
-        : {}),
+      categoryConfidence,
+      pageCategories: options.category ? undefined : doc.pageCategories,
+      pageCategoryConfidences: options.category ? undefined : doc.pageCategoryConfidences,
+      ...(categoryChanged ? { aiPreviewCache: undefined, aiAutoPaused: undefined } : {}),
+      unmatchedOverrides: undefined,
+      analysis: {
+        pipelineVersion: CURRENT_PIPELINE_VERSION,
+        categorySource,
+        ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
+      },
+      styleState: buildDocStyleState(mergedBlocks),
+      previousSnapshot,
     },
-    previousSnapshot,
-    updatedAt: now,
-  };
-  delete nextDoc.unmatchedOverrides;
+    options.readingOptions
+  );
+  nextDoc.updatedAt = now;
 
   return { doc: nextDoc, mode: 'rules_only' };
 }
@@ -471,7 +413,8 @@ export async function reanalyzeDocument(
  */
 export function restorePreviousSnapshot(
   doc: DocumentRecord,
-  mixedLangMode: MixedLangMode
+  mixedLangMode: MixedLangMode,
+  readingOptions?: Record<string, boolean | string>
 ): DocumentRecord {
   const snap = doc.previousSnapshot;
   if (!snap) return doc;
@@ -480,30 +423,18 @@ export function restorePreviousSnapshot(
   const blocks = snap.blocks.every((b) => b.anchor)
     ? snap.blocks
     : assignBlockAnchors(snap.blocks);
-  const features = detectDocumentFeatures(blocks, category);
-  const primaryLang = detectPrimaryLang(blocks);
-  const { sentences, totalEstimatedSeconds } = buildSentencesFromBlocks(
+  return rebuildDocument(
+    doc,
     blocks,
-    primaryLang,
-    mixedLangMode
+    mixedLangMode,
+    {
+      category,
+      primaryLang: detectPrimaryLang(blocks),
+      pageCategories: snap.pageCategories,
+      styleState: buildDocStyleState(blocks),
+      previousSnapshot: undefined,
+      unmatchedOverrides: undefined,
+    },
+    readingOptions
   );
-
-  const restored: DocumentRecord = {
-    ...doc,
-    category,
-    blocks,
-    features,
-    primaryLang,
-    sentences,
-    totalEstimatedSeconds,
-    lastSentenceIndex: Math.min(doc.lastSentenceIndex, Math.max(0, sentences.length - 1)),
-    updatedAt: new Date().toISOString(),
-  };
-
-  if (snap.pageCategories) restored.pageCategories = snap.pageCategories;
-  else delete restored.pageCategories;
-  delete restored.previousSnapshot;
-  delete restored.unmatchedOverrides;
-
-  return restored;
 }

@@ -1,10 +1,13 @@
 /// <reference types="vite/client" />
 import type {
+  BlockAlignment,
   BlockRole,
   DocCategory,
+  DocStyleState,
   FingerprintSignature,
   ImportProgress,
   LayoutDirection,
+  StyleFingerprint,
   TemplateFingerprintRecord,
   TextBlock,
 } from '@reader/shared';
@@ -20,16 +23,15 @@ import {
 } from '../core/cleaner';
 import { LOW_CONFIDENCE_THRESHOLD } from '../core/confidence';
 import { parseChineseNumber } from '../core/features';
+import { getPdfLayoutPolicy } from '../core/rule-registry';
+import { structureBlocks, type WebParseResult } from '../core/structure/hierarchy';
 import {
-  applyRulesForBlocksByPage,
-  ensureBibleHeadingSpaces,
-  getPdfLayoutPolicy,
-} from '../core/rule-registry';
-import {
-  analyzeDocumentStructure,
-  type WebParseResult,
-} from '../core/structure/hierarchy';
-import type { BlockAlignment, BlockLayoutHint } from '../core/structure/numbering';
+  isStyleCompatible,
+  mergeStyleFingerprints,
+  pickModeKey,
+  quantizeFontSize,
+} from '../core/structure/style';
+import type { BlockLayoutHint } from '../core/structure/numbering';
 import type { PdfTemplateSignature } from '../core/templates';
 import { stripFileExtension } from './txt';
 
@@ -233,18 +235,23 @@ function applyPdfStructureHints(
     const norm = normalizeStructureText(block.text);
     if (!norm) return block;
 
-    // 書籤真值優先鎖定標題與明確層級（但不覆寫已辨識的 verse / noise / toc）
+    // 書籤真值優先鎖定標題與明確層級（但不覆寫已辨識的 verse / noise / toc），並同步寫入 block.style
+    const withExplicitLevel = (block: TextBlock, level: number): StyleFingerprint => {
+      const prevHint = hintsById.get(block.id) ?? block.style ?? {};
+      const nextHint = { ...prevHint, explicitHeadingLevel: level };
+      hintsById.set(block.id, nextHint);
+      return { ...(block.style ?? {}), explicitHeadingLevel: level };
+    };
     const outlineLevel = outlineByPage.get(block.pageNumber)?.get(norm);
     if (outlineLevel !== undefined) {
       if (block.role === 'verse' || block.role === 'noise' || block.role === 'toc') {
         return block;
       }
-      const prevHint = hintsById.get(block.id) ?? {};
-      hintsById.set(block.id, { ...prevHint, explicitHeadingLevel: outlineLevel });
       return {
         ...block,
         role: 'heading' as BlockRole,
         ruleRole: 'heading' as BlockRole,
+        style: withExplicitLevel(block, outlineLevel),
         skipped: false,
       };
     }
@@ -258,17 +265,17 @@ function applyPdfStructureHints(
       const pageCat = pageCategories?.[block.pageNumber] ?? category;
       if (isStructHeading && (pageCat === 'bible_outline' || block.role === 'heading')) {
         if (block.role === 'heading' && structHit.level !== undefined) {
-          const prevHint = hintsById.get(block.id) ?? {};
-          if (prevHint.explicitHeadingLevel === undefined) {
-            hintsById.set(block.id, { ...prevHint, explicitHeadingLevel: structHit.level });
+          const prevHint = hintsById.get(block.id);
+          if (prevHint?.explicitHeadingLevel === undefined) {
+            return { ...block, style: withExplicitLevel(block, structHit.level) };
           }
         }
         return block;
       }
-      if (isStructHeading && structHit.level !== undefined) {
-        const prevHint = hintsById.get(block.id) ?? {};
-        hintsById.set(block.id, { ...prevHint, explicitHeadingLevel: structHit.level });
-      }
+      const style =
+        isStructHeading && structHit.level !== undefined
+          ? withExplicitLevel(block, structHit.level)
+          : block.style;
       const skipped =
         structHit.role === 'noise' || structHit.role === 'toc' || structHit.role === 'footnote'
           ? true
@@ -277,6 +284,7 @@ function applyPdfStructureHints(
         ...block,
         role: structHit.role,
         ruleRole: structHit.role,
+        ...(style ? { style } : {}),
         skipped,
       };
     }
@@ -295,6 +303,8 @@ interface RawGlyph {
   fontFamily: string;
   isRotatedVertical: boolean;
   isBold: boolean;
+  /** 非預設黑色之填色（#rrggbb 小寫）；預設黑色為 undefined */
+  color?: string;
 }
 
 interface PageData {
@@ -315,6 +325,10 @@ interface PageLine {
   fontSize: number;
   fontFamily: string;
   isBold: boolean;
+  color?: string;
+  weight: number;
+  gapBeforeRatio?: number;
+  gapAfterRatio?: number;
   colId: number;
   layout: 'horizontal' | 'vertical';
   band: 'top' | 'bottom' | 'middle';
@@ -360,39 +374,62 @@ function resolvePdfFontInfo(
   return { fontFamily: base, isBold };
 }
 
+function toHexByte(v: number): string {
+  const n = Math.max(0, Math.min(255, Math.round(v)));
+  return n.toString(16).padStart(2, '0');
+}
+
+function rgbArgsToHex(args: unknown[] | undefined): string | undefined {
+  if (!args || args.length < 3) return undefined;
+  const r = Number(args[0]);
+  const g = Number(args[1]);
+  const b = Number(args[2]);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return undefined;
+  // 印刷用近黑墨色（如 #010101）視為預設黑字，避免無意義膨脹指紋儲存
+  if (r <= 8 && g <= 8 && b <= 8) return undefined;
+  return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
+}
+
 /**
- * 掃描 operatorList 追蹤 Text Rendering Mode（Tr = 2 為 Fill + Stroke Fake Bold）。
- * 若整頁未出現 Tr = 2，直接回傳 null 保持零額外開銷。
+ * 單次掃描 operatorList，同時追蹤 Fake Bold（Tr = 2）與文字填色（setFillRGBColor）。
+ * 若整頁未出現 Tr = 2 也未出現非黑色文字填色，直接回傳 null 保持零額外開銷。
  */
-function extractFakeBoldCharFlags(
+function extractTextOpStyles(
   opList: { fnArray: number[]; argsArray: unknown[] },
   ops: PdfjsModule['OPS']
-): boolean[] | null {
+): { fakeBold: boolean[] | null; colors: (string | undefined)[] | null } {
   let hasFakeBold = false;
+  let hasNonBlackColor = false;
   for (let i = 0; i < opList.fnArray.length; i++) {
-    if (
-      opList.fnArray[i] === ops.setTextRenderingMode &&
-      Array.isArray(opList.argsArray[i]) &&
-      (opList.argsArray[i] as unknown[])[0] === 2
-    ) {
+    const fn = opList.fnArray[i];
+    if (fn === ops.setTextRenderingMode && (opList.argsArray[i] as unknown[])?.[0] === 2) {
       hasFakeBold = true;
-      break;
+    } else if (fn === ops.setFillRGBColor && rgbArgsToHex(opList.argsArray[i] as unknown[])) {
+      hasNonBlackColor = true;
     }
+    if (hasFakeBold && hasNonBlackColor) break;
   }
-  if (!hasFakeBold) return null;
+  if (!hasFakeBold && !hasNonBlackColor) return { fakeBold: null, colors: null };
 
-  const flags: boolean[] = [];
-  const trStack: number[] = [];
+  const fakeBold: boolean[] | null = hasFakeBold ? [] : null;
+  const colors: (string | undefined)[] | null = hasNonBlackColor ? [] : null;
+  const stateStack: { tr: number; color: string | undefined }[] = [];
   let tr = 0;
+  let color: string | undefined;
+
   for (let i = 0; i < opList.fnArray.length; i++) {
     const fn = opList.fnArray[i];
     const args = opList.argsArray[i] as unknown[];
     if (fn === ops.save) {
-      trStack.push(tr);
+      stateStack.push({ tr, color });
     } else if (fn === ops.restore) {
-      tr = trStack.pop() ?? 0;
+      const prev = stateStack.pop();
+      tr = prev?.tr ?? 0;
+      color = prev?.color;
     } else if (fn === ops.setTextRenderingMode && typeof args?.[0] === 'number') {
       tr = args[0];
+    } else if (fn === ops.setFillRGBColor) {
+      color = rgbArgsToHex(args);
     } else if (
       fn === ops.showText ||
       fn === ops.showSpacedText ||
@@ -401,34 +438,35 @@ function extractFakeBoldCharFlags(
     ) {
       const glyphs = args?.[0];
       if (!Array.isArray(glyphs)) continue;
-      const fakeBold = tr === 2;
+      const isFake = tr === 2;
       for (const g of glyphs) {
         if (g && typeof g === 'object' && 'unicode' in g && typeof g.unicode === 'string') {
           const nonWs = g.unicode.replace(/[\s\u0000]+/g, '');
           for (let k = 0; k < nonWs.length; k++) {
-            flags.push(fakeBold);
+            if (fakeBold) fakeBold.push(isFake);
+            if (colors) colors.push(color);
           }
         }
       }
     }
   }
-  return flags;
+  return { fakeBold, colors };
 }
 
 function pickDominantFontFamily(
   cjkWeights: Map<string, number>,
   allWeights: Map<string, number>
 ): string {
-  const source = cjkWeights.size > 0 ? cjkWeights : allWeights;
-  let best = '';
-  let bestWeight = -1;
-  for (const [family, w] of source) {
-    if (w > bestWeight) {
-      bestWeight = w;
-      best = family;
-    }
-  }
-  return best;
+  return pickModeKey(cjkWeights.size > 0 ? cjkWeights : allWeights) ?? '';
+}
+
+function lineStyleView(line: PageLine): StyleFingerprint {
+  return {
+    fontSize: line.fontSize,
+    isBold: line.isBold,
+    fontFamily: line.fontFamily || undefined,
+    color: line.color,
+  };
 }
 
 function isDistinctGlyphStyle(a: RawGlyph, b: RawGlyph): boolean {
@@ -696,8 +734,9 @@ function buildHorizontalLines(
       let text = '';
       let prevEnd = 0;
       let charWeightSum = 0;
-      let fontSizeSum = 0;
       let boldChars = 0;
+      const fontSizeWeights = new Map<number, number>();
+      const colorWeights = new Map<string, number>();
       const cjkFontWeights = new Map<string, number>();
       const allFontWeights = new Map<string, number>();
 
@@ -714,7 +753,9 @@ function buildHorizontalLines(
         const compact = token.replace(/\s+/g, '');
         const chars = compact.length || 1;
         charWeightSum += chars;
-        fontSizeSum += g.fontSize * chars;
+        const fsBucket = quantizeFontSize(g.fontSize);
+        fontSizeWeights.set(fsBucket, (fontSizeWeights.get(fsBucket) ?? 0) + chars);
+        if (g.color) colorWeights.set(g.color, (colorWeights.get(g.color) ?? 0) + chars);
         if (g.isBold) boldChars += chars;
         if (g.fontFamily) {
           allFontWeights.set(g.fontFamily, (allFontWeights.get(g.fontFamily) ?? 0) + chars);
@@ -731,7 +772,8 @@ function buildHorizontalLines(
       const minX = seg[0].x;
       const last = seg[seg.length - 1];
       const lineWidth = Math.max(1, last.x + last.width - minX);
-      const avgFontSize = charWeightSum > 0 ? fontSizeSum / charWeightSum : medianFontSize;
+      const modeFontSize = pickModeKey(fontSizeWeights) ?? medianFontSize;
+      const modeColor = pickModeKey(colorWeights);
       const segY = seg.reduce((sum, g) => sum + g.y, 0) / seg.length;
 
       if (lines.length > 0) {
@@ -747,9 +789,11 @@ function buildHorizontalLines(
         x: minX,
         y: segY,
         width: lineWidth,
-        fontSize: avgFontSize,
+        fontSize: modeFontSize,
         fontFamily: pickDominantFontFamily(cjkFontWeights, allFontWeights),
         isBold: boldChars >= charWeightSum * 0.5,
+        ...(modeColor ? { color: modeColor } : {}),
+        weight: charWeightSum,
         colId,
         layout: 'horizontal',
         band: getBand(segY, pageHeight),
@@ -765,6 +809,12 @@ function buildHorizontalLines(
   const isSlideMode = Boolean(getPdfLayoutPolicy(category).styleAwareSlideMerge);
   for (let i = 1; i < lines.length; i++) {
     const gap = lines[i - 1].y - lines[i].y;
+    if (gap > 0) {
+      const denom = Math.max(1, Math.max(lines[i - 1].fontSize, lines[i].fontSize));
+      const ratio = gap / denom;
+      lines[i].gapBeforeRatio = ratio;
+      lines[i - 1].gapAfterRatio = ratio;
+    }
     const isAbsSlideBreak =
       isSlideMode && gap > Math.max(lines[i - 1].fontSize, lines[i].fontSize) * 1.8;
     if ((gap > medianGap * 1.25 && gap - medianGap >= 3) || isAbsSlideBreak) {
@@ -814,6 +864,8 @@ function restoreHorizontalPage(
       fontSize: it.fontSize,
       fontFamily: it.fontFamily,
       isBold: it.isBold,
+      ...(it.color ? { color: it.color } : {}),
+      weight: it.str.replace(/\s+/g, '').length || 1,
       colId: 99,
       layout: 'vertical' as const,
       band: 'middle' as const,
@@ -1048,8 +1100,9 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     let text = '';
     let prevY = 0;
     let charWeightSum = 0;
-    let fontSizeSum = 0;
     let boldChars = 0;
+    const fontSizeWeights = new Map<number, number>();
+    const colorWeights = new Map<string, number>();
     const cjkFontWeights = new Map<string, number>();
     const allFontWeights = new Map<string, number>();
 
@@ -1061,7 +1114,9 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
       const compact = g.str.replace(/\s+/g, '');
       const chars = compact.length || 1;
       charWeightSum += chars;
-      fontSizeSum += g.fontSize * chars;
+      const fsBucket = quantizeFontSize(g.fontSize);
+      fontSizeWeights.set(fsBucket, (fontSizeWeights.get(fsBucket) ?? 0) + chars);
+      if (g.color) colorWeights.set(g.color, (colorWeights.get(g.color) ?? 0) + chars);
       if (g.isBold) boldChars += chars;
       if (g.fontFamily) {
         allFontWeights.set(g.fontFamily, (allFontWeights.get(g.fontFamily) ?? 0) + chars);
@@ -1082,10 +1137,11 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
 
     const topY = col.items[0].y;
     const bottomY = col.items[col.items.length - 1].y;
-    const avgFontSize = charWeightSum > 0 ? fontSizeSum / charWeightSum : medianFontSize;
+    const modeFontSize = pickModeKey(fontSizeWeights) ?? medianFontSize;
+    const modeColor = pickModeKey(colorWeights);
     const isSmallMarginCol =
       pageWidth > 0 &&
-      avgFontSize <= bodySizeEst * 0.85 &&
+      modeFontSize <= bodySizeEst * 0.85 &&
       !isTocLeaderLine(trimmed) &&
       (col.centerX >= pageWidth * 0.82 || col.centerX <= pageWidth * 0.18);
     const colBand: 'top' | 'bottom' | 'middle' = isSmallMarginCol
@@ -1101,10 +1157,12 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
       pageHeight,
       x: col.centerX,
       y: topY,
-      width: Math.max(avgFontSize, topY - bottomY + avgFontSize),
-      fontSize: avgFontSize,
+      width: Math.max(modeFontSize, topY - bottomY + modeFontSize),
+      fontSize: modeFontSize,
       fontFamily: pickDominantFontFamily(cjkFontWeights, allFontWeights),
       isBold: boldChars >= charWeightSum * 0.5,
+      ...(modeColor ? { color: modeColor } : {}),
+      weight: charWeightSum,
       colId: 0,
       layout: 'vertical',
       band: colBand,
@@ -1121,6 +1179,11 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     const prev = colLines[i - 1];
     const curr = colLines[i];
     const gap = prev.x - curr.x;
+    if (gap > 0) {
+      const ratio = gap / Math.max(1, Math.max(prev.fontSize, curr.fontSize));
+      curr.gapBeforeRatio = ratio;
+      prev.gapAfterRatio = ratio;
+    }
     const prevEndedSentence = STRICT_SENTENCE_END_RE.test(prev.text.trimEnd());
     const isHangingContinuation =
       !prevEndedSentence &&
@@ -1168,7 +1231,7 @@ function markHeaderFooterAndPageNumbers(
 
   const bandPageStats = new Map<
     string,
-    { pages: Set<number>; maxLen: number; hasSentenceEnd: boolean; allSmall: boolean }
+    { pages: Set<number>; maxLen: number; hasSentenceEnd: boolean; allSmall: boolean; allMutedColor: boolean }
   >();
   const bandNumbered: Record<
     'top' | 'bottom',
@@ -1198,16 +1261,24 @@ function markHeaderFooterAndPageNumbers(
       const normalized = normalizeBandText(trimmed);
       if (!normalized) continue;
       const small = isSmallStyled(line);
+      const mutedColor = isLineMutedColor(line.color);
       const key = `${line.band}:${normalized}`;
       let stats = bandPageStats.get(key);
       if (!stats) {
-        stats = { pages: new Set<number>(), maxLen: 0, hasSentenceEnd: false, allSmall: true };
+        stats = {
+          pages: new Set<number>(),
+          maxLen: 0,
+          hasSentenceEnd: false,
+          allSmall: true,
+          allMutedColor: true,
+        };
         bandPageStats.set(key, stats);
       }
       stats.pages.add(line.pageNumber);
       stats.maxLen = Math.max(stats.maxLen, trimmed.length);
       if (/[。！？!?]$/.test(trimmed)) stats.hasSentenceEnd = true;
       if (!small) stats.allSmall = false;
+      if (!mutedColor) stats.allMutedColor = false;
 
       const headerNum = extractBandHeaderNumber(trimmed);
       if (headerNum !== null) {
@@ -1233,12 +1304,16 @@ function markHeaderFooterAndPageNumbers(
     }
   }
 
-  // 信號 1：固定文字跨頁重複（偏小邊緣樣式在 >=4 頁視窗中出現 >=2 頁即可確認，兼顧分段 Chunk）
+  // 信號 1：固定文字跨頁重複（章節級頁眉須具備輔助樣式：字級偏小或異色淡化，避免誤殺置中大標題如「問答／參讀」）
   const repeatingKeys = new Set<string>();
   for (const [key, stats] of bandPageStats) {
     const ratio = stats.pages.size / Math.max(1, totalPages);
     const isChapterScopedHeader =
-      totalPages >= 10 && stats.pages.size >= 3 && stats.maxLen <= 80 && !stats.hasSentenceEnd;
+      (stats.allSmall || stats.allMutedColor) &&
+      totalPages >= 10 &&
+      stats.pages.size >= 3 &&
+      stats.maxLen <= 80 &&
+      !stats.hasSentenceEnd;
     const isSmallRepeatingHeader =
       stats.allSmall &&
       totalPages >= 4 &&
@@ -1376,25 +1451,58 @@ function normalizeCenteredTableRows(lines: PageLine[]): PageLine[] {
   return result;
 }
 
+function isLineMutedColor(color: string | undefined): boolean {
+  if (!color || color.length !== 7 || !color.startsWith('#')) return false;
+  const r = parseInt(color.slice(1, 3), 16);
+  const g = parseInt(color.slice(3, 5), 16);
+  const b = parseInt(color.slice(5, 7), 16);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+  return r * 0.299 + g * 0.587 + b * 0.114 >= 120;
+}
+
 /**
- * §4.3.7 依字級眾數判定標題層級。
+ * §4.3.7 依字級眾數、粗細、顏色與上下句樣式指紋判定標題角色。
  */
 function classifyPdfHeadingRole(
-  text: string,
-  fontSize: number,
-  isBold: boolean,
+  line: PageLine,
   bodySize: number,
-  allowQuestionHeading = false
+  allowQuestionHeading = false,
+  prevLine?: PageLine,
+  nextLine?: PageLine
 ): BlockRole {
-  const trimmed = text.trim();
+  const trimmed = line.text.trim();
   if (!trimmed || trimmed.length > 60) return 'body';
   const endRe = allowQuestionHeading
     ? HEADING_DISALLOWED_END_ALLOW_Q_RE
     : HEADING_DISALLOWED_END_RE;
   if (endRe.test(trimmed)) return 'body';
 
-  if (fontSize >= bodySize * 1.2) return 'heading';
-  if (fontSize >= bodySize * 1.08 && (isBold || CHAPTER_HEADING_RE.test(trimmed))) {
+  // 若前後句為同頁、同樣式、正常行距的長正文，抑制短斷行誤升格為 heading（如「第四節以『然而神』開頭…」）
+  const isChapter = CHAPTER_HEADING_RE.test(trimmed);
+  if (!isChapter && line.fontSize < bodySize * 1.18) {
+    const isNeighborBody = (nb: PageLine | undefined, gapRatio: number | undefined): boolean => {
+      if (!nb || nb.isNoise || nb.pageNumber !== line.pageNumber || nb.layout !== line.layout) {
+        return false;
+      }
+      if (gapRatio !== undefined && gapRatio > 2.2) return false;
+      const nbText = nb.text.trim();
+      const looksLikeProse =
+        nbText.length > 40 || STRICT_SENTENCE_END_RE.test(nbText);
+      if (!looksLikeProse) return false;
+      return isStyleCompatible(lineStyleView(line), lineStyleView(nb), {
+        fontSizeTol: Math.max(0.8, bodySize * 0.08),
+      });
+    };
+    if (
+      isNeighborBody(prevLine, line.gapBeforeRatio) ||
+      isNeighborBody(nextLine, line.gapAfterRatio)
+    ) {
+      return 'body';
+    }
+  }
+
+  if (line.fontSize >= bodySize * 1.2) return 'heading';
+  if (line.fontSize >= bodySize * 1.08 && (line.isBold || isChapter)) {
     return 'heading';
   }
   return 'body';
@@ -1449,10 +1557,9 @@ function resolveBlockAlignment(
   ) {
     return alignment;
   }
-  const sameStyle =
-    Math.abs(nextLine.fontSize - lastLine.fontSize) <= Math.max(1.5, bodyFontSize * 0.12) &&
-    nextLine.isBold === lastLine.isBold &&
-    (!lastLine.fontFamily || !nextLine.fontFamily || lastLine.fontFamily === nextLine.fontFamily);
+  const sameStyle = isStyleCompatible(lineStyleView(lastLine), lineStyleView(nextLine), {
+    fontSizeTol: Math.max(1.5, bodyFontSize * 0.12),
+  });
   const gap =
     lastLine.layout === 'vertical'
       ? Math.abs(lastLine.x - nextLine.x)
@@ -1702,6 +1809,7 @@ function assembleBlocks(
     text: string;
     firstLine: PageLine;
     lastLine: PageLine;
+    lines: PageLine[];
     role: BlockRole;
     pageNumber: number;
     bodyFontSize: number;
@@ -1717,20 +1825,48 @@ function assembleBlocks(
   let inOutlineCover = false;
   let outlineCoverInitialized = false;
 
+  const lineToStyle = (
+    ln: PageLine,
+    bodyFontSize: number,
+    alignment?: BlockAlignment
+  ): StyleFingerprint => ({
+    fontSize: quantizeFontSize(ln.fontSize),
+    bodyFontSize: quantizeFontSize(bodyFontSize),
+    isBold: ln.isBold,
+    ...(ln.color ? { color: ln.color } : {}),
+    ...(ln.fontFamily ? { fontFamily: ln.fontFamily } : {}),
+    ...(alignment ? { alignment } : {}),
+    // 直排欄位的縮排為天頭退格（pageHeight - topY），橫排為左側 X 座標
+    leftIndent:
+      ln.layout === 'vertical' ? Math.max(0, ln.pageHeight - ln.y) : ln.x,
+    indentStep: 2,
+    ...(ln.gapBeforeRatio !== undefined ? { gapBeforeRatio: ln.gapBeforeRatio } : {}),
+    ...(ln.gapAfterRatio !== undefined ? { gapAfterRatio: ln.gapAfterRatio } : {}),
+    ...(ln.leadingGapRatio !== undefined ? { leadingGapRatio: ln.leadingGapRatio } : {}),
+    weight: ln.weight,
+    pageNumber: ln.pageNumber,
+  });
+
   const emitNoise = (noiseLine: PageLine) => {
     const text = noiseLine.text.trim();
     if (!text) return;
     seq++;
     const role: BlockRole = isTocLeaderLine(text) ? 'toc' : 'noise';
+    const id = `b-${String(seq).padStart(3, '0')}`;
+    const style = mergeStyleFingerprints([
+      lineToStyle(noiseLine, bodySize, inferLineAlignment(noiseLine)),
+    ]);
     blocks.push({
-      id: `b-${String(seq).padStart(3, '0')}`,
+      id,
       order: seq - 1,
       role,
       ruleRole: role,
       text,
       pageNumber: noiseLine.pageNumber,
       skipped: true,
+      ...(style ? { style } : {}),
     });
+    if (style) hintsById.set(id, { ...style });
   };
 
   const emitPendingNoise = () => {
@@ -1762,20 +1898,56 @@ function assembleBlocks(
           text.length > 60
             ? 'body'
             : current.role;
-        // 獨立成塊且符合章標題格式的同字級短行升格為 heading
+        // 獨立成塊且符合章標題格式的同字級短行升格為 heading（但抑制與相鄰同指紋正常行距正文相接的敘事短句，如「第四節以『然而神』開頭」）
+        const nextLineForFlush = findNextContentLine(curLineIdx);
+        const matchesSameStyleProse = (nb: PageLine | undefined, gapRatio: number | undefined): boolean => {
+          if (!nb || nb.isNoise || nb.pageNumber !== current!.pageNumber || nb.layout !== current!.firstLine.layout) {
+            return false;
+          }
+          if (gapRatio !== undefined && gapRatio > 2.0) return false;
+          const nbText = nb.text.trim();
+          if (nbText.length <= 40 && !STRICT_SENTENCE_END_RE.test(nbText)) return false;
+          return isStyleCompatible(lineStyleView(current!.firstLine), lineStyleView(nb), {
+            fontSizeTol: Math.max(0.8, current!.bodyFontSize * 0.08),
+          });
+        };
+        const isEmbeddedProseChapterRef =
+          current.firstLine.fontSize < current.bodyFontSize * 1.08 &&
+          (matchesSameStyleProse(nextLineForFlush, current.lastLine.gapAfterRatio) ||
+            (blocks.length > 0 &&
+              blocks[blocks.length - 1].pageNumber === current.pageNumber &&
+              blocks[blocks.length - 1].role === 'body' &&
+              (current.firstLine.gapBeforeRatio ?? Infinity) <= 2.0 &&
+              isStyleCompatible(lineStyleView(current.firstLine), blocks[blocks.length - 1].style, {
+                fontSizeTol: Math.max(0.8, current.bodyFontSize * 0.08),
+              })));
         const finalRole: BlockRole =
           baseRole === 'body' &&
           !currentPolicy.bibleOutlineMode &&
+          !isEmbeddedProseChapterRef &&
           text.length <= 60 &&
           !HEADING_DISALLOWED_END_RE.test(text) &&
           CHAPTER_HEADING_RE.test(text)
             ? 'heading'
             : baseRole;
         const id = `b-${String(seq).padStart(3, '0')}`;
-        const styleSig =
-          finalRole === 'body'
-            ? `${Math.round(current.firstLine.fontSize * 2) / 2}|${current.firstLine.isBold ? 1 : 0}|${current.firstLine.fontFamily ?? ''}`
-            : undefined;
+        const alignment = resolveBlockAlignment(
+          current.firstLine,
+          current.lastLine,
+          findNextContentLine(curLineIdx),
+          current.bodyFontSize
+        );
+        const mergedStyle = mergeStyleFingerprints(
+          current.lines.map((ln, idx) =>
+            lineToStyle(ln, current!.bodyFontSize, idx === 0 ? alignment : undefined)
+          )
+        );
+        const style: StyleFingerprint | undefined = mergedStyle
+          ? {
+              ...mergedStyle,
+              ...(current.isCover ? { explicitHeadingLevel: 1 } : {}),
+            }
+          : undefined;
         blocks.push({
           id,
           order: seq - 1,
@@ -1784,29 +1956,11 @@ function assembleBlocks(
           text,
           pageNumber: current.pageNumber,
           skipped: finalRole === 'noise',
-          ...(styleSig ? { styleSig } : {}),
+          ...(style ? { style } : {}),
         });
         hintsById.set(id, {
-          fontSize: current.firstLine.fontSize,
-          bodyFontSize: current.bodyFontSize,
-          isBold: current.firstLine.isBold,
-          ...(current.firstLine.fontFamily ? { fontFamily: current.firstLine.fontFamily } : {}),
-          alignment: resolveBlockAlignment(
-            current.firstLine,
-            current.lastLine,
-            findNextContentLine(curLineIdx),
-            current.bodyFontSize
-          ),
-          // 直排欄位的縮排為天頭退格（pageHeight - topY），橫排為左側 X 座標
-          leftIndent:
-            current.firstLine.layout === 'vertical'
-              ? Math.max(0, current.firstLine.pageHeight - current.firstLine.y)
-              : current.firstLine.x,
-          ...(current.firstLine.leadingGapRatio !== undefined
-            ? { leadingGapRatio: current.firstLine.leadingGapRatio }
-            : {}),
+          ...(style ?? {}),
           ...(current.isContinuingLine ? { isContinuingLine: true } : {}),
-          ...(current.isCover ? { explicitHeadingLevel: 1 } : {}),
           pageNumber: current.pageNumber,
         });
       }
@@ -1914,6 +2068,7 @@ function assembleBlocks(
           text: line.text,
           firstLine: line,
           lastLine: line,
+          lines: [line],
           role: lineRole,
           pageNumber: line.pageNumber,
           bodyFontSize: categoryBaseSize,
@@ -1951,6 +2106,7 @@ function assembleBlocks(
         emitPendingNoise();
         current.text = joinLinesSmart(current.text, line.text);
         current.lastLine = line;
+        current.lines.push(line);
         current.lastLineWasFirstIndent = false;
       } else {
         flush();
@@ -1958,6 +2114,7 @@ function assembleBlocks(
           text: line.text,
           firstLine: line,
           lastLine: line,
+          lines: [line],
           role: lineRole,
           pageNumber: line.pageNumber,
           bodyFontSize: categoryBaseSize,
@@ -1974,12 +2131,20 @@ function assembleBlocks(
       policy.perPageHeadingScale
         ? (pageBodySizes.get(line.pageNumber) ?? categoryBaseSize)
         : categoryBaseSize;
+    let prevNonNoise: PageLine | undefined;
+    for (let k = lineIdx - 1; k >= 0; k--) {
+      if (!lines[k].isNoise) {
+        prevNonNoise = lines[k];
+        break;
+      }
+    }
+    const nextNonNoise = findNextContentLine(lineIdx + 1);
     let lineRole = classifyPdfHeadingRole(
-      line.text,
-      line.fontSize,
-      line.isBold,
+      line,
       effectiveBodySize,
-      Boolean(policy.allowQuestionHeading)
+      Boolean(policy.allowQuestionHeading),
+      prevNonNoise,
+      nextNonNoise
     );
     let isBoldPromotedHeading = false;
     if (
@@ -2004,6 +2169,7 @@ function assembleBlocks(
         text: line.text,
         firstLine: line,
         lastLine: line,
+        lines: [line],
         role: lineRole,
         pageNumber: line.pageNumber,
         bodyFontSize: effectiveBodySize,
@@ -2016,13 +2182,9 @@ function assembleBlocks(
     const isSectionStart =
       policy.splitOnSectionMarkers && SECTION_MARKER_RE.test(line.text.trim());
     const hadPendingNoise = pendingNoise.length > 0;
-    const sameFontSize =
-      Math.abs(line.fontSize - prevLine.fontSize) <= Math.max(1.5, categoryBaseSize * 0.12);
-    const sameFontStyle =
-      sameFontSize &&
-      (!policy.styleAwareSlideMerge ||
-        (line.isBold === prevLine.isBold &&
-          (!line.fontFamily || !prevLine.fontFamily || line.fontFamily === prevLine.fontFamily)));
+    const sameFontStyle = isStyleCompatible(lineStyleView(prevLine), lineStyleView(line), {
+      fontSizeTol: Math.max(1.5, categoryBaseSize * 0.12),
+    });
     const sameFlow =
       line.layout === prevLine.layout &&
       (line.layout === 'vertical'
@@ -2066,12 +2228,14 @@ function assembleBlocks(
       ) {
         current.text = joinLinesSmart(current.text, line.text);
         current.lastLine = line;
+        current.lines.push(line);
       } else {
         flush();
         current = {
           text: line.text,
           firstLine: line,
           lastLine: line,
+          lines: [line],
           role: lineRole,
           pageNumber: line.pageNumber,
           bodyFontSize: effectiveBodySize,
@@ -2148,12 +2312,14 @@ function assembleBlocks(
         ? `${current.text.trimEnd()} ${line.text.trimStart()}`
         : joinLinesSmart(current.text, line.text);
       current.lastLine = line;
+      current.lines.push(line);
     } else {
       flush();
       current = {
         text: line.text,
         firstLine: line,
         lastLine: line,
+        lines: [line],
         role: lineRole,
         pageNumber: line.pageNumber,
         bodyFontSize: effectiveBodySize,
@@ -2191,6 +2357,8 @@ export interface PdfParseOptions {
   pageRange?: { start: number; end: number };
   /** 強制指定整份文件的直／橫排方向（供長 PDF 分段續載沿用首段判定） */
   layoutDirection?: 'horizontal' | 'vertical';
+  /** 前段已確立的文件級樣式接續狀態（供分段續載固定既有層級） */
+  priorStyleState?: DocStyleState;
 }
 
 /** 快速讀取 PDF 總頁數（不提取文字層，供決定是否啟用分段解析） */
@@ -2215,19 +2383,13 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
-function computeMedian(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)];
-}
-
 function extractPdfFingerprintSignature(
   nonEmptyPages: readonly PageData[],
   producer: string | undefined,
   fileName: string
 ): FingerprintSignature {
-  const pageWidth = round1(computeMedian(nonEmptyPages.map((p) => p.width)));
-  const pageHeight = round1(computeMedian(nonEmptyPages.map((p) => p.height)));
+  const pageWidth = round1(median(nonEmptyPages.map((p) => p.width)));
+  const pageHeight = round1(median(nonEmptyPages.map((p) => p.height)));
 
   const fontBuckets = new Map<number, number>();
   const leftMargins: number[] = [];
@@ -2236,7 +2398,7 @@ function extractPdfFingerprintSignature(
 
   for (const page of nonEmptyPages) {
     const isVertical = detectPageLayout(page) === 'vertical';
-    const pageBodySize = computeMedian(page.items.map((it) => it.fontSize)) || 12;
+    const pageBodySize = median(page.items.map((it) => it.fontSize)) || 12;
     const midXs: number[] = [];
     const topParts: string[] = [];
     const bottomParts: string[] = [];
@@ -2307,7 +2469,7 @@ function extractPdfFingerprintSignature(
     pageWidth,
     pageHeight,
     bodyFontSize,
-    leftMargin: round1(computeMedian(leftMargins)),
+    leftMargin: round1(median(leftMargins)),
     headerFooterTokens: Array.from(headerFooterSet).sort(),
     ...(producer ? { producer } : {}),
     outlineMarkers: Array.from(markerSet).sort(),
@@ -2421,12 +2583,15 @@ export async function parsePdfFile(
         { fontFamily?: string; vertical?: boolean }
       >;
 
-      // 載入頁面字型物件以讀取真實字族／粗細與 Fake Bold（Tr = 2）
+      // 載入頁面字型物件以讀取真實字族／粗細、Fake Bold（Tr = 2）與文字填色
       let fakeBoldFlags: boolean[] | null = null;
+      let fillColorFlags: (string | undefined)[] | null = null;
       const resolvedFonts = new Map<string, { fontFamily: string; isBold: boolean }>();
       try {
         const opList = await page.getOperatorList();
-        fakeBoldFlags = extractFakeBoldCharFlags(opList, pdfjs.OPS);
+        const opStyles = extractTextOpStyles(opList, pdfjs.OPS);
+        fakeBoldFlags = opStyles.fakeBold;
+        fillColorFlags = opStyles.colors;
         for (const fname of Object.keys(styles ?? {})) {
           const commonObj = page.commonObjs.has(fname) ? page.commonObjs.get(fname) : null;
           resolvedFonts.set(fname, resolvePdfFontInfo(fname, styles[fname]?.fontFamily, commonObj));
@@ -2436,7 +2601,7 @@ export async function parsePdfFile(
       }
 
       const items: RawGlyph[] = [];
-      let fakeBoldCursor = 0;
+      let opCursor = 0;
       for (const raw of textContent.items) {
         if (!('str' in raw) || !raw.str) continue;
         const cleanStr = raw.str.replace(/\u0000/g, '');
@@ -2444,12 +2609,21 @@ export async function parsePdfFile(
         if (nonWsCount === 0) continue;
 
         let isFakeBold = false;
-        if (fakeBoldFlags) {
-          let hits = 0;
-          for (let k = 0; k < nonWsCount && fakeBoldCursor < fakeBoldFlags.length; k++) {
-            if (fakeBoldFlags[fakeBoldCursor++]) hits++;
+        let glyphColor: string | undefined;
+        if (fakeBoldFlags || fillColorFlags) {
+          let boldHits = 0;
+          const colorCounts = new Map<string, number>();
+          for (let k = 0; k < nonWsCount; k++) {
+            const idx = opCursor + k;
+            if (fakeBoldFlags && idx < fakeBoldFlags.length && fakeBoldFlags[idx]) boldHits++;
+            if (fillColorFlags && idx < fillColorFlags.length) {
+              const c = fillColorFlags[idx];
+              if (c) colorCounts.set(c, (colorCounts.get(c) ?? 0) + 1);
+            }
           }
-          isFakeBold = hits >= nonWsCount * 0.5;
+          isFakeBold = boldHits >= nonWsCount * 0.5;
+          glyphColor = pickModeKey(colorCounts);
+          opCursor += nonWsCount;
         }
 
         const [a, b, c, d, tx, ty] = raw.transform;
@@ -2484,6 +2658,7 @@ export async function parsePdfFile(
           fontFamily: fontInfo.fontFamily,
           isRotatedVertical,
           isBold,
+          ...(glyphColor ? { color: glyphColor } : {}),
         });
       }
 
@@ -2670,12 +2845,12 @@ export async function parsePdfFile(
       dominantCategory,
       pageCategories
     );
-    const ruledBlocks = applyRulesForBlocksByPage(hintedBlocks, dominantCategory, pageCategories);
-    const alignedHints = ruledBlocks.map((b) => hintsById.get(b.id));
-    const blocks = ensureBibleHeadingSpaces(
-      analyzeDocumentStructure(ruledBlocks, alignedHints, dominantCategory, pageCategories),
+    const { blocks, alignedHints } = structureBlocks(
+      hintedBlocks,
+      hintedBlocks.map((b) => hintsById.get(b.id)),
       dominantCategory,
-      pageCategories
+      pageCategories,
+      options?.priorStyleState
     );
 
     const firstH1 = blocks.find(

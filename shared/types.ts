@@ -9,9 +9,54 @@ export type SourceFormat =
   | 'paste';
 
 /** 目前解析管線版本號（供文件庫偵測舊版文件並提示重新分析） */
-export const CURRENT_PIPELINE_VERSION = 4;
+export const CURRENT_PIPELINE_VERSION = 5;
 
 export type LayoutDirection = 'horizontal' | 'vertical' | 'mixed';
+
+export type BlockAlignment = 'left' | 'center' | 'right' | 'justify';
+
+/** 統一之樣式指紋（句／行級暫態整併為段落級後持久化於 TextBlock.style） */
+export interface StyleFingerprint {
+  fontSize?: number;
+  bodyFontSize?: number;
+  isBold?: boolean;
+  isItalic?: boolean;
+  underline?: boolean;
+  /** 正規化小寫十六進位填色（如 "#cc0000"） */
+  color?: string;
+  fontFamily?: string;
+  fontEastAsia?: string;
+  fontAscii?: string;
+  styleId?: string;
+  alignment?: BlockAlignment;
+  /** 左縮排（橫排為 X，直排為天頭退格 pageHeight - topY，單位 pt） */
+  leftIndent?: number;
+  rightIndent?: number;
+  firstLineOffset?: number;
+  /** 依來源區分的縮排量化步長（PDF=2pt，DOCX/預設=0.2pt） */
+  indentStep?: number;
+  /** 相對基準字級的前距比例 */
+  gapBeforeRatio?: number;
+  /** 相對基準字級的後距比例 */
+  gapAfterRatio?: number;
+  keepNext?: boolean;
+  outlineLvl?: number;
+  explicitHeadingLevel?: number;
+  leadingGapRatio?: number;
+  /** 首行序號輕量簽章 */
+  numberingSig?: string;
+  /** 有效字元權重（供後續跨頁合併做精確加權眾數整併） */
+  weight?: number;
+  pageNumber?: number;
+}
+
+/** 文件級樣式接續狀態（供分段續載與重開文件延續層級判斷） */
+export interface DocStyleState {
+  bodyFontSize?: number;
+  medianGapRatio?: number;
+  headingStyleLevels: Record<string, number>;
+  numberedStyleLevels: Record<string, { level: number; sig: string }>;
+}
 
 export type BlockRole =
   | 'heading'
@@ -137,8 +182,8 @@ export interface TextBlock {
   flags?: string[];
   /** 是否已經過 AI 區塊角色檢查（供長文分階段續跑與去重，還原規則時清除） */
   aiChecked?: boolean;
-  /** 簡短視覺樣式指紋（字級|粗體|字體，供跨頁合併 decision 前置過濾） */
-  styleSig?: string;
+  /** 段落級樣式指紋（由句／行指紋整併產生，供跨頁合併、分段續載與重開接續判斷） */
+  style?: StyleFingerprint;
   /** 是否已檢查過本區塊與下一個跨頁區塊是否合併（避免重複呼叫 AI） */
   mergeChecked?: boolean;
   /** 區塊穩定錨點（頁碼|正規化前24字|同錨重複序號），供重跑管線轉移使用者覆寫 */
@@ -288,6 +333,8 @@ export interface DocumentRecord {
   sourceId?: string;
   /** 解析管線中繼資料（版本、類別來源、信心度、範本 ID） */
   analysis?: DocumentAnalysis;
+  /** 文件級樣式接續狀態（基準字級／行距與已確立之層級樣式鍵表） */
+  styleState?: DocStyleState;
   /** 文件版面／來源指紋（供自動學習與比對本機範本） */
   fingerprintSignature?: FingerprintSignature;
   /** 使用者手動覆寫清單（以 anchor 追蹤，重跑解析時自動轉移） */

@@ -393,19 +393,19 @@ export function ReaderView({
     [doc, currentBlockIndex],
   );
 
-  // 載入文章且設定開啟 AI 時，延後至首幀繪製後自動執行一次 AI 整理（含失敗與手動還原防重試）
+  // 載入文章且設定開啟 AI 時，只要仍有未檢查區塊／配對／層級，延後至首幀繪製後自動觸發一次（保留手動暫停與冷卻防重試）
   useEffect(() => {
-    if (!aiAssistEnabled || doc.aiCleaned || doc.aiAutoRan || doc.aiAutoPaused || aiBusy) return;
+    if (!aiAssistEnabled || doc.aiAutoPaused || aiBusy || nextAiAction.mode === 'done') return;
     if (autoAttemptedDocsRef.current.has(doc.id)) return;
     const timer = window.setTimeout(() => {
       if (autoAttemptedDocsRef.current.has(doc.id)) return;
-      if (onAiClean({ auto: true })) {
+      if (onAiClean({ auto: true, fromBlockIndex: nextAiAction.startBlockIndex })) {
         autoAttemptedDocsRef.current.add(doc.id);
         lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [aiAssistEnabled, doc.id, doc.aiCleaned, doc.aiAutoRan, doc.aiAutoPaused, aiBusy, currentBlockIndex, onAiClean]);
+  }, [aiAssistEnabled, doc.id, doc.aiAutoPaused, aiBusy, nextAiAction.mode, nextAiAction.startBlockIndex, currentBlockIndex, onAiClean]);
 
   // 以 ResizeObserver 同步 sticky 待確認提示框高度至 --review-bar-h，避免跳轉時區塊被遮住
   useEffect(() => {
@@ -591,7 +591,7 @@ export function ReaderView({
 
   // 播放進度或捲動靠近未整理區段時，自動續跑下一安全 Decision AI 視窗（去重防連鎖／防失敗重打）
   useEffect(() => {
-    if (!aiAssistEnabled || !doc.aiAutoRan || doc.aiAutoPaused || aiBusy || nextAiAction.mode === 'done') {
+    if (!aiAssistEnabled || doc.aiAutoPaused || aiBusy || nextAiAction.mode === 'done') {
       return;
     }
     const playbackNear =
@@ -615,7 +615,6 @@ export function ReaderView({
   }, [
     aiAssistEnabled,
     doc.id,
-    doc.aiAutoRan,
     doc.aiAutoPaused,
     aiBusy,
     nextAiAction,

@@ -1612,7 +1612,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
   });
 
   it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 4 與中英第二聲線／範本開關遷移', () => {
-    expect(CURRENT_PIPELINE_VERSION).toBe(4);
+    expect(CURRENT_PIPELINE_VERSION).toBe(5);
     expect(DEFAULT_SETTINGS.zhDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.enDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.templateFingerprintEnabled).toBe(true);
@@ -2998,17 +2998,19 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     ).toContain('bible_refs');
   });
 
-  it('跨頁合併前置篩選與 AI 決策套用（含同 styleSig 過濾、鏈式合併、保留 noise 與 mergeChecked）', () => {
+  it('跨頁合併前置篩選與 AI 決策套用（含統一段落指紋過濾、權重整併、鏈式合併、保留 noise 與 mergeChecked）', () => {
+    const song = { fontSize: 12, isBold: false, fontFamily: 'Song', alignment: 'left' as const, gapBeforeRatio: 1.2, gapAfterRatio: 1.1, weight: 5 };
+    const hei = { fontSize: 14, isBold: true, fontFamily: 'Hei', alignment: 'left' as const, weight: 5 };
     const blocks = [
-      { id: 'b1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '我們還沒有', pageNumber: 1, skipped: false, styleSig: '12|0|Song' },
+      { id: 'b1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '我們還沒有', pageNumber: 1, skipped: false, style: { ...song, gapBeforeRatio: 1.5, gapAfterRatio: 0.9, weight: 5 } },
       { id: 'n1', order: 1, role: 'noise' as const, ruleRole: 'noise' as const, text: '1', pageNumber: 1, skipped: true },
-      { id: 'b2', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '開始實行', pageNumber: 2, skipped: false, styleSig: '12|0|Song' },
-      { id: 'b3', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '神命定的路。', pageNumber: 3, skipped: false, styleSig: '12|0|Song' },
-      { id: 'b4', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '不同樣式尾', pageNumber: 4, skipped: false, styleSig: '14|1|Hei' },
-      { id: 'b5', order: 5, role: 'body' as const, ruleRole: 'body' as const, text: '完整句子。', pageNumber: 5, skipped: false, styleSig: '12|0|Song' },
-      { id: 'b6', order: 6, role: 'body' as const, ruleRole: 'body' as const, text: '下一頁開始。', pageNumber: 6, skipped: false, styleSig: '12|0|Song' },
-      { id: 'b7', order: 7, role: 'body' as const, ruleRole: 'body' as const, text: '未完成句尾', pageNumber: 7, skipped: false, styleSig: '12|0|Song' },
-      { id: 'b8', order: 8, role: 'body' as const, ruleRole: 'body' as const, text: '獨立段落開頭。', pageNumber: 8, skipped: false, styleSig: '12|0|Song' },
+      { id: 'b2', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '開始實行', pageNumber: 2, skipped: false, style: { ...song, weight: 4 } },
+      { id: 'b3', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '神命定的路。', pageNumber: 3, skipped: false, style: { ...song, gapAfterRatio: 1.8, weight: 6 } },
+      { id: 'b4', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '不同樣式尾', pageNumber: 4, skipped: false, style: hei },
+      { id: 'b5', order: 5, role: 'body' as const, ruleRole: 'body' as const, text: '完整句子。', pageNumber: 5, skipped: false, style: song },
+      { id: 'b6', order: 6, role: 'body' as const, ruleRole: 'body' as const, text: '下一頁開始。', pageNumber: 6, skipped: false, style: song },
+      { id: 'b7', order: 7, role: 'body' as const, ruleRole: 'body' as const, text: '未完成句尾', pageNumber: 7, skipped: false, style: song },
+      { id: 'b8', order: 8, role: 'body' as const, ruleRole: 'body' as const, text: '獨立段落開頭。', pageNumber: 8, skipped: false, style: song },
     ];
     const pairs = selectCrossPageMergePairs(blocks);
     expect(pairs.map((p) => p.id)).toEqual(['b1|b2', 'b2|b3', 'b7|b8']);
@@ -3027,13 +3029,62 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       'auto_per_sentence'
     );
     expect(mergedCount).toBe(2);
-    expect(mergedDoc.blocks.find((b) => b.id === 'b1')?.text).toBe('我們還沒有開始實行神命定的路。');
-    expect(mergedDoc.blocks.find((b) => b.id === 'b1')?.mergeChecked).toBe(true);
+    const mergedB1 = mergedDoc.blocks.find((b) => b.id === 'b1');
+    expect(mergedB1?.text).toBe('我們還沒有開始實行神命定的路。');
+    expect(mergedB1?.mergeChecked).toBe(true);
+    expect(mergedB1?.style?.weight).toBe(15);
+    expect(mergedB1?.style?.gapBeforeRatio).toBe(1.5);
+    expect(mergedB1?.style?.gapAfterRatio).toBe(1.8);
     expect(mergedDoc.blocks.find((b) => b.id === 'n1')?.role).toBe('noise');
     expect(mergedDoc.blocks.some((b) => b.id === 'b2' || b.id === 'b3')).toBe(false);
     expect(mergedDoc.blocks.find((b) => b.id === 'b7')?.text).toBe('未完成句尾');
     expect(mergedDoc.blocks.find((b) => b.id === 'b7')?.mergeChecked).toBe(true);
     // 已標記 mergeChecked 後再次篩選應為空
     expect(selectCrossPageMergePairs(mergedDoc.blocks)).toEqual([]);
+  });
+
+  it('PUA 補字後重跑結構化（保留手動覆寫並僅清除變動塊 aiChecked）且跨頁合併不限角色、異角色合併清 aiChecked', () => {
+    const puaDoc = {
+      ...parsePastedText('佔位', 'PUA 結構化'),
+      category: 'prose' as const,
+      blocks: [
+        { id: 'u1', order: 0, role: 'heading' as const, ruleRole: 'body' as const, roleSource: 'user' as const, level: 2, levelSource: 'user' as const, text: '手動標題\uE5E3', pageNumber: 1, skipped: false, aiChecked: true },
+        { id: 'p1', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '壹 計畫', pageNumber: 1, skipped: false, aiChecked: true },
+        { id: 'p2', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '\uE5F0 目標', pageNumber: 1, skipped: false, aiChecked: true },
+        { id: 'p3', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '未變動內文。', pageNumber: 1, skipped: false, aiChecked: true },
+      ],
+    };
+    const mapped = applyGlyphMapToDocument(
+      puaDoc,
+      { '\uE5E3': '著', '\uE5F0': '參' },
+      'auto_per_sentence'
+    );
+    expect(mapped.blocks.find((b) => b.id === 'u1')?.role).toBe('heading');
+    expect(mapped.blocks.find((b) => b.id === 'u1')?.roleSource).toBe('user');
+    expect(mapped.blocks.find((b) => b.id === 'u1')?.level).toBe(2);
+    expect(mapped.blocks.find((b) => b.id === 'u1')?.aiChecked).toBeUndefined();
+    expect(mapped.blocks.find((b) => b.id === 'p2')?.role).toBe('numbered');
+    expect(mapped.blocks.find((b) => b.id === 'p2')?.aiChecked).toBeUndefined();
+    expect(mapped.blocks.find((b) => b.id === 'p3')?.aiChecked).toBe(true);
+
+    const style = { fontSize: 14, isBold: false, fontFamily: 'Song', weight: 10 };
+    const crossDoc = {
+      ...parsePastedText('佔位', '異角色跨頁'),
+      blocks: [
+        { id: 'c1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '（羅五', pageNumber: 1, skipped: false, aiChecked: true, style },
+        { id: 'c2', order: 1, role: 'numbered' as const, ruleRole: 'numbered' as const, text: '一 1。）', pageNumber: 2, skipped: false, aiChecked: true, style },
+      ],
+    };
+    expect(describeNextAiAction(crossDoc).mode).toBe('full');
+    const pairs = selectCrossPageMergePairs(crossDoc.blocks);
+    expect(pairs.map((p) => p.id)).toEqual(['c1|c2']);
+    const { doc: merged } = applyAiMergeDecisions(
+      crossDoc,
+      [{ id: 'c1|c2', merge: true, confidence: 0.95 }],
+      'auto_per_sentence'
+    );
+    expect(merged.blocks[0].role).toBe('body');
+    expect(merged.blocks[0].text).toBe('（羅五一 1。）');
+    expect(merged.blocks[0].aiChecked).toBeUndefined();
   });
 });

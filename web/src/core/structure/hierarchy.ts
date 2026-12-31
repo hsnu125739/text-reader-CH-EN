@@ -1,12 +1,28 @@
-import type { DocCategory, ParseResult, TextBlock } from '@reader/shared';
+import type {
+  BlockAlignment,
+  DocCategory,
+  DocStyleState,
+  ParseResult,
+  StyleFingerprint,
+  TextBlock,
+} from '@reader/shared';
 import {
   detectNumberings,
   toBlockNumberingMeta,
-  type BlockAlignment,
   type BlockLayoutHint,
   type NumberingInputItem,
   type ParsedNumbering,
 } from './numbering';
+import { detectDocumentFeatures } from '../features';
+import { applyRulesForBlocksByPage, ensureBibleHeadingSpaces } from '../rule-registry';
+import {
+  alignmentRank,
+  computeStyleKey,
+  effectiveIndent,
+  isStyleCompatible,
+  quantizeFontSize,
+  toPersistedStyle,
+} from './style';
 
 export type WebParseResult = ParseResult & { layoutHints?: (BlockLayoutHint | undefined)[] };
 
@@ -20,24 +36,6 @@ export interface NumberedEvent {
   index: number;
   numbering: ParsedNumbering;
   hint?: BlockLayoutHint;
-}
-
-interface StyleFingerprint {
-  styleId: string;
-  fontEastAsia: string | undefined;
-  fontAscii: string | undefined;
-  fontSize: number;
-  isBold: boolean;
-  isItalic: boolean;
-  underline: boolean;
-  color: string | undefined;
-  alignment: BlockAlignment | undefined;
-  leftIndent: number;
-  rightIndent: number;
-  firstLineOffset: number;
-  keepNext: boolean;
-  outlineLvl: number;
-  sig: string;
 }
 
 export interface NumberingGroup {
@@ -93,60 +91,15 @@ export interface GroupSampleSelection {
 
 const STRONG_EDGE_WEIGHT = 1_000_000;
 
-function quantize02(v: number | undefined): number {
-  return v === undefined ? 0 : Math.round(v / 0.2);
-}
-
-function quantizeHalf(v: number | undefined): number {
-  return v === undefined ? 0 : Math.round(v * 2) / 2;
-}
-
-function alignmentRank(a: BlockAlignment | undefined): number {
-  return a === 'center' ? 0 : a === 'right' ? 2 : 1;
-}
-
-function buildFingerprint(item: NumberedEvent): StyleFingerprint {
+function toNumberingStyle(item: NumberedEvent): StyleFingerprint {
   const h = item.hint;
   const fallbackFont = h?.fontFamily || undefined;
-  const rawColor = h?.color?.trim().toLowerCase();
   return {
-    styleId: h?.styleId ?? '',
+    ...(h ?? {}),
     fontEastAsia: h?.fontEastAsia ?? fallbackFont,
     fontAscii: h?.fontAscii ?? fallbackFont,
-    fontSize: quantizeHalf(h?.fontSize),
-    isBold: Boolean(h?.isBold),
-    isItalic: Boolean(h?.isItalic),
-    underline: Boolean(h?.underline),
-    color: rawColor && rawColor !== 'auto' ? rawColor : undefined,
-    alignment: h?.alignment,
-    leftIndent: quantize02(h?.leftIndent),
-    rightIndent: quantize02(h?.rightIndent),
-    firstLineOffset: quantize02(h?.firstLineOffset),
-    keepNext: Boolean(h?.keepNext),
-    outlineLvl: h?.outlineLvl ?? -1,
-    sig: item.numbering.sig,
+    numberingSig: item.numbering.sig,
   };
-}
-
-function fingerprintsCompatible(a: StyleFingerprint, b: StyleFingerprint): boolean {
-  const eaOk = a.fontEastAsia === undefined || b.fontEastAsia === undefined || a.fontEastAsia === b.fontEastAsia;
-  const asOk = a.fontAscii === undefined || b.fontAscii === undefined || a.fontAscii === b.fontAscii;
-  if (!eaOk || !asOk) return false;
-  return (
-    a.styleId === b.styleId &&
-    a.fontSize === b.fontSize &&
-    a.isBold === b.isBold &&
-    a.isItalic === b.isItalic &&
-    a.underline === b.underline &&
-    a.color === b.color &&
-    a.alignment === b.alignment &&
-    a.leftIndent === b.leftIndent &&
-    a.rightIndent === b.rightIndent &&
-    a.firstLineOffset === b.firstLineOffset &&
-    a.keepNext === b.keepNext &&
-    a.outlineLvl === b.outlineLvl &&
-    a.sig === b.sig
-  );
 }
 
 function mergeWildcardFonts(target: StyleFingerprint, incoming: StyleFingerprint): void {
@@ -162,23 +115,20 @@ function compressTupleRanks(keys: readonly (readonly [number, number])[]): Map<s
   return new Map(sorted.map(([str], idx) => [str, idx + 1]));
 }
 
-/** 計算標題視覺排序鍵，鍵完全相同者歸為同層級 */
+/** 計算標題視覺排序鍵（置中忽略縮排，含字級、對齊、粗細、字體、顏色） */
 function headingVisualKey(h: BlockLayoutHint | undefined): string {
-  const fs = quantizeHalf(h?.fontSize);
-  const align = alignmentRank(h?.alignment);
-  const bold = h?.isBold ? 0 : 1;
-  const indent = Math.round((h?.leftIndent ?? 0) / 2) * 2;
-  return `${fs}|${align}|${bold}|${indent}`;
+  return computeStyleKey(h, 'heading');
 }
 
 function compareHeadingVisual(a: BlockLayoutHint | undefined, b: BlockLayoutHint | undefined): number {
-  const fsDiff = quantizeHalf(b?.fontSize) - quantizeHalf(a?.fontSize);
+  const fsDiff = quantizeFontSize(b?.fontSize) - quantizeFontSize(a?.fontSize);
   if (fsDiff !== 0) return fsDiff;
   const alignDiff = alignmentRank(a?.alignment) - alignmentRank(b?.alignment);
   if (alignDiff !== 0) return alignDiff;
   const boldDiff = (a?.isBold ? 0 : 1) - (b?.isBold ? 0 : 1);
   if (boldDiff !== 0) return boldDiff;
-  return Math.round((a?.leftIndent ?? 0) / 2) - Math.round((b?.leftIndent ?? 0) / 2);
+  if (a?.alignment === 'center' && b?.alignment === 'center') return 0;
+  return (effectiveIndent(a) ?? 0) - (effectiveIndent(b) ?? 0);
 }
 
 /**
@@ -340,9 +290,13 @@ interface InternalGroup {
 function buildStyleGroups(events: readonly NumberedEvent[]): InternalGroup[] {
   const runs: InternalGroup[] = [];
   for (const ev of events) {
-    const fp = buildFingerprint(ev);
+    const fp = toNumberingStyle(ev);
     const prev = runs[runs.length - 1];
-    if (prev && prev.events[prev.events.length - 1].index + 1 === ev.index && fingerprintsCompatible(prev.fp, fp)) {
+    if (
+      prev &&
+      prev.events[prev.events.length - 1].index + 1 === ev.index &&
+      isStyleCompatible(prev.fp, fp, { strictGrouping: true })
+    ) {
       prev.events.push(ev);
       mergeWildcardFonts(prev.fp, fp);
     } else {
@@ -352,7 +306,7 @@ function buildStyleGroups(events: readonly NumberedEvent[]): InternalGroup[] {
 
   const groups: InternalGroup[] = [];
   for (const run of runs) {
-    const target = groups.find((g) => fingerprintsCompatible(g.fp, run.fp));
+    const target = groups.find((g) => isStyleCompatible(g.fp, run.fp, { strictGrouping: true }));
     if (target) {
       target.events.push(...run.events);
       mergeWildcardFonts(target.fp, run.fp);
@@ -904,17 +858,67 @@ export const SKIP_NUMBERING_ROLES = new Set([
   'quote',
 ]);
 
+/** 自已分析區塊建立／更新文件級樣式接續狀態（供分段續載與重開延續判斷） */
+export function buildDocStyleState(
+  blocks: readonly TextBlock[],
+  prior?: DocStyleState,
+  overwriteLevels = false
+): DocStyleState {
+  const headingStyleLevels: Record<string, number> = { ...(prior?.headingStyleLevels ?? {}) };
+  const numberedStyleLevels: Record<string, { level: number; sig: string }> = {
+    ...(prior?.numberedStyleLevels ?? {}),
+  };
+  let bodyFontSize = prior?.bodyFontSize;
+  const gapRatios: number[] = [];
+
+  for (const b of blocks) {
+    if (!b.style) continue;
+    if (bodyFontSize === undefined && b.style.bodyFontSize !== undefined) {
+      bodyFontSize = b.style.bodyFontSize;
+    }
+    if (b.role === 'body' && !b.skipped && b.style.gapBeforeRatio !== undefined) {
+      gapRatios.push(b.style.gapBeforeRatio);
+    }
+    if (b.skipped || b.level === undefined) continue;
+    if (b.role === 'heading') {
+      const k = computeStyleKey(b.style, 'heading');
+      if (overwriteLevels || headingStyleLevels[k] === undefined) headingStyleLevels[k] = b.level;
+    } else if (b.role === 'numbered' && b.numbering) {
+      const k = computeStyleKey({ ...b.style, numberingSig: b.numbering.sig }, 'numbered');
+      if (overwriteLevels || numberedStyleLevels[k] === undefined) {
+        numberedStyleLevels[k] = { level: b.level, sig: b.numbering.sig };
+      }
+    }
+  }
+
+  let medianGapRatio = prior?.medianGapRatio;
+  if (medianGapRatio === undefined && gapRatios.length > 0) {
+    const sorted = [...gapRatios].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    medianGapRatio = Math.round(sorted[mid] * 100) / 100;
+  }
+
+  return {
+    ...(bodyFontSize !== undefined ? { bodyFontSize } : {}),
+    ...(medianGapRatio !== undefined ? { medianGapRatio } : {}),
+    headingStyleLevels,
+    numberedStyleLevels,
+  };
+}
+
 /**
  * 統一跨格式結構分析入口：
  * 1. 依文件（或逐頁）類別執行編號辨認與 DAG 層次確認，命中者轉為 `numbered`（含 `numbering` 中繼與 `level`）。
- * 2. 剩餘 `heading` 區塊依原生層級或視覺字級／對齊／粗細確認 `level`。
- * 3. 非結構角色清除 `level`、`ruleLevel`、`numbering`。
+ * 2. 剩餘 `heading` 區塊依原生層級或視覺字級／對齊／粗細／字體／顏色確認 `level`。
+ * 3. 若傳入 `priorStyleState`（分段續載），優先沿用既有樣式鍵對應之層級，避免跨 chunk 漂移。
+ * 4. 非結構角色清除 `level`、`ruleLevel`、`numbering`。
  */
 export function analyzeDocumentStructure(
   blocks: readonly TextBlock[],
   hints: readonly (BlockLayoutHint | undefined)[] | undefined,
   fallbackCategory: DocCategory = 'prose',
-  pageCategories?: Record<number, DocCategory>
+  pageCategories?: Record<number, DocCategory>,
+  priorStyleState?: DocStyleState
 ): TextBlock[] {
   if (blocks.length === 0) return [];
 
@@ -936,7 +940,7 @@ export function analyzeDocumentStructure(
     const subItems = idxs.map((idx) => ({
       text: blocks[idx].text,
       skip: SKIP_NUMBERING_ROLES.has(blocks[idx].role),
-      hint: hints?.[idx],
+      hint: hints?.[idx] ?? blocks[idx].style,
     }));
     const { numberings, hierarchy } = analyzeNumberingHierarchy(subItems, cat);
 
@@ -944,10 +948,23 @@ export function analyzeDocumentStructure(
     for (let pos = 0; pos < idxs.length; pos++) {
       const origIdx = idxs[pos];
       const num = numberings[pos];
+      const hint = hints?.[origIdx] ?? blocks[origIdx].style;
       if (num) {
-        numberedByIdx.set(origIdx, { meta: num, level: hierarchy.levels.get(pos) ?? 1 });
+        const priorNum = priorStyleState?.numberedStyleLevels[
+          computeStyleKey({ ...(hint ?? {}), numberingSig: num.sig }, 'numbered')
+        ];
+        numberedByIdx.set(origIdx, {
+          meta: num,
+          level: priorNum?.level ?? hierarchy.levels.get(pos) ?? 1,
+        });
       } else if (blocks[origIdx].role === 'heading') {
-        headingItems.push({ index: origIdx, text: blocks[origIdx].text, hint: hints?.[origIdx] });
+        const hKey = computeStyleKey(hint, 'heading');
+        const priorHeadingLvl = priorStyleState?.headingStyleLevels[hKey];
+        if (priorHeadingLvl !== undefined) {
+          headingLevelByIdx.set(origIdx, priorHeadingLvl);
+        } else {
+          headingItems.push({ index: origIdx, text: blocks[origIdx].text, hint });
+        }
       }
     }
 
@@ -959,6 +976,7 @@ export function analyzeDocumentStructure(
     const numHit = numberedByIdx.get(idx);
     if (numHit) {
       const { meta, level } = numHit;
+      const nextStyle = block.style ? { ...block.style, numberingSig: meta.sig } : undefined;
       return {
         ...block,
         role: 'numbered' as const,
@@ -967,6 +985,7 @@ export function analyzeDocumentStructure(
         ruleLevel: level,
         levelSource: 'rule' as const,
         numbering: toBlockNumberingMeta(meta),
+        ...(nextStyle ? { style: nextStyle } : {}),
       };
     }
 
@@ -999,4 +1018,44 @@ export function analyzeDocumentStructure(
 
     return block;
   });
+}
+
+/**
+ * 單一跨格式區塊結構化入口（消除 pdf.ts / pipeline.ts 四處重複呼叫與順序漂移）：
+ * 1. 補齊穩定暫態 id 並將提示持久化至 block.style
+ * 2. 偵測 features 並依連續同類區段套用區塊規則
+ * 3. 執行跨格式結構分析（編號 DAG／標題分層／沿用 priorStyleState）
+ * 4. 執行結構化後處理（經文綱目序號補空白）
+ */
+export function structureBlocks(
+  rawBlocks: readonly TextBlock[],
+  rawHints: readonly (BlockLayoutHint | undefined)[] | undefined,
+  fallbackCategory: DocCategory = 'prose',
+  pageCategories?: Record<number, DocCategory>,
+  priorStyleState?: DocStyleState
+): { blocks: TextBlock[]; alignedHints: (BlockLayoutHint | undefined)[] } {
+  const hintsById = new Map<string, BlockLayoutHint>();
+  const preBlocks = rawBlocks.map((b, i) => {
+    const id = b.id || `b-${String(i + 1).padStart(3, '0')}`;
+    const hint = rawHints?.[i] ?? b.style;
+    if (hint) hintsById.set(id, hint);
+    const persisted = b.style ?? toPersistedStyle(hint);
+    if (b.id === id && b.style === persisted) return b;
+    return {
+      ...b,
+      id,
+      ...(persisted ? { style: persisted } : {}),
+    };
+  });
+  const features = detectDocumentFeatures(preBlocks, fallbackCategory);
+  // 若為類別切換（區塊已具 numbered/tokenType），先補齊經文綱目空白再進結構分析，避免無空白大點退回 body
+  const spacedPre = ensureBibleHeadingSpaces(preBlocks, fallbackCategory, pageCategories);
+  const ruled = applyRulesForBlocksByPage(spacedPre, fallbackCategory, pageCategories, features);
+  const alignedHints = ruled.map((b) => hintsById.get(b.id) ?? b.style);
+  const blocks = ensureBibleHeadingSpaces(
+    analyzeDocumentStructure(ruled, alignedHints, fallbackCategory, pageCategories, priorStyleState),
+    fallbackCategory,
+    pageCategories
+  );
+  return { blocks, alignedHints };
 }

@@ -1,6 +1,13 @@
-import type { BlockNumberingMeta, DocCategory } from '@reader/shared';
+import type {
+  BlockAlignment,
+  BlockNumberingMeta,
+  DocCategory,
+  StyleFingerprint,
+} from '@reader/shared';
 import { isPureCitationList } from '../cleaner';
 import { parseChineseNumber } from '../features';
+
+export type { BlockAlignment, StyleFingerprint };
 
 export type NumberingTokenType =
   | 'CHAPTER'
@@ -31,8 +38,6 @@ export type DelimClass =
   | 'space1'
   | 'gap';
 
-export type BlockAlignment = 'left' | 'center' | 'right' | 'justify';
-
 export interface NativeListInfo {
   numId: string;
   ilvl: number;
@@ -43,38 +48,14 @@ export interface NativeListInfo {
   isMultiLevel?: boolean;
 }
 
-/** 各格式解析器提供的暫態版面與原生結構資訊（不寫入 IndexedDB） */
-export interface BlockLayoutHint {
-  styleId?: string;
-  fontEastAsia?: string;
-  fontAscii?: string;
-  fontFamily?: string;
-  fontSize?: number;
-  bodyFontSize?: number;
-  isBold?: boolean;
-  isItalic?: boolean;
-  underline?: boolean;
-  color?: string;
-  alignment?: BlockAlignment;
-  /** 左縮排（pt） */
-  leftIndent?: number;
-  /** 右縮排（pt） */
-  rightIndent?: number;
-  /** 首行／凸排淨偏移 firstLine - hanging（pt） */
-  firstLineOffset?: number;
-  keepNext?: boolean;
-  outlineLvl?: number;
-  /** 原生明確標題層級（HTML h1-h6、MD #、EPUB TOC、PDF 書籤） */
-  explicitHeadingLevel?: number;
-  /** PDF 行首序號與下字的視覺間距比例（gap / fontSize） */
-  leadingGapRatio?: number;
+/** 各格式解析器提供的樣式與原生結構資訊（合併整併後持久化於 TextBlock.style） */
+export interface BlockLayoutHint extends StyleFingerprint {
   /** PDF 判斷為前一段的折行續行（如段首縮排回歸或滿行句末標點續行） */
   isContinuingLine?: boolean;
   /** 原生清單資訊（DOCX numbering.xml、HTML/EPUB ol/ul、MD list） */
   nativeList?: NativeListInfo;
   /** 預計算的行首縮排槽位 */
   indentSlot?: number;
-  pageNumber?: number;
 }
 
 export interface NumberingInputItem {
