@@ -1129,4 +1129,55 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const bodyBlock = doc.blocks.find((b) => b.role === 'body');
     expect(bodyBlock?.styleSig).toMatch(/^\d+(\.5)?\|[01]\|/);
   });
+
+  it('直排 Y 軸對齊與縮排、兩行章標題續接、prose 通用壹/貳與懸掛續行不誤切', async () => {
+    const addCol = (ops: PdfTextDrawOp[], text: string, x: number, startY: number, step: number, fontSize: number, font: 'cjk' | 'cjk-bold' = 'cjk') => {
+      Array.from(text).forEach((ch, idx) => {
+        ops.push({ text: ch, x, y: startY - idx * step, fontSize, font });
+      });
+    };
+
+    // 第 1 頁：兩行同字級章標題 + 靠上長標題 + 通用 壹/一/二（含懸掛續行）/貳
+    const p1Ops: PdfTextDrawOp[] = [];
+    // 兩行折行章標題（20pt）
+    addCol(p1Ops, '第一篇 關於在神命定之路', 520, 720, 22, 20, 'cjk-bold');
+    addCol(p1Ops, '的交通', 490, 720, 22, 20, 'cjk-bold');
+    // 壹（天頭退格較小，y=730）
+    addCol(p1Ops, '壹 成為有活力：', 440, 730, 14, 13);
+    // 一（退格 y=715）
+    addCol(p1Ops, '一 不斷與主交通。', 415, 715, 14, 13);
+    // 二（滿欄未完句，無句末標點，y=715 一路排到底）
+    addCol(p1Ops, '二 徹底承認罪過犯失敗缺點錯誤不管隱藏顯出或是在神面前或在人面前每一件事都完全徹底的承認並不斷向主敞開求主赦免與洗淨好使我們得著生命供應', 390, 715, 10, 13);
+    // 二的懸掛續行（退格 28pt，y=687）
+    addCol(p1Ops, '的，在人面前的。', 365, 687, 14, 13);
+    // 貳（退回 y=730，不得黏進上一項）
+    addCol(p1Ops, '貳 接觸另一位聖徒：', 340, 730, 14, 13);
+    addCol(p1Ops, '一 按以上程序交通。', 315, 715, 14, 13);
+    addCol(p1Ops, '二 與你聯在一起。', 290, 715, 14, 13);
+
+    const doc = await parseLocalFile(
+      makeFile(buildPdfBytes([{ ops: p1Ops }]), 'vertical-scheme-b.pdf'),
+      undefined,
+      { category: 'prose' }
+    );
+    const active = doc.blocks.filter((b) => !b.skipped);
+    expect(active.map((b) => [b.role, b.text.slice(0, 10)])).toEqual([
+      ['numbered', '第一篇 關於在神命定'],
+      ['numbered', '壹 成為有活力：'],
+      ['numbered', '一 不斷與主交通。'],
+      ['numbered', '二 徹底承認罪過犯失'],
+      ['numbered', '貳 接觸另一位聖徒：'],
+      ['numbered', '一 按以上程序交通。'],
+      ['numbered', '二 與你聯在一起。'],
+    ]);
+    // 兩行折行章標題已合併
+    expect(active[0].text).toBe('第一篇 關於在神命定之路的交通');
+    // 懸掛續行已併回「二」
+    expect(active[3].text.endsWith('的，在人面前的。')).toBe(true);
+    // 壹/貳 同層、一/二 同層且深於壹/貳
+    expect(active[1].level).toBe(active[4].level);
+    expect(active[2].level).toBe(active[3].level);
+    expect(active[2].level).toBe(active[5].level);
+    expect(active[2].level!).toBeGreaterThan(active[1].level!);
+  });
 });

@@ -47,7 +47,7 @@ const HEADING_DISALLOWED_END_RE = /[。！？!?.]$/;
 const HEADING_DISALLOWED_END_ALLOW_Q_RE = /[。！!.]$/;
 const SECTION_MARKER_RE = /^[（(][一二三四五六七八九十副\d]+[）)]/;
 const LIST_ITEM_START_RE =
-  /^(?:[a-zａ-ｚ](?:(?:[、，]\s*|[.．](?![A-Za-z0-9.．])\s*|,(?!\d)\s*)|\s+)\S|\d{1,2}(?:(?:[、)]\s*|[.．](?!\d)\s*)|\s+)\S|[一二三四五六七八九十]+(?:(?:[、]\s*|[.．]\s*)|\s+)\S|[（(][一二三四五六七八九十\d]+[）)]\s*\S)/;
+  /^(?:[a-zａ-ｚ](?:(?:[、，]\s*|[.．](?![A-Za-z0-9.．])\s*|,(?!\d)\s*)|\s+)\S|\d{1,2}(?:(?:[、)]\s*|[.．](?!\d)\s*)|\s+)\S|[壹貳參叁叄肆伍陸柒捌玖拾一二三四五六七八九十]+(?:(?:[、]\s*|[.．]\s*)|\s+)\S|[（(][壹貳參叁叄肆伍陸柒捌玖拾一二三四五六七八九十\d]+[）)]\s*\S)/;
 const SLIDE_BULLET_START_RE = /^[•▪▫▸►➢➤◆◇●○■□\-–—*]\s+\S/;
 const SLIDE_KEY_VALUE_START_RE = /^[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]{1,6}\s*[：:]/;
 const SLIDE_VERSE_START_RE = new RegExp(
@@ -1121,8 +1121,16 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     const prev = colLines[i - 1];
     const curr = colLines[i];
     const gap = prev.x - curr.x;
+    const prevEndedSentence = STRICT_SENTENCE_END_RE.test(prev.text.trimEnd());
+    const isHangingContinuation =
+      !prevEndedSentence &&
+      Math.abs(curr.fontSize - prev.fontSize) <= 1 &&
+      prev.width >= pageHeight * 0.6;
     const isNewlyIndented =
-      curr.band === 'middle' && prev.band === 'middle' && prev.y - curr.y >= medianFontSize * 1.2;
+      curr.band === 'middle' &&
+      prev.band === 'middle' &&
+      prev.y - curr.y >= medianFontSize * 1.2 &&
+      !isHangingContinuation;
     if (gap > medianGap * 1.8 || isNewlyIndented || prev.band !== curr.band) {
       curr.isParagraphBreak = true;
     }
@@ -1393,6 +1401,23 @@ function classifyPdfHeadingRole(
 }
 
 function inferLineAlignment(line: PageLine): BlockAlignment {
+  if (line.layout === 'vertical') {
+    if (line.pageHeight <= 0) return 'left';
+    const topMargin = Math.max(0, line.pageHeight - line.y);
+    const bottomMargin = Math.max(0, line.y - line.width);
+    const tol = Math.max(line.fontSize * 0.8, line.pageHeight * 0.02);
+    if (
+      line.width < line.pageHeight * 0.85 &&
+      topMargin >= line.pageHeight * 0.08 &&
+      Math.abs(topMargin - bottomMargin) <= tol
+    ) {
+      return 'center';
+    }
+    if (topMargin >= line.pageHeight * 0.55 && bottomMargin <= line.pageHeight * 0.15) {
+      return 'right';
+    }
+    return 'left';
+  }
   if (line.pageWidth <= 0) return 'left';
   const center = line.x + line.width / 2;
   if (
@@ -1406,6 +1431,37 @@ function inferLineAlignment(line: PageLine): BlockAlignment {
     return 'right';
   }
   return 'left';
+}
+
+function resolveBlockAlignment(
+  firstLine: PageLine,
+  lastLine: PageLine,
+  nextLine: PageLine | undefined,
+  bodyFontSize: number
+): BlockAlignment {
+  const alignment = inferLineAlignment(firstLine);
+  if (
+    alignment !== 'center' ||
+    !nextLine ||
+    nextLine.isNoise ||
+    nextLine.pageNumber !== lastLine.pageNumber ||
+    nextLine.layout !== lastLine.layout
+  ) {
+    return alignment;
+  }
+  const sameStyle =
+    Math.abs(nextLine.fontSize - lastLine.fontSize) <= Math.max(1.5, bodyFontSize * 0.12) &&
+    nextLine.isBold === lastLine.isBold &&
+    (!lastLine.fontFamily || !nextLine.fontFamily || lastLine.fontFamily === nextLine.fontFamily);
+  const gap =
+    lastLine.layout === 'vertical'
+      ? Math.abs(lastLine.x - nextLine.x)
+      : Math.abs(lastLine.y - nextLine.y);
+  const normalSpacing = gap <= Math.max(lastLine.fontSize, nextLine.fontSize) * 2.5;
+  if (sameStyle && normalSpacing && inferLineAlignment(nextLine) !== 'center') {
+    return 'left';
+  }
+  return alignment;
 }
 
 function computeDominantCategory(
@@ -1684,6 +1740,14 @@ function assembleBlocks(
     }
   };
 
+  let curLineIdx = 0;
+  const findNextContentLine = (fromIdx: number): PageLine | undefined => {
+    for (let k = fromIdx; k < lines.length; k++) {
+      if (!lines[k].isNoise) return lines[k];
+    }
+    return undefined;
+  };
+
   const flush = () => {
     if (current) {
       const text = current.text.trim();
@@ -1727,11 +1791,17 @@ function assembleBlocks(
           bodyFontSize: current.bodyFontSize,
           isBold: current.firstLine.isBold,
           ...(current.firstLine.fontFamily ? { fontFamily: current.firstLine.fontFamily } : {}),
-          alignment: inferLineAlignment(current.firstLine),
-          // 直排欄位的 X 座標代表左右欄序而非縮排，傳給層級引擎會導致平級標題／詩節層級爆炸
-          ...(current.firstLine.layout === 'horizontal'
-            ? { leftIndent: current.firstLine.x }
-            : {}),
+          alignment: resolveBlockAlignment(
+            current.firstLine,
+            current.lastLine,
+            findNextContentLine(curLineIdx),
+            current.bodyFontSize
+          ),
+          // 直排欄位的縮排為天頭退格（pageHeight - topY），橫排為左側 X 座標
+          leftIndent:
+            current.firstLine.layout === 'vertical'
+              ? Math.max(0, current.firstLine.pageHeight - current.firstLine.y)
+              : current.firstLine.x,
           ...(current.firstLine.leadingGapRatio !== undefined
             ? { leadingGapRatio: current.firstLine.leadingGapRatio }
             : {}),
@@ -1746,6 +1816,7 @@ function assembleBlocks(
   };
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    curLineIdx = lineIdx;
     const line = lines[lineIdx];
     const policy = getPdfLayoutPolicy(line.category);
 
@@ -1962,12 +2033,13 @@ function assembleBlocks(
           (line.layout === 'horizontal' && prevLine.colId === 1 && line.colId === 2)
         : true);
 
-    // 標題、目錄標題、章節條目、段首標記與正文不合併
+    // 標題、目錄標題、章節條目、段首標記與正文不合併（允許同字級章標題自身折行續接）
     const isTocOrChapterBoundary =
       isTocHeadingLine(current.text) ||
       isTocHeadingLine(line.text) ||
-      CHAPTER_HEADING_RE.test(current.text.trim()) ||
-      CHAPTER_HEADING_RE.test(line.text.trim());
+      CHAPTER_HEADING_RE.test(line.text.trim()) ||
+      (CHAPTER_HEADING_RE.test(current.text.trim()) &&
+        (current.role !== 'heading' || lineRole !== 'heading'));
     const alignmentShift = hasSlideAlignmentShift(prevLine, line);
     if (current.role !== 'body' || lineRole !== 'body' || isSectionStart) {
       const headingMaxLen =
@@ -2089,6 +2161,7 @@ function assembleBlocks(
     }
   }
 
+  curLineIdx = lines.length;
   flush();
   return { blocks, hintsById };
 }

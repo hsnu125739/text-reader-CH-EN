@@ -123,7 +123,7 @@ interface NumberingPolicy {
 const DEFAULT_POLICY: NumberingPolicy = {
   parenOnly: false,
   allowCommaDelim: false,
-  strongSingleSpaceTokens: new Set(['CHAPTER']),
+  strongSingleSpaceTokens: new Set(['CHAPTER', 'CJK_UPPER']),
 };
 
 export const NUMBERING_POLICIES: Record<DocCategory, NumberingPolicy> = {
