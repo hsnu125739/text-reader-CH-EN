@@ -40,6 +40,7 @@ export const MAX_BLOCKS_PER_BATCH = 80;
 export const MAX_PAGES_PER_BATCH = 40;
 export const MAX_PREVIEW_CHARS = 50;
 export const MAX_PREV_TAIL_CHARS = 25;
+export const MAX_MERGE_SIDE_CHARS = 60;
 export const MAX_CLASSIFY_TEXT_CHARS = 2000;
 export const MAX_PAGE_SAMPLE_CHARS = 500;
 
@@ -214,6 +215,73 @@ export async function classifyBlocksWithGemini(
       decisions.push({
         id: blocks[i].id,
         role: answer.choice,
+        confidence: toFiniteConfidence(answer.confidence),
+      });
+    }
+  }
+  return decisions;
+}
+
+export interface AiMergePairInput {
+  id: string;
+  prevTail: string;
+  nextHead: string;
+  pageNumber?: number;
+}
+
+export interface AiMergeDecision {
+  id: string;
+  merge: boolean;
+  confidence: number;
+}
+
+const MERGE_PAIR_CRITERIA: Record<'merge' | 'split', string> = {
+  merge: '同一句被分頁截斷，應合併',
+  split: '兩段獨立內容，應分開',
+};
+
+export async function classifyMergePairsWithGemini(
+  pairs: AiMergePairInput[],
+  options: GeminiClientOptions
+): Promise<AiMergeDecision[]> {
+  if (pairs.length === 0) {
+    throw new HttpError(400, 'INVALID_INPUT', 'pairs 不可為空陣列。');
+  }
+  if (pairs.length > MAX_BLOCKS_PER_BATCH) {
+    throw new HttpError(400, 'INVALID_INPUT', `單批組數上限為 ${MAX_BLOCKS_PER_BATCH}。`);
+  }
+
+  const input = [
+    '任務：判斷每組跨頁相鄰正文是否為同一句被分頁截斷。若語意未完、應接續朗讀則選 merge；若為獨立段落/條目/標題則選 split。',
+    ...pairs.map((p, i) => {
+      const pagePart = p.pageNumber !== undefined ? `第${p.pageNumber}頁 ` : '';
+      return `[q_${i}] ${pagePart}前段尾：${p.prevTail.slice(-MAX_MERGE_SIDE_CHARS).trim()} | 後段頭：${p.nextHead.slice(0, MAX_MERGE_SIDE_CHARS).trim()}`;
+    }),
+  ].join('\n');
+
+  const questions: Record<string, unknown> = {};
+  for (let i = 0; i < pairs.length; i++) {
+    questions[`q_${i}`] = {
+      type: 'choice',
+      instructions: `[q_${i}]是否合併`,
+      criteria: MERGE_PAIR_CRITERIA,
+    };
+  }
+
+  const answers = await requestDecisions(
+    { input, questions },
+    options,
+    '免費 AI 額度已達目前速率限制，請稍後再試或保留分頁邊界。'
+  );
+
+  const decisions: AiMergeDecision[] = [];
+  for (let i = 0; i < pairs.length; i++) {
+    const answer = answers[`q_${i}`];
+    if (!answer) continue;
+    if (answer.choice === 'merge' || answer.choice === 'split') {
+      decisions.push({
+        id: pairs[i].id,
+        merge: answer.choice === 'merge',
         confidence: toFiniteConfidence(answer.confidence),
       });
     }

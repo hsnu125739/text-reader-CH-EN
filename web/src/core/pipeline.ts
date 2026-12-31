@@ -26,7 +26,7 @@ import {
   PDF_STAGED_PAGE_THRESHOLD,
   planEpubRanges,
 } from './staged-loader';
-import { BIBLE_VERSE_LINE_RE } from './cleaner';
+import { BIBLE_VERSE_LINE_RE, CHAPTER_HEADING_RE, isTocHeadingLine } from './cleaner';
 import { detectBlockQualityFlags, LOW_CONFIDENCE_THRESHOLD } from './confidence';
 import { detectDocumentFeatures } from './features';
 import { applyGlyphMapToBlocks } from './pua';
@@ -450,6 +450,9 @@ export async function loadPendingChunk(
     const parsed = await parsePdfFile(buffer, fileName, undefined, {
       category,
       ...(doc.pageCategories ? { pageCategories: doc.pageCategories } : {}),
+      ...(doc.detectedLayout === 'horizontal' || doc.detectedLayout === 'vertical'
+        ? { layoutDirection: doc.detectedLayout }
+        : {}),
       pageRange: { start, end },
     });
     rawBlocks = parsed.blocks;
@@ -1494,6 +1497,160 @@ function applySingleLevelDecision(
   nextBlock.levelSource = 'ai';
   applyAiFlags(nextBlock, null);
   return nextBlock;
+}
+
+const CROSS_PAGE_END_PUNCT_RE = /[。！？!?.](?:[」』”"'）)\]]+)?$/;
+const CROSS_PAGE_CJK_OR_PUNCT_RE =
+  /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF，。！？；：、（）「」『』《》【】—…]/;
+
+export interface AiMergePairCandidate {
+  id: string;
+  prevTail: string;
+  nextHead: string;
+  pageNumber: number;
+}
+
+export interface AiMergeDecisionInput {
+  id: string;
+  merge: boolean;
+  confidence?: number;
+}
+
+function joinCrossPageText(prevText: string, nextText: string): string {
+  const left = prevText.trimEnd();
+  const right = nextText.trimStart();
+  if (!left) return right;
+  if (!right) return left;
+  if (/[A-Za-z]-$/.test(left) && /^[a-z]/.test(right)) {
+    return `${left.slice(0, -1)}${right}`;
+  }
+  if (
+    CROSS_PAGE_CJK_OR_PUNCT_RE.test(left[left.length - 1]) &&
+    CROSS_PAGE_CJK_OR_PUNCT_RE.test(right[0])
+  ) {
+    return `${left}${right}`;
+  }
+  return `${left} ${right}`;
+}
+
+/**
+ * 挑選需由 AI Decision 判斷是否跨頁合併的正文配對：
+ * 僅限相鄰頁、同 styleSig、皆為未手動編輯之 body（中間僅允許略過的 noise）、
+ * 且前段未以句末標點結尾、後段非章節／目錄標題。
+ */
+export function selectCrossPageMergePairs(
+  blocks: readonly TextBlock[]
+): AiMergePairCandidate[] {
+  const pairs: AiMergePairCandidate[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const prev = blocks[i];
+    if (
+      prev.skipped ||
+      prev.role !== 'body' ||
+      prev.roleSource === 'user' ||
+      prev.mergeChecked ||
+      !prev.styleSig ||
+      prev.pageNumber === undefined
+    ) {
+      continue;
+    }
+    const prevText = prev.text.trim();
+    if (!prevText || CROSS_PAGE_END_PUNCT_RE.test(prevText)) continue;
+
+    let j = i + 1;
+    while (j < blocks.length && blocks[j].skipped && blocks[j].role === 'noise') j++;
+    const next = blocks[j];
+    if (
+      !next ||
+      next.skipped ||
+      next.role !== 'body' ||
+      next.roleSource === 'user' ||
+      next.pageNumber !== prev.pageNumber + 1 ||
+      next.styleSig !== prev.styleSig
+    ) {
+      continue;
+    }
+    const nextText = next.text.trim();
+    if (!nextText || CHAPTER_HEADING_RE.test(nextText) || isTocHeadingLine(nextText)) continue;
+
+    pairs.push({
+      id: `${prev.id}|${next.id}`,
+      prevTail: prevText.slice(-40),
+      nextHead: nextText.slice(0, 40),
+      pageNumber: next.pageNumber,
+    });
+  }
+  return pairs;
+}
+
+/**
+ * 套用跨頁合併 AI 決策：所有已評估配對的 prev 皆標記 mergeChecked，
+ * 僅高信心 merge: true 會把 next 併入 prev（支援連續跨頁鏈式合併，並保留中間 noise 區塊）。
+ */
+export function applyAiMergeDecisions(
+  doc: DocumentRecord,
+  decisions: readonly AiMergeDecisionInput[],
+  mixedLangMode: MixedLangMode,
+  readingOptions?: Record<string, boolean | string>
+): { doc: DocumentRecord; mergedCount: number } {
+  if (decisions.length === 0) return { doc, mergedCount: 0 };
+
+  const blockIndex = new Map<string, number>();
+  const working = doc.blocks.map((b, idx) => {
+    blockIndex.set(b.id, idx);
+    return b;
+  });
+
+  const redirect = new Map<string, string>();
+  const absorbed = new Set<string>();
+  const resolveRoot = (id: string): string => {
+    let cur = id;
+    while (redirect.has(cur)) cur = redirect.get(cur)!;
+    return cur;
+  };
+
+  let touched = false;
+  let mergedCount = 0;
+
+  for (const d of decisions) {
+    const sep = d.id.indexOf('|');
+    if (sep <= 0) continue;
+    const rawPrevId = d.id.slice(0, sep);
+    const nextId = d.id.slice(sep + 1);
+    const prevId = resolveRoot(rawPrevId);
+    const prevIdx = blockIndex.get(prevId);
+    const nextIdx = blockIndex.get(nextId);
+    if (prevIdx === undefined || nextIdx === undefined || prevIdx === nextIdx) continue;
+    if (absorbed.has(nextId)) continue;
+
+    const prevBlock = working[prevIdx];
+    const nextBlock = working[nextIdx];
+    if (prevBlock.roleSource === 'user' || nextBlock.roleSource === 'user') continue;
+
+    touched = true;
+    const isConfidentMerge =
+      d.merge && (d.confidence === undefined || d.confidence >= LOW_CONFIDENCE_THRESHOLD);
+    if (isConfidentMerge) {
+      working[prevIdx] = {
+        ...prevBlock,
+        text: joinCrossPageText(prevBlock.text, nextBlock.text),
+        mergeChecked: true,
+      };
+      absorbed.add(nextId);
+      redirect.set(nextId, prevId);
+      mergedCount++;
+    } else if (!prevBlock.mergeChecked) {
+      working[prevIdx] = { ...prevBlock, mergeChecked: true };
+    }
+  }
+
+  if (!touched) return { doc, mergedCount: 0 };
+
+  const nextBlocks = working.filter((b) => !absorbed.has(b.id));
+  return {
+    doc: rebuildDocument(doc, nextBlocks, mixedLangMode, undefined, readingOptions),
+    mergedCount,
+  };
 }
 
 /**

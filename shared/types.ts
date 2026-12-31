@@ -137,6 +137,10 @@ export interface TextBlock {
   flags?: string[];
   /** 是否已經過 AI 區塊角色檢查（供長文分階段續跑與去重，還原規則時清除） */
   aiChecked?: boolean;
+  /** 簡短視覺樣式指紋（字級|粗體|字體，供跨頁合併 decision 前置過濾） */
+  styleSig?: string;
+  /** 是否已檢查過本區塊與下一個跨頁區塊是否合併（避免重複呼叫 AI） */
+  mergeChecked?: boolean;
   /** 區塊穩定錨點（頁碼|正規化前24字|同錨重複序號），供重跑管線轉移使用者覆寫 */
   anchor?: string;
 }

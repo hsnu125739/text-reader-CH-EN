@@ -9,6 +9,7 @@ import {
   classifyBlocksWithGemini,
   classifyDocumentCategoryWithGemini,
   classifyHierarchyWithGemini,
+  classifyMergePairsWithGemini,
   classifyPagesWithGemini,
   isValidHierarchyKind,
   MAX_BLOCKS_PER_BATCH,
@@ -22,6 +23,7 @@ import {
   type AiClassifyPageInput,
   type AiCleanBlockInput,
   type AiHierarchyItemInput,
+  type AiMergePairInput,
   type PuaOcrItemInput,
 } from './gemini.js';
 import { VOICE_TIERS, type QuotaStore } from './quota-store.js';
@@ -256,6 +258,53 @@ export function createApp(deps: AppDeps): Hono {
     });
 
     const decisions = await classifyBlocksWithGemini(blocks, {
+      apiKey: deps.geminiApiKey,
+      model: deps.geminiModel,
+      fetchFn: deps.fetchFn,
+    });
+    await deps.quotaStore.incrementAiRequests(nowFn());
+    return c.json({ decisions });
+  });
+
+  app.post('/api/ai-merge-pairs', async (c) => {
+    const body = await parseJsonObject(c.req.raw);
+    if (
+      !Array.isArray(body.pairs) ||
+      body.pairs.length === 0 ||
+      body.pairs.length > MAX_BLOCKS_PER_BATCH
+    ) {
+      throw new HttpError(400, 'INVALID_INPUT', `pairs 必須為 1 至 ${MAX_BLOCKS_PER_BATCH} 筆的陣列。`);
+    }
+
+    const pairs: AiMergePairInput[] = body.pairs.map((item) => {
+      if (!item || typeof item !== 'object') {
+        throw new HttpError(400, 'INVALID_INPUT', 'pairs 元素格式錯誤。');
+      }
+      const { id, prevTail, nextHead, pageNumber } = item as Record<string, unknown>;
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new HttpError(400, 'INVALID_INPUT', '組別缺少有效 id。');
+      }
+      if (typeof prevTail !== 'string' || prevTail.length > MAX_AI_TEXT_FIELD_CHARS) {
+        throw new HttpError(400, 'INVALID_INPUT', `組別 ${id} 的 prevTail 無效或過長。`);
+      }
+      if (typeof nextHead !== 'string' || nextHead.length > MAX_AI_TEXT_FIELD_CHARS) {
+        throw new HttpError(400, 'INVALID_INPUT', `組別 ${id} 的 nextHead 無效或過長。`);
+      }
+      if (
+        pageNumber !== undefined &&
+        (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', `組別 ${id} 的 pageNumber 無效。`);
+      }
+      return {
+        id,
+        prevTail,
+        nextHead,
+        ...(pageNumber !== undefined ? { pageNumber } : {}),
+      };
+    });
+
+    const decisions = await classifyMergePairsWithGemini(pairs, {
       apiKey: deps.geminiApiKey,
       model: deps.geminiModel,
       fetchFn: deps.fetchFn,

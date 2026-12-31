@@ -211,7 +211,7 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     const pdfBytes = buildPdfBytes([{ ops: page1Ops }, { ops: page2Ops }]);
     const doc = await parseLocalFile(makeFile(pdfBytes, 'mixed-headings.pdf'));
 
-    expect(doc.detectedLayout).toBe('mixed');
+    expect(doc.detectedLayout).toBe('horizontal');
     const rolesByText = new Map(doc.blocks.map((b) => [b.text, [b.role, b.level]]));
     expect(rolesByText.get('Main Document Title')).toEqual(['heading', 1]);
     expect(rolesByText.get('Section Overview')).toEqual(['heading', 2]);
@@ -1106,5 +1106,27 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
       category: 'prose',
     });
     expect(doc.blocks.find((b) => b.text === 'Fake Bold Subheading')?.role).toBe('heading');
+  });
+
+  it('整份 PDF 依字數加權統一判定直／橫排，且 body 區塊輸出 styleSig', async () => {
+    const p1Ops: PdfTextDrawOp[] = [];
+    Array.from('春眠不覺曉處處聞啼鳥').forEach((ch, idx) => {
+      p1Ops.push({ text: ch, x: 480, y: 700 - idx * 24, fontSize: 16, font: 'cjk' });
+    });
+    Array.from('夜來風雨聲花落知多少').forEach((ch, idx) => {
+      p1Ops.push({ text: ch, x: 430, y: 700 - idx * 24, fontSize: 16, font: 'cjk' });
+    });
+    Array.from('床前明月光疑是地上霜').forEach((ch, idx) => {
+      p1Ops.push({ text: ch, x: 380, y: 700 - idx * 24, fontSize: 16, font: 'cjk' });
+    });
+    // 第二頁僅有少量橫向字串，字數權重小於第一頁直排 → 整份仍應統一判為 vertical
+    const p2Ops: PdfTextDrawOp[] = [
+      { text: '短註解文字', x: 100, y: 700, fontSize: 16, font: 'cjk' },
+    ];
+    const pdfBytes = buildPdfBytes([{ ops: p1Ops }, { ops: p2Ops }]);
+    const doc = await parseLocalFile(makeFile(pdfBytes, 'unified-vertical.pdf'));
+    expect(doc.detectedLayout).toBe('vertical');
+    const bodyBlock = doc.blocks.find((b) => b.role === 'body');
+    expect(bodyBlock?.styleSig).toMatch(/^\d+(\.5)?\|[01]\|/);
   });
 });

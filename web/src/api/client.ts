@@ -76,6 +76,19 @@ export interface AiCleanDecision {
   confidence?: number;
 }
 
+export interface AiMergePairInput {
+  id: string;
+  prevTail: string;
+  nextHead: string;
+  pageNumber?: number;
+}
+
+export interface AiMergeDecision {
+  id: string;
+  merge: boolean;
+  confidence?: number;
+}
+
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
@@ -203,6 +216,7 @@ const AI_TARGET_TPM = 40_000;
 const AI_MIN_PACING_MS = 2_000;
 const AI_BATCH_MAX_TOKENS = 4_500;
 const AI_CLEAN_MAX_ITEMS = 40;
+const AI_MERGE_MAX_ITEMS = 40;
 const AI_HIERARCHY_MAX_ITEMS = 40;
 const AI_PAGES_MAX_ITEMS = 12;
 const AI_RETRY_DELAYS_MS = [15_000, 30_000] as const;
@@ -348,6 +362,37 @@ export async function aiClean(
     );
     allDecisions.push(...data.decisions);
     if (onBatchDone) await onBatchDone(data.decisions);
+  }
+  return allDecisions;
+}
+
+export async function aiMergePairs(
+  pairs: AiMergePairInput[],
+  onStatus?: (message: string) => void,
+): Promise<AiMergeDecision[]> {
+  const normalized = pairs.map((p) => ({
+    ...p,
+    prevTail: p.prevTail.slice(-60),
+    nextHead: p.nextHead.slice(0, 60),
+  }));
+  const batches = packByTokenBudget(
+    normalized,
+    (p) => estimateTextTokens(`${p.prevTail}${p.nextHead}`) + 45,
+    AI_MERGE_MAX_ITEMS,
+    180,
+  );
+  const allDecisions: AiMergeDecision[] = [];
+
+  for (let i = 0; i < batches.length; i++) {
+    const data = await postJsonWithRateLimitRetry<{ decisions: AiMergeDecision[] }>(
+      '/api/ai-merge-pairs',
+      JSON.stringify({ pairs: batches[i].items }),
+      batches[i].estimatedTokens,
+      i + 1,
+      batches.length,
+      onStatus,
+    );
+    allDecisions.push(...data.decisions);
   }
   return allDecisions;
 }

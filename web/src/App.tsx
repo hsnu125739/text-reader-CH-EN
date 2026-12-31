@@ -15,6 +15,7 @@ import {
 import {
   aiClean,
   aiHierarchy,
+  aiMergePairs,
   ApiClientError,
   clearStoredPasscode,
   getQuota,
@@ -33,6 +34,7 @@ import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/play
 import {
   applyAiDecisions,
   applyAiHierarchyDecisions,
+  applyAiMergeDecisions,
   applyGlyphMapToDocument,
   buildAiPreviewKey,
   expandAiDecisions,
@@ -40,6 +42,7 @@ import {
   restoreRuleRoles,
   selectAiWindow,
   selectBlocksForAiHierarchy,
+  selectCrossPageMergePairs,
   updateDocumentBlocks,
   updateDocumentReadingOptions,
 } from './core/pipeline';
@@ -702,6 +705,7 @@ export function App() {
       });
       const hasHierarchyWork =
         initialHierarchy.headingItems.length > 0 || initialHierarchy.numberedItems.length > 0;
+      const hasMergeWork = selectCrossPageMergePairs(targetDoc.blocks).length > 0;
       const hasRoleWork =
         windowPlan.candidates.length > 0 ||
         windowPlan.cachedDecisions.length > 0 ||
@@ -711,7 +715,7 @@ export function App() {
         if (activeDocIdRef.current === targetDocId) setAiNotice(notice);
       };
 
-      if (!hasRoleWork && !hasHierarchyWork) {
+      if (!hasRoleWork && !hasMergeWork && !hasHierarchyWork) {
         if (!targetDoc.aiAutoRan) {
           const marked: DocumentRecord = { ...targetDoc, aiAutoRan: true };
           commitActiveDoc(marked);
@@ -800,6 +804,35 @@ export function App() {
             if (abortedByChange) return;
           }
 
+          const beforeMerge = getFreshDoc();
+          if (!beforeMerge) return;
+          const mergePairs = selectCrossPageMergePairs(beforeMerge.blocks);
+          let mergedCount = 0;
+          let mergeError: string | null = null;
+          if (mergePairs.length > 0) {
+            try {
+              const mDecisions = await aiMergePairs(mergePairs, statusCb);
+              const fresh = getFreshDoc();
+              if (!fresh) return;
+              const curSettings = settingsRef.current;
+              const merged = applyAiMergeDecisions(
+                fresh,
+                mDecisions,
+                curSettings.mixedLangMode,
+                curSettings.readingOptions,
+              );
+              mergedCount = merged.mergedCount;
+              if (merged.doc !== fresh) await commitDoc(merged.doc);
+            } catch (err) {
+              if (err instanceof ApiClientError && err.code === 'RATE_LIMITED') {
+                aiCooldownUntilRef.current =
+                  Date.now() + (err.retryAfterSec ? err.retryAfterSec * 1000 : 60_000);
+              }
+              mergeError =
+                err instanceof Error ? err.message : '跨頁合併判斷失敗，已保留原分段。';
+            }
+          }
+
           const beforeHierarchy = getFreshDoc();
           if (!beforeHierarchy) return;
           const plan = selectBlocksForAiHierarchy(beforeHierarchy.blocks, beforeHierarchy.category, {
@@ -850,20 +883,25 @@ export function App() {
             await commitDoc(finalized);
           }
 
-          if (hierarchyError) {
+          const subErrors = [
+            mergeError ? `跨頁合併失敗（已保留原分段）：${mergeError}` : '',
+            hierarchyError ? `層次確認失敗（已保留規則層級）：${hierarchyError}` : '',
+          ].filter(Boolean);
+          if (subErrors.length > 0) {
             const savedCount = sentCount + cachedCount;
             setNoticeIfActive({
               type: 'error',
               message:
                 savedCount > 0
-                  ? `角色整理已保存 ${savedCount} 筆，但層次確認失敗（已保留規則層級）：${hierarchyError}`
-                  : `AI 層次確認失敗（已保留規則層級）：${hierarchyError}`,
+                  ? `角色整理已保存 ${savedCount} 筆，但${subErrors.join('；')}`
+                  : `AI ${subErrors.join('；')}`,
             });
           } else if (!options?.auto) {
             const remainingAfter = Math.max(0, windowPlan.remainingCount - windowPlan.windowCandidateCount);
             const summary = [
               sentCount > 0 ? `送出判斷 ${sentCount} 筆` : '',
               cachedCount > 0 ? `快取沿用 ${cachedCount} 筆` : '',
+              mergedCount > 0 ? `跨頁合併 ${mergedCount} 筆` : '',
               plan.headingItems.length > 0 ? `標題層次 ${plan.headingItems.length} 筆` : '',
               plan.numberedItems.length > 0 ? `編號層次 ${plan.numberedItems.length} 筆` : '',
             ]

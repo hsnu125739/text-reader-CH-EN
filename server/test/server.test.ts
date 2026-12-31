@@ -735,6 +735,61 @@ describe('AC-07: Gemini AI clean proxy', () => {
     assert.equal(invalidRes.status, 400);
   });
 
+  it('classifies cross-page merge pairs via POST /api/ai-merge-pairs and validates input', async () => {
+    let capturedBody: {
+      model?: string;
+      input?: string;
+      questions?: Record<string, { type?: string; criteria?: Record<string, string> }>;
+    } | null = null;
+    const quotaStore = new MemoryQuotaStore();
+    const app = createApp({
+      passcode: PASSCODE,
+      quotaStore,
+      ttsClient: new GcpTtsClient(undefined),
+      geminiApiKey: 'test-gemini-key',
+      fetchFn: async (_input, init) => {
+        capturedBody = JSON.parse(String(init?.body)) as typeof capturedBody;
+        return jsonResponse({
+          answers: {
+            q_0: { type: 'choice', choice: 'merge', confidence: 0.94 },
+            q_1: { type: 'choice', choice: 'split', confidence: 0.88 },
+            q_2: { type: 'choice', choice: 'invalid', confidence: 0.9 },
+          },
+        });
+      },
+    });
+
+    const bad = await app.request('/api/ai-merge-pairs', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairs: [] }),
+    });
+    assert.equal(bad.status, 400);
+
+    const res = await app.request('/api/ai-merge-pairs', {
+      method: 'POST',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairs: [
+          { id: 'b-1|b-2', prevTail: '我們還沒有', nextHead: '開始實行神命定的路。', pageNumber: 2 },
+          { id: 'b-3|b-4', prevTail: '第一章 結論', nextHead: '這是新的一段。', pageNumber: 3 },
+          { id: 'b-5|b-6', prevTail: '無效回覆測試', nextHead: '後段內容。' },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      decisions: [
+        { id: 'b-1|b-2', merge: true, confidence: 0.94 },
+        { id: 'b-3|b-4', merge: false, confidence: 0.88 },
+      ],
+    });
+    assert.equal(capturedBody?.model, 'gemini-decision-2');
+    assert.ok((capturedBody?.input ?? '').includes('前段尾：我們還沒有 | 後段頭：開始實行神命定的路。'));
+    assert.deepEqual(Object.keys(capturedBody?.questions?.q_0?.criteria ?? {}).sort(), ['merge', 'split']);
+    assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
+  });
+
   it('recognizes PUA glyphs via POST /api/ai-ocr-glyphs with Prompt V2 and 503 fallback', async () => {
     const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const quotaStore = new MemoryQuotaStore();

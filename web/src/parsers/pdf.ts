@@ -1708,6 +1708,10 @@ function assembleBlocks(
             ? 'heading'
             : baseRole;
         const id = `b-${String(seq).padStart(3, '0')}`;
+        const styleSig =
+          finalRole === 'body'
+            ? `${Math.round(current.firstLine.fontSize * 2) / 2}|${current.firstLine.isBold ? 1 : 0}|${current.firstLine.fontFamily ?? ''}`
+            : undefined;
         blocks.push({
           id,
           order: seq - 1,
@@ -1716,6 +1720,7 @@ function assembleBlocks(
           text,
           pageNumber: current.pageNumber,
           skipped: finalRole === 'noise',
+          ...(styleSig ? { styleSig } : {}),
         });
         hintsById.set(id, {
           fontSize: current.firstLine.fontSize,
@@ -2111,6 +2116,8 @@ export interface PdfParseOptions {
   ) => Promise<{ categories: Record<number, DocCategory>; confidences: Record<number, number> }>;
   /** 僅解析指定頁碼範圍（1-based 含端點，供長 PDF 分段解析使用） */
   pageRange?: { start: number; end: number };
+  /** 強制指定整份文件的直／橫排方向（供長 PDF 分段續載沿用首段判定） */
+  layoutDirection?: 'horizontal' | 'vertical';
 }
 
 /** 快速讀取 PDF 總頁數（不提取文字層，供決定是否啟用分段解析） */
@@ -2536,32 +2543,37 @@ export async function parsePdfFile(
       }
     }
 
-    // §4.3.2 ~ §4.3.4 逐頁方向判定與閱讀順序還原
-    const pageLayouts: ('horizontal' | 'vertical')[] = [];
-    const allLines: PageLine[] = [];
+    // §4.3.2 ~ §4.3.4 整份文件統一判定方向（依非空頁字數加權多數決），避免短欄頁單頁誤判
+    let docLayout: 'horizontal' | 'vertical';
+    if (options?.layoutDirection) {
+      docLayout = options.layoutDirection;
+    } else {
+      let verticalWeight = 0;
+      let horizontalWeight = 0;
+      for (const page of nonEmptyPages) {
+        const weight = page.items.reduce(
+          (sum, it) => sum + Math.max(0, it.str.replace(/\s+/g, '').length),
+          0
+        );
+        if (detectPageLayout(page) === 'vertical') verticalWeight += weight;
+        else horizontalWeight += weight;
+      }
+      docLayout = verticalWeight > horizontalWeight ? 'vertical' : 'horizontal';
+    }
 
+    const allLines: PageLine[] = [];
     for (const page of nonEmptyPages) {
       const pageCat = pageCategories?.[page.pageNumber] ?? category;
       const pagePolicy = getPdfLayoutPolicy(pageCat);
-      const layout = detectPageLayout(page);
-      pageLayouts.push(layout);
       const restored =
-        layout === 'vertical'
+        docLayout === 'vertical'
           ? restoreVerticalPage(page, pageCat)
           : restoreHorizontalPage(page, pagePolicy.enableTwoColumnSplit, pageCat);
       allLines.push(...restored);
     }
 
     const dominantCategory = computeDominantCategory(nonEmptyPages, category, pageCategories);
-
-    const hasVertical = pageLayouts.includes('vertical');
-    const hasHorizontal = pageLayouts.includes('horizontal');
-    const detectedLayout: LayoutDirection =
-      hasVertical && hasHorizontal
-        ? 'mixed'
-        : hasVertical
-          ? 'vertical'
-          : 'horizontal';
+    const detectedLayout: LayoutDirection = docLayout;
 
     // §4.3.5 跨頁重複頁首／頁尾與獨立頁碼除噪（分段解析以實際解析頁數計算比例，避免 200 頁分母失真）
     markHeaderFooterAndPageNumbers(allLines, scannedPageCount);

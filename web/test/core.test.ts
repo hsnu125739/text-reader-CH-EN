@@ -57,12 +57,14 @@ import {
 import { buildPdfBytes } from './pdf-builder';
 import {
   applyAiDecisions,
+  applyAiMergeDecisions,
   applyGlyphMapToDocument,
   buildAiPreviewKey,
   describeNextAiAction,
   loadPendingChunk,
   parseLocalFile,
   selectAiWindow,
+  selectCrossPageMergePairs,
   applyAiHierarchyDecisions,
   expandAiDecisions,
   parseLocalFile,
@@ -2994,5 +2996,44 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
         'prose'
       )
     ).toContain('bible_refs');
+  });
+
+  it('跨頁合併前置篩選與 AI 決策套用（含同 styleSig 過濾、鏈式合併、保留 noise 與 mergeChecked）', () => {
+    const blocks = [
+      { id: 'b1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '我們還沒有', pageNumber: 1, skipped: false, styleSig: '12|0|Song' },
+      { id: 'n1', order: 1, role: 'noise' as const, ruleRole: 'noise' as const, text: '1', pageNumber: 1, skipped: true },
+      { id: 'b2', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '開始實行', pageNumber: 2, skipped: false, styleSig: '12|0|Song' },
+      { id: 'b3', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: '神命定的路。', pageNumber: 3, skipped: false, styleSig: '12|0|Song' },
+      { id: 'b4', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '不同樣式尾', pageNumber: 4, skipped: false, styleSig: '14|1|Hei' },
+      { id: 'b5', order: 5, role: 'body' as const, ruleRole: 'body' as const, text: '完整句子。', pageNumber: 5, skipped: false, styleSig: '12|0|Song' },
+      { id: 'b6', order: 6, role: 'body' as const, ruleRole: 'body' as const, text: '下一頁開始。', pageNumber: 6, skipped: false, styleSig: '12|0|Song' },
+      { id: 'b7', order: 7, role: 'body' as const, ruleRole: 'body' as const, text: '未完成句尾', pageNumber: 7, skipped: false, styleSig: '12|0|Song' },
+      { id: 'b8', order: 8, role: 'body' as const, ruleRole: 'body' as const, text: '獨立段落開頭。', pageNumber: 8, skipped: false, styleSig: '12|0|Song' },
+    ];
+    const pairs = selectCrossPageMergePairs(blocks);
+    expect(pairs.map((p) => p.id)).toEqual(['b1|b2', 'b2|b3', 'b7|b8']);
+
+    const doc = {
+      ...parsePastedText('佔位文字', '跨頁測試'),
+      blocks,
+    };
+    const { doc: mergedDoc, mergedCount } = applyAiMergeDecisions(
+      doc,
+      [
+        { id: 'b1|b2', merge: true, confidence: 0.95 },
+        { id: 'b2|b3', merge: true, confidence: 0.92 },
+        { id: 'b7|b8', merge: false, confidence: 0.9 },
+      ],
+      'auto_per_sentence'
+    );
+    expect(mergedCount).toBe(2);
+    expect(mergedDoc.blocks.find((b) => b.id === 'b1')?.text).toBe('我們還沒有開始實行神命定的路。');
+    expect(mergedDoc.blocks.find((b) => b.id === 'b1')?.mergeChecked).toBe(true);
+    expect(mergedDoc.blocks.find((b) => b.id === 'n1')?.role).toBe('noise');
+    expect(mergedDoc.blocks.some((b) => b.id === 'b2' || b.id === 'b3')).toBe(false);
+    expect(mergedDoc.blocks.find((b) => b.id === 'b7')?.text).toBe('未完成句尾');
+    expect(mergedDoc.blocks.find((b) => b.id === 'b7')?.mergeChecked).toBe(true);
+    // 已標記 mergeChecked 後再次篩選應為空
+    expect(selectCrossPageMergePairs(mergedDoc.blocks)).toEqual([]);
   });
 });
