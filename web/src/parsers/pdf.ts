@@ -1221,6 +1221,7 @@ function restoreHorizontalPage(
 
   const yTol = 0.45 * medianFontSize;
   const intraGaps: number[] = [];
+  let totalColRows = 0;
   for (const colItems of [leftCol, rightCol]) {
     const rows: { y: number; items: RawGlyph[] }[] = [];
     for (const item of colItems) {
@@ -1231,6 +1232,7 @@ function restoreHorizontalPage(
       }
       target.items.push(item);
     }
+    totalColRows += rows.length;
     for (const row of rows) {
       row.items.sort((a, b) => a.x - b.x);
       for (let i = 1; i < row.items.length; i++) {
@@ -1240,7 +1242,8 @@ function restoreHorizontalPage(
     }
   }
   const medianIntraGap = median(intraGaps);
-  if (medianIntraGap > clearance * 0.45) {
+  // 僅當多數列皆存在寬字距（如歌譜／表格）時才擋下雙欄切分，避免誤傷英文雙欄論文偶發的句間／章節號間距
+  if (intraGaps.length >= totalColRows * 0.5 && medianIntraGap > clearance * 0.45) {
     return [
       ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,
@@ -1278,16 +1281,45 @@ function restoreHorizontalPage(
   }
 
   // 雙欄順序：跨欄頂標優先 → 左欄由上至下 → 右欄由上至下 → 跨欄底標
+  // 每個區段賦予遞增的內部 subPage；左右欄正規化 X 與欄寬以修正欄內置中／縮排基準，並保留實體 Y／pageHeight 以維持頁眉頁腳 band 判定
   const topSpan = items.filter((it) => it.y > yHigh);
   const bottomSpan = items.filter((it) => it.y < yLow);
 
-  return [
-    ...buildHorizontalLines(topSpan, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
-    ...leftPreviewRows,
-    ...rightPreviewRows,
-    ...buildHorizontalLines(bottomSpan, pageNumber, pageWidth, pageHeight, 3, medianFontSize, category),
-    ...rotatedLines,
-  ];
+  const normalizeColItems = (colItems: RawGlyph[]): { items: RawGlyph[]; width: number } => {
+    const pad = medianFontSize * 0.5;
+    const lo = Math.min(...colItems.map((it) => it.x));
+    const hi = Math.max(...colItems.map((it) => it.x + it.width));
+    const baseX = Math.max(0, lo - pad);
+    return {
+      items: colItems.map((it) => ({ ...it, x: it.x - baseX })),
+      width: Math.max(medianFontSize * 2, hi + pad - baseX),
+    };
+  };
+
+  let subIdx = 0;
+  const tagSubPage = (colLines: PageLine[]): PageLine[] => {
+    if (colLines.length === 0) return colLines;
+    const idx = subIdx++;
+    for (const l of colLines) l.subPage = idx;
+    return colLines;
+  };
+
+  const topLines = tagSubPage(
+    buildHorizontalLines(topSpan, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category)
+  );
+  const leftNorm = normalizeColItems(leftCol);
+  const leftLines = tagSubPage(
+    buildHorizontalLines(leftNorm.items, pageNumber, leftNorm.width, pageHeight, 1, medianFontSize, category)
+  );
+  const rightNorm = normalizeColItems(rightCol);
+  const rightLines = tagSubPage(
+    buildHorizontalLines(rightNorm.items, pageNumber, rightNorm.width, pageHeight, 2, medianFontSize, category)
+  );
+  const bottomLines = tagSubPage(
+    buildHorizontalLines(bottomSpan, pageNumber, pageWidth, pageHeight, 3, medianFontSize, category)
+  );
+
+  return [...topLines, ...leftLines, ...rightLines, ...bottomLines, ...rotatedLines];
 }
 
 /**
@@ -2476,10 +2508,7 @@ function assembleBlocks(
       (line.layout === 'vertical'
         ? line.band === 'middle' && prevLine.band === 'middle'
         : true) &&
-      (pageKey(line) === pageKey(prevLine)
-        ? line.colId === prevLine.colId ||
-          (line.layout === 'horizontal' && prevLine.colId === 1 && line.colId === 2)
-        : true);
+      (pageKey(line) === pageKey(prevLine) ? line.colId === prevLine.colId : true);
 
     // 標題、目錄標題、章節條目、段首標記與正文不合併（允許同字級章標題自身折行續接）
     const isTocOrChapterBoundary =
@@ -2580,10 +2609,13 @@ function assembleBlocks(
         }
       }
     } else {
+      const crossPageSentenceEnd =
+        pageKey(line) !== pageKey(prevLine) && prevEndedSentence;
       shouldMerge =
         !isListStart &&
         !firstLineIndent &&
         !alignmentShift &&
+        !crossPageSentenceEnd &&
         sameFlow &&
         sameFontStyle &&
         (hadPendingNoise
@@ -3126,18 +3158,39 @@ export async function parsePdfFile(
       }
 
       const isMultiRegion = split.regions.length > 1;
+      let pageSubSeq = 0;
       for (const region of split.regions) {
-        const vp = nextVirtualPage++;
         const restored =
           region.layout === 'vertical'
             ? restoreVerticalPage(region.page, pageCat)
             : restoreHorizontalPage(region.page, pagePolicy.enableTwoColumnSplit, pageCat);
+        const internalSubVp = new Map<number, { vp: number; subPage: number }>();
+        const hasInternalSubPages = restored.some((l) => l.subPage !== undefined);
+        const baseVp = hasInternalSubPages ? -1 : nextVirtualPage++;
+        const baseSubPage = pageSubSeq;
+        if (!hasInternalSubPages && isMultiRegion) pageSubSeq++;
+
         for (const l of restored) {
-          if (isMultiRegion) {
-            l.band = 'middle';
-            l.subPage = region.subPage;
+          if (hasInternalSubPages) {
+            if (l.subPage !== undefined) {
+              let mapped = internalSubVp.get(l.subPage);
+              if (!mapped) {
+                mapped = { vp: nextVirtualPage++, subPage: pageSubSeq++ };
+                internalSubVp.set(l.subPage, mapped);
+              }
+              l.virtualPage = mapped.vp;
+              l.subPage = mapped.subPage;
+            } else {
+              // 旋轉邊緣浮水印等未歸屬子頁之行，掛回同頁最新虛擬頁
+              l.virtualPage = Math.max(0, nextVirtualPage - 1);
+            }
+          } else {
+            if (isMultiRegion) {
+              l.band = 'middle';
+              l.subPage = baseSubPage;
+            }
+            l.virtualPage = baseVp;
           }
-          l.virtualPage = vp;
         }
         allLines.push(...restored);
       }

@@ -89,7 +89,11 @@ const NAV_SPLIT_RE = /[\s|｜/／·•・>＞<＜\-–—]+/;
 export function isTocLeaderLine(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 200) return false;
-  return TOC_LEADER_RE.test(trimmed) || TOC_TAB_ENTRY_RE.test(trimmed);
+  if (TOC_LEADER_RE.test(trimmed)) return true;
+  if (!TOC_TAB_ENTRY_RE.test(trimmed)) return false;
+  // 前綴須含文字／CJK 字元，避免將圖表座標軸刻度（如 "20\t20"、"10\t10"）誤判為目錄
+  const prefix = trimmed.slice(0, trimmed.indexOf('\t'));
+  return /[A-Za-z\u3400-\u9FFF\uF900-\uFAFF]/.test(prefix);
 }
 
 /**

@@ -1328,4 +1328,46 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     ]);
     expect(pairs.map((p) => p.id)).toEqual(['s0|s1']);
   });
+
+  it('橫版雙欄虛擬切頁：正規化欄寬置中、純數字軸標籤不誤判 toc、跨欄未完句可由規則與 AI 銜接', async () => {
+    expect(isTocLeaderLine('20\t20')).toBe(false);
+    expect(isTocLeaderLine('10\t10')).toBe(false);
+
+    const pdf = buildPdfBytes([
+      {
+        ops: [
+          // 跨欄標題 (sp0)
+          { text: 'Two-Column Layout Study', x: 180, y: 760, fontSize: 18, font: 'helvetica-bold' },
+          // 左欄 (sp1)：含置中小標 Abstract、一般內文與末尾未完句
+          { text: 'Abstract', x: 132, y: 710, fontSize: 13, font: 'helvetica-bold' },
+          { text: 'We study reliable layout parsing for', x: 60, y: 685, fontSize: 10 },
+          { text: 'multi-column academic papers using', x: 60, y: 670, fontSize: 10 },
+          { text: 'simple deterministic rules without', x: 60, y: 655, fontSize: 10 },
+          { text: 'overfitting to any single journal.', x: 60, y: 640, fontSize: 10 },
+          // 右欄 (sp2)：含句間較大間距模擬 LaTeX 左右對齊 + 結尾
+          { text: '1 Introduction', x: 320, y: 710, fontSize: 12, font: 'helvetica-bold' },
+          { text: 'Modern papers mix figures, tables,', x: 320, y: 685, fontSize: 10 },
+          { text: 'and running headers.', x: 320, y: 670, fontSize: 10 },
+          { text: 'We verify both', x: 425, y: 670, fontSize: 10 },
+          { text: 'reading order and column center.', x: 320, y: 655, fontSize: 10 },
+          { text: 'Results stay consistent across runs.', x: 320, y: 640, fontSize: 10 },
+        ],
+      },
+    ]);
+
+    const doc = await parsePdfFile(pdf, 'two-col.pdf', undefined, {
+      category: 'academic',
+    });
+    const active = doc.blocks.filter((b) => !b.skipped);
+    const title = active.find((b) => b.text.includes('Two-Column Layout Study'));
+    const abs = active.find((b) => b.text === 'Abstract');
+    const intro = active.find((b) => b.text.includes('1 Introduction'));
+    expect(title?.subPage).toBe(0);
+    expect(abs?.subPage).toBe(1);
+    expect(abs?.style?.alignment).toBe('center');
+    expect(intro?.subPage).toBe(2);
+    // 左欄正文不得與右欄標題誤合併
+    const leftBody = active.find((b) => b.text.includes('overfitting'));
+    expect(leftBody?.text).not.toContain('Introduction');
+  });
 });
