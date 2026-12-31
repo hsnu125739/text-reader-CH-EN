@@ -317,6 +317,10 @@ interface PageData {
 interface PageLine {
   text: string;
   pageNumber: number;
+  /** 虛擬切頁序號（僅解析內部使用，供 sameFlow／邊界計算；未切頁時等於 undefined） */
+  virtualPage?: number;
+  /** 同實體頁內的子頁序號（僅於該頁切出 2 個以上子頁時設置，持久化至 TextBlock.subPage） */
+  subPage?: number;
   pageWidth: number;
   pageHeight: number;
   x: number;
@@ -556,9 +560,46 @@ function getBand(y: number, pageHeight: number): 'top' | 'bottom' | 'middle' {
   return 'middle';
 }
 
-function joinTokens(prev: string, next: string, gap: number, fontSize: number): string {
+const PURE_PAGE_NUM_TOKEN_RE = /^[\d一二三四五六七八九十百零○〇]+$/;
+const TOC_TAIL_PAGE_NUM_RE = /^(?:\d{1,5}|[一二三四五六七八九十百零○〇]{1,5})頁?$/;
+
+function isTrailingPageNumber(items: readonly RawGlyph[], startIdx: number): boolean {
+  let tail = '';
+  for (let i = startIdx; i < items.length; i++) {
+    tail += items[i].str.replace(/\s+/g, '');
+    if (tail.length > 6) return false;
+  }
+  return TOC_TAIL_PAGE_NUM_RE.test(tail);
+}
+
+/**
+ * 依同行／同欄所有相鄰間距計算「真空白」遮罩（保留為 \t，供無點線目錄辨識且避免誤傷左右對齊）。
+ * - ≥ 2 個間距：gap >= max(p25SmallGap * 2.5, fontSize * 0.8)
+ * - 僅 1 個間距：退回絕對門檻 gap >= fontSize * 1.5
+ */
+function computeWideGapMask(gaps: number[], fontSize: number): boolean[] {
+  if (gaps.length === 0) return [];
+  if (gaps.length === 1) return [gaps[0] >= fontSize * 1.5];
+  const sorted = gaps.map((g) => Math.max(0, g)).sort((a, b) => a - b);
+  const smallGap = sorted[Math.floor((sorted.length - 1) * 0.25)];
+  const threshold = Math.max(smallGap * 2.5, fontSize * 0.7);
+  return gaps.map((g) => g >= threshold);
+}
+
+function joinTokens(
+  prev: string,
+  next: string,
+  gap: number,
+  fontSize: number,
+  isWideGap = false
+): string {
   if (!prev) return next;
   if (!next) return prev;
+  if (isWideGap) {
+    const left = prev.trimEnd();
+    const right = next.trimStart();
+    return left && right ? `${left}\t${right}` : `${prev}${next}`;
+  }
   const lastChar = prev[prev.length - 1];
   const firstChar = next[0];
   if (/\s/.test(lastChar) || /\s/.test(firstChar)) {
@@ -677,6 +718,184 @@ function detectPageLayout(page: PageData): 'horizontal' | 'vertical' {
   return verticalRatio >= 0.6 && colRun >= rowRun * 1.2 ? 'vertical' : 'horizontal';
 }
 
+const REGION_LAYOUT_MIN_CHARS = 30;
+
+function countEffectiveChars(items: readonly RawGlyph[]): number {
+  let sum = 0;
+  for (const it of items) sum += it.str.replace(/\s+/g, '').length;
+  return sum;
+}
+
+/**
+ * 逐區判定方向：有效字數達門檻才覆寫 docLayout，避免短橫排註解誤翻整頁。
+ */
+function detectRegionLayout(
+  region: PageData,
+  fallbackDocLayout: 'horizontal' | 'vertical'
+): 'horizontal' | 'vertical' {
+  if (countEffectiveChars(region.items) < REGION_LAYOUT_MIN_CHARS) {
+    return fallbackDocLayout;
+  }
+  return detectPageLayout(region);
+}
+
+interface VirtualPageSplitResult {
+  regions: { page: PageData; layout: 'horizontal' | 'vertical'; subPage?: number }[];
+  topMarginItems: RawGlyph[];
+  bottomMarginItems: RawGlyph[];
+}
+
+/**
+ * 偵測貫穿全寬的水平空白溝（Y 軸投影），將雙層直排頁或「上橫下直」混排頁切為虛擬子頁。
+ * 實體頁頂／底 10% 偏小頁眉頁腳先行保留，不納入切頁投影以維持跨頁去噪與奇偶頁碼遞增。
+ */
+function splitPageIntoRegions(
+  page: PageData,
+  docLayout: 'horizontal' | 'vertical'
+): VirtualPageSplitResult {
+  const wholeLayout = detectRegionLayout(page, docLayout);
+  const singleResult: VirtualPageSplitResult = {
+    regions: [{ page, layout: wholeLayout }],
+    topMarginItems: [],
+    bottomMarginItems: [],
+  };
+  if (page.items.length < 20 || page.height <= 0) return singleResult;
+
+  const medianFs = median(page.items.map((i) => i.fontSize)) || 12;
+  const topMarginItems: RawGlyph[] = [];
+  const bottomMarginItems: RawGlyph[] = [];
+  const bodyItems: RawGlyph[] = [];
+
+  for (const item of page.items) {
+    const band = getBand(item.y, page.height);
+    const isSmallMargin =
+      (band === 'top' || band === 'bottom') &&
+      (isStandalonePageNumber(item.str, band) || item.fontSize <= medianFs * 0.85);
+    if (isSmallMargin) {
+      if (band === 'top') topMarginItems.push(item);
+      else bottomMarginItems.push(item);
+    } else {
+      bodyItems.push(item);
+    }
+  }
+
+  if (bodyItems.length < 20 || countEffectiveChars(bodyItems) < 40) return singleResult;
+
+  // 建立 Y 軸佔用區間（升冪）
+  const intervals = bodyItems
+    .map((it) => [it.y, it.y + Math.max(it.fontSize, 1)] as [number, number])
+    .sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const [lo, hi] of intervals) {
+    if (merged.length === 0 || lo > merged[merged.length - 1][1]) {
+      merged.push([lo, hi]);
+    } else {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], hi);
+    }
+  }
+
+  const minGutter = Math.max(medianFs * 1.2, page.height * 0.025);
+  const splitYs: number[] = [];
+  for (let i = 1; i < merged.length; i++) {
+    const lo = merged[i - 1][1];
+    const hi = merged[i][0];
+    if (hi - lo >= minGutter) {
+      splitYs.push((lo + hi) / 2);
+    }
+  }
+  if (splitYs.length === 0) return singleResult;
+
+  // 依候選切線從上到下分組
+  const bounds: [number, number][] = [];
+  const cutsDesc = [...splitYs].sort((a, b) => b - a);
+  const bodyMinY = merged[0][0];
+  const bodyMaxY = merged[merged.length - 1][1];
+  let upper = bodyMaxY + 1;
+  for (const cut of cutsDesc) {
+    bounds.push([cut, upper]);
+    upper = cut;
+  }
+  bounds.push([bodyMinY - 1, upper]);
+
+  const groups: { items: RawGlyph[]; yLo: number; yHi: number }[] = bounds
+    .map(([lo, hi]) => {
+      const grp = bodyItems.filter((it) => {
+        const cy = it.y + Math.max(it.fontSize, 1) * 0.5;
+        return cy >= lo && cy < hi;
+      });
+      if (grp.length === 0) return null;
+      return {
+        items: grp,
+        yLo: Math.min(...grp.map((it) => it.y)),
+        yHi: Math.max(...grp.map((it) => it.y + Math.max(it.fontSize, 1))),
+      };
+    })
+    .filter((g): g is { items: RawGlyph[]; yLo: number; yHi: number } => g !== null);
+
+  if (groups.length < 2) return singleResult;
+
+  // 合併過矮或純頁碼的薄帶（例如直排目錄標題與頁碼之間的留白，或頂部獨立大標題）
+  const minRegionHeight = page.height * 0.08;
+  const isPurePageNumGroup = (items: RawGlyph[]): boolean =>
+    items.every((it) => PURE_PAGE_NUM_TOKEN_RE.test(it.str.replace(/\s+/g, '')));
+
+  let changed = true;
+  while (changed && groups.length > 1) {
+    changed = false;
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const h = g.yHi - g.yLo;
+      const pureNum = isPurePageNumGroup(g.items);
+      if (h < minRegionHeight || pureNum || countEffectiveChars(g.items) < 15) {
+        let mergeInto: number;
+        if (i === 0) mergeInto = 1;
+        else if (i === groups.length - 1) mergeInto = i - 1;
+        else if (pureNum) mergeInto = i - 1; // 目錄頁碼一定屬於上方標題
+        else {
+          const gapUp = groups[i - 1].yLo - g.yHi;
+          const gapDown = g.yLo - groups[i + 1].yHi;
+          mergeInto = gapUp <= gapDown ? i - 1 : i + 1;
+        }
+        const target = groups[mergeInto];
+        target.items = [...target.items, ...g.items];
+        target.yLo = Math.min(target.yLo, g.yLo);
+        target.yHi = Math.max(target.yHi, g.yHi);
+        groups.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  if (groups.length < 2) return singleResult;
+
+  // 建立子頁並正規化座標（y 平移、height 縮至該區高度）
+  const regions = groups.map((g, idx) => {
+    const pad = medianFs * 0.5;
+    const baseLo = Math.max(0, g.yLo - pad);
+    const height = Math.max(medianFs * 2, g.yHi + pad - baseLo);
+    const normPage: PageData = {
+      pageNumber: page.pageNumber,
+      width: page.width,
+      height,
+      items: g.items.map((it) => ({ ...it, y: it.y - baseLo })),
+    };
+    return {
+      page: normPage,
+      layout: detectRegionLayout(normPage, docLayout),
+      subPage: idx,
+    };
+  });
+
+  // 橫排文件若全部子頁仍為橫排，視作一般段落間距，不切頁
+  const hasMixedDirection = regions.some((r) => r.layout !== regions[0].layout);
+  if (docLayout === 'horizontal' && !hasMixedDirection) {
+    return singleResult;
+  }
+
+  return { regions, topMarginItems, bottomMarginItems };
+}
+
 /**
  * 將一組同欄橫排 glyph 依 Y 座標分行並於行內由左至右組合成文字行。
  */
@@ -715,16 +934,26 @@ function buildHorizontalLines(
     row.items.sort((a, b) => a.x - b.x);
 
     // 同 Y 列中若水平間距極大（> 3×字級）且字體樣式明顯不同，拆為獨立行避免異物誤黏
+    // 例外：列尾純頁碼 token（中／阿數字，≤ 6 字）保留於同行以便偵測無點線目錄的 \t
     const segments: RawGlyph[][] = [[]];
-    for (const g of row.items) {
+    for (let rIdx = 0; rIdx < row.items.length; rIdx++) {
+      const g = row.items[rIdx];
       const currSeg = segments[segments.length - 1];
       if (currSeg.length > 0) {
         const prev = currSeg[currSeg.length - 1];
         const gap = g.x - (prev.x + prev.width);
         const maxFs = Math.max(prev.fontSize, g.fontSize);
         if (gap > maxFs * 3 && isDistinctGlyphStyle(prev, g)) {
-          segments.push([g]);
-          continue;
+          const tailText = row.items
+            .slice(rIdx)
+            .map((it) => it.str.replace(/\s+/g, ''))
+            .join('');
+          const isTrailingPageNum =
+            tailText.length > 0 && tailText.length <= 6 && PURE_PAGE_NUM_TOKEN_RE.test(tailText);
+          if (!isTrailingPageNum) {
+            segments.push([g]);
+            continue;
+          }
         }
       }
       currSeg.push(g);
@@ -732,7 +961,6 @@ function buildHorizontalLines(
 
     for (const seg of segments) {
       let text = '';
-      let prevEnd = 0;
       let charWeightSum = 0;
       let boldChars = 0;
       const fontSizeWeights = new Map<number, number>();
@@ -740,15 +968,28 @@ function buildHorizontalLines(
       const cjkFontWeights = new Map<string, number>();
       const allFontWeights = new Map<string, number>();
 
+      const segGaps: number[] = [];
+      for (let gIdx = 1; gIdx < seg.length; gIdx++) {
+        segGaps.push(seg[gIdx].x - (seg[gIdx - 1].x + seg[gIdx - 1].width));
+      }
+      const segRefFontSize = median(seg.map((it) => it.fontSize)) || medianFontSize;
+      const wideGapMask = computeWideGapMask(segGaps, segRefFontSize);
+
       let leadingGapRatio: number | undefined;
-      for (const g of seg) {
+      for (let gIdx = 0; gIdx < seg.length; gIdx++) {
+        const g = seg[gIdx];
         const token = g.str;
-        const gap = text ? g.x - prevEnd : 0;
+        const gap = gIdx > 0 ? segGaps[gIdx - 1] : 0;
         if (leadingGapRatio === undefined && text && LEADING_OUTLINE_NUM_RE.test(text.trim())) {
           leadingGapRatio = Math.max(0, gap / Math.max(1, g.fontSize));
         }
-        text = joinTokens(text, token, gap, g.fontSize);
-        prevEnd = g.x + g.width;
+        text = joinTokens(
+          text,
+          token,
+          gap,
+          g.fontSize,
+          gIdx > 0 && wideGapMask[gIdx - 1] && isTrailingPageNumber(seg, gIdx)
+        );
 
         const compact = token.replace(/\s+/g, '');
         const chars = compact.length || 1;
@@ -1020,9 +1261,15 @@ function restoreHorizontalPage(
   const alignedContinuationRows = pairedLeftRows.filter((lRow) =>
     /[，、]$/.test(lRow.text.trimEnd())
   ).length;
+  // 右欄若多數為與左欄同列的純頁碼（無點線橫排目錄），不得誤切為雙欄
+  const pageNumRightRows = pairedLeftRows.filter((lRow) => {
+    const rRow = rightPreviewRows.find((r) => Math.abs(r.y - lRow.y) <= yTol);
+    return rRow !== undefined && TOC_TAIL_PAGE_NUM_RE.test(rRow.text.replace(/\s+/g, ''));
+  }).length;
   if (
     pairedLeftRows.length > 0 &&
-    alignedContinuationRows / pairedLeftRows.length >= 0.4
+    (alignedContinuationRows / pairedLeftRows.length >= 0.4 ||
+      (pairedLeftRows.length >= 2 && pageNumRightRows / pairedLeftRows.length >= 0.7))
   ) {
     return [
       ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
@@ -1098,7 +1345,6 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     col.items.sort((a, b) => b.y - a.y);
 
     let text = '';
-    let prevY = 0;
     let charWeightSum = 0;
     let boldChars = 0;
     const fontSizeWeights = new Map<number, number>();
@@ -1106,10 +1352,25 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     const cjkFontWeights = new Map<string, number>();
     const allFontWeights = new Map<string, number>();
 
-    for (const g of col.items) {
-      const gap = text ? Math.max(0, prevY - g.y - g.fontSize) : 0;
-      text = joinTokens(text, g.str, gap, g.fontSize);
-      prevY = g.y;
+    const colItemGaps: number[] = [];
+    for (let gIdx = 1; gIdx < col.items.length; gIdx++) {
+      const prev = col.items[gIdx - 1];
+      const curr = col.items[gIdx];
+      colItemGaps.push(Math.max(0, prev.y - curr.y - curr.fontSize));
+    }
+    const colRefFontSize = median(col.items.map((it) => it.fontSize)) || medianFontSize;
+    const wideGapMask = computeWideGapMask(colItemGaps, colRefFontSize);
+
+    for (let gIdx = 0; gIdx < col.items.length; gIdx++) {
+      const g = col.items[gIdx];
+      const gap = gIdx > 0 ? colItemGaps[gIdx - 1] : 0;
+      text = joinTokens(
+        text,
+        g.str,
+        gap,
+        g.fontSize,
+        gIdx > 0 && wideGapMask[gIdx - 1] && isTrailingPageNumber(col.items, gIdx)
+      );
 
       const compact = g.str.replace(/\s+/g, '');
       const chars = compact.length || 1;
@@ -1142,7 +1403,7 @@ function restoreVerticalPage(page: PageData, category: DocCategory): PageLine[] 
     const isSmallMarginCol =
       pageWidth > 0 &&
       modeFontSize <= bodySizeEst * 0.85 &&
-      !isTocLeaderLine(trimmed) &&
+      !(isTocLeaderLine(trimmed) && !trimmed.includes('\t')) &&
       (col.centerX >= pageWidth * 0.82 || col.centerX <= pageWidth * 0.18);
     const colBand: 'top' | 'bottom' | 'middle' = isSmallMarginCol
       ? col.centerX >= pageWidth * 0.82
@@ -1245,11 +1506,23 @@ function markHeaderFooterAndPageNumbers(
     { lines: PageLine[]; numbered: { page: number; num: number }[]; allSmall: boolean }
   >();
 
+  // 統計每頁中段含 \t 的無點線目錄候選筆數：單頁需 ≥ 2 筆才視作目錄，避免誤殺詩歌頁標題＋曲號
+  const tabTocCountByPage = new Map<number, number>();
+  for (const line of lines) {
+    if (line.band === 'middle' && line.text.includes('\t') && isTocLeaderLine(line.text)) {
+      tabTocCountByPage.set(line.pageNumber, (tabTocCountByPage.get(line.pageNumber) ?? 0) + 1);
+    }
+  }
+
   for (const line of lines) {
     const extraNoise = getPdfLayoutPolicy(line.category).isExtraNoiseLine;
+    const isLineToc =
+      isTocLeaderLine(line.text) &&
+      (!line.text.includes('\t') ||
+        (line.band === 'middle' && (tabTocCountByPage.get(line.pageNumber) ?? 0) >= 2));
     if (
       isStandalonePageNumber(line.text, line.band, line.layout) ||
-      isTocLeaderLine(line.text) ||
+      isLineToc ||
       isNavLinkLine(line.text) ||
       extraNoise?.(line.text)
     ) {
@@ -1604,15 +1877,17 @@ function assembleBlocks(
 ): { blocks: TextBlock[]; hintsById: Map<string, BlockLayoutHint> } {
   const pageBodySizes = new Map<number, number>();
   const categoryBodySizes = new Map<DocCategory, number>();
+  const pageKey = (l: PageLine): number => l.virtualPage ?? l.pageNumber;
   const byPage = new Map<number, PageLine[]>();
   const byCategory = new Map<DocCategory, PageLine[]>();
 
   for (const line of lines) {
     if (line.isNoise) continue;
-    let pArr = byPage.get(line.pageNumber);
+    const pKey = pageKey(line);
+    let pArr = byPage.get(pKey);
     if (!pArr) {
       pArr = [];
-      byPage.set(line.pageNumber, pArr);
+      byPage.set(pKey, pArr);
     }
     pArr.push(line);
 
@@ -1658,7 +1933,7 @@ function assembleBlocks(
   const colRightEdges = new Map<string, number[]>();
   for (const line of lines) {
     if (line.isNoise || line.layout !== 'horizontal') continue;
-    const key = `${line.pageNumber}:${line.colId}`;
+    const key = `${pageKey(line)}:${line.colId}`;
     let arr = colLengths.get(key);
     if (!arr) {
       arr = [];
@@ -1691,7 +1966,7 @@ function assembleBlocks(
 
   const isLineFilled = (line: PageLine): boolean => {
     if (line.layout === 'vertical') return true;
-    const key = `${line.pageNumber}:${line.colId}`;
+    const key = `${pageKey(line)}:${line.colId}`;
     const rightEdge = colRightEdge.get(key);
     if (rightEdge !== undefined && line.width > 0) {
       return line.x + line.width >= rightEdge - Math.max(line.fontSize * 2.5, 22);
@@ -1707,7 +1982,7 @@ function assembleBlocks(
     for (let j = idx - 1; j >= 0; j--) {
       const prev = lines[j];
       if (prev.isNoise) continue;
-      if (prev.pageNumber !== line.pageNumber || prev.colId !== line.colId) break;
+      if (pageKey(prev) !== pageKey(line) || prev.colId !== line.colId) break;
       if (Math.abs(prev.x - line.x) <= line.fontSize * 0.5) return false;
       break;
     }
@@ -1715,7 +1990,7 @@ function assembleBlocks(
     for (let j = idx + 1; j < lines.length; j++) {
       const next = lines[j];
       if (next.isNoise) continue;
-      if (next.pageNumber !== line.pageNumber || next.colId !== line.colId) return false;
+      if (pageKey(next) !== pageKey(line) || next.colId !== line.colId) return false;
       if (Math.abs(next.fontSize - line.fontSize) > 1.2) return false;
       const nextTrimmed = next.text.trim();
       if (
@@ -1812,6 +2087,7 @@ function assembleBlocks(
     lines: PageLine[];
     role: BlockRole;
     pageNumber: number;
+    subPage?: number;
     bodyFontSize: number;
     isCover?: boolean;
     isOutlineItem?: boolean;
@@ -1851,7 +2127,11 @@ function assembleBlocks(
     const text = noiseLine.text.trim();
     if (!text) return;
     seq++;
-    const role: BlockRole = isTocLeaderLine(text) ? 'toc' : 'noise';
+    const role: BlockRole =
+      isTocLeaderLine(text) && (noiseLine.band === 'middle' || !text.includes('\t'))
+        ? 'toc'
+        : 'noise';
+    const displayText = role === 'toc' ? text : text.replace(/\t+/g, ' ');
     const id = `b-${String(seq).padStart(3, '0')}`;
     const style = mergeStyleFingerprints([
       lineToStyle(noiseLine, bodySize, inferLineAlignment(noiseLine)),
@@ -1861,8 +2141,9 @@ function assembleBlocks(
       order: seq - 1,
       role,
       ruleRole: role,
-      text,
+      text: displayText,
       pageNumber: noiseLine.pageNumber,
+      ...(noiseLine.subPage !== undefined ? { subPage: noiseLine.subPage } : {}),
       skipped: true,
       ...(style ? { style } : {}),
     });
@@ -1948,13 +2229,15 @@ function assembleBlocks(
               ...(current.isCover ? { explicitHeadingLevel: 1 } : {}),
             }
           : undefined;
+        const displayText = finalRole === 'toc' ? text : text.replace(/\t+/g, ' ');
         blocks.push({
           id,
           order: seq - 1,
           role: finalRole,
           ruleRole: finalRole,
-          text,
+          text: displayText,
           pageNumber: current.pageNumber,
+          ...(current.subPage !== undefined ? { subPage: current.subPage } : {}),
           skipped: finalRole === 'noise',
           ...(style ? { style } : {}),
         });
@@ -2071,6 +2354,7 @@ function assembleBlocks(
           lines: [line],
           role: lineRole,
           pageNumber: line.pageNumber,
+          ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
           bodyFontSize: categoryBaseSize,
           isCover: isCoverLine,
           isOutlineItem,
@@ -2117,6 +2401,7 @@ function assembleBlocks(
           lines: [line],
           role: lineRole,
           pageNumber: line.pageNumber,
+          ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
           bodyFontSize: categoryBaseSize,
           isCover: isCoverLine,
           isOutlineItem,
@@ -2129,7 +2414,7 @@ function assembleBlocks(
 
     const effectiveBodySize =
       policy.perPageHeadingScale
-        ? (pageBodySizes.get(line.pageNumber) ?? categoryBaseSize)
+        ? (pageBodySizes.get(pageKey(line)) ?? categoryBaseSize)
         : categoryBaseSize;
     let prevNonNoise: PageLine | undefined;
     for (let k = lineIdx - 1; k >= 0; k--) {
@@ -2151,7 +2436,7 @@ function assembleBlocks(
       policy.styleAwareSlideMerge &&
       lineRole === 'body' &&
       line.isBold &&
-      slidePageHasBoldContrast.has(line.pageNumber)
+      slidePageHasBoldContrast.has(pageKey(line))
     ) {
       const trimmedLine = line.text.trim();
       if (
@@ -2172,6 +2457,7 @@ function assembleBlocks(
         lines: [line],
         role: lineRole,
         pageNumber: line.pageNumber,
+        ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
         bodyFontSize: effectiveBodySize,
         isBoldPromotedHeading,
       };
@@ -2190,7 +2476,7 @@ function assembleBlocks(
       (line.layout === 'vertical'
         ? line.band === 'middle' && prevLine.band === 'middle'
         : true) &&
-      (line.pageNumber === prevLine.pageNumber
+      (pageKey(line) === pageKey(prevLine)
         ? line.colId === prevLine.colId ||
           (line.layout === 'horizontal' && prevLine.colId === 1 && line.colId === 2)
         : true);
@@ -2223,7 +2509,7 @@ function assembleBlocks(
           (Math.abs(line.fontSize - prevLine.fontSize) <= 0.6 &&
             !LIST_ITEM_START_RE.test(line.text.trim()))) &&
         !line.isParagraphBreak &&
-        line.pageNumber === prevLine.pageNumber &&
+        pageKey(line) === pageKey(prevLine) &&
         current.text.length + line.text.length <= headingMaxLen
       ) {
         current.text = joinLinesSmart(current.text, line.text);
@@ -2238,6 +2524,7 @@ function assembleBlocks(
           lines: [line],
           role: lineRole,
           pageNumber: line.pageNumber,
+          ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
           bodyFontSize: effectiveBodySize,
           isBoldPromotedHeading,
         };
@@ -2264,7 +2551,7 @@ function assembleBlocks(
     let joinWithSpace = false;
 
     if (policy.styleAwareSlideMerge) {
-      const sameSlidePage = line.pageNumber === prevLine.pageNumber;
+      const sameSlidePage = pageKey(line) === pageKey(prevLine);
       const centeredPair = sameSlidePage && isSlideCenteredPair(prevLine, line);
       const isLeftParagraphIndent = !centeredPair && firstLineIndent;
       const blocked =
@@ -2313,6 +2600,9 @@ function assembleBlocks(
         : joinLinesSmart(current.text, line.text);
       current.lastLine = line;
       current.lines.push(line);
+      if (line.subPage !== undefined && line.pageNumber === current.pageNumber) {
+        current.subPage = line.subPage;
+      }
     } else {
       flush();
       current = {
@@ -2322,6 +2612,7 @@ function assembleBlocks(
         lines: [line],
         role: lineRole,
         pageNumber: line.pageNumber,
+        ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
         bodyFontSize: effectiveBodySize,
       };
     }
@@ -2810,14 +3101,63 @@ export async function parsePdfFile(
     }
 
     const allLines: PageLine[] = [];
+    let nextVirtualPage = 0;
     for (const page of nonEmptyPages) {
       const pageCat = pageCategories?.[page.pageNumber] ?? category;
       const pagePolicy = getPdfLayoutPolicy(pageCat);
-      const restored =
-        docLayout === 'vertical'
-          ? restoreVerticalPage(page, pageCat)
-          : restoreHorizontalPage(page, pagePolicy.enableTwoColumnSplit, pageCat);
-      allLines.push(...restored);
+      const split = splitPageIntoRegions(page, docLayout);
+      const medianFs = median(page.items.map((i) => i.fontSize)) || 12;
+
+      if (split.topMarginItems.length > 0) {
+        const topLines = buildHorizontalLines(
+          split.topMarginItems,
+          page.pageNumber,
+          page.width,
+          page.height,
+          98,
+          medianFs,
+          pageCat
+        );
+        for (const l of topLines) {
+          l.band = 'top';
+          l.virtualPage = nextVirtualPage;
+        }
+        allLines.push(...topLines);
+      }
+
+      const isMultiRegion = split.regions.length > 1;
+      for (const region of split.regions) {
+        const vp = nextVirtualPage++;
+        const restored =
+          region.layout === 'vertical'
+            ? restoreVerticalPage(region.page, pageCat)
+            : restoreHorizontalPage(region.page, pagePolicy.enableTwoColumnSplit, pageCat);
+        for (const l of restored) {
+          if (isMultiRegion) {
+            l.band = 'middle';
+            l.subPage = region.subPage;
+          }
+          l.virtualPage = vp;
+        }
+        allLines.push(...restored);
+      }
+
+      if (split.bottomMarginItems.length > 0) {
+        const bottomLines = buildHorizontalLines(
+          split.bottomMarginItems,
+          page.pageNumber,
+          page.width,
+          page.height,
+          99,
+          medianFs,
+          pageCat
+        );
+        for (const l of bottomLines) {
+          l.band = 'bottom';
+          l.virtualPage = nextVirtualPage - 1;
+        }
+        allLines.push(...bottomLines);
+      }
     }
 
     const dominantCategory = computeDominantCategory(nonEmptyPages, category, pageCategories);

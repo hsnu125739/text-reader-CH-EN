@@ -162,6 +162,8 @@ export interface TextBlock {
   rawText?: string;
   /** 來源頁碼（PDF / EPUB 有值） */
   pageNumber?: number;
+  /** 虛擬切頁子頁序號（僅於同實體頁切出多個子頁時設置，供跨子頁 AI 合併判斷） */
+  subPage?: number;
   /** true 表示朗讀時跳過（noise / code / footnote / toc / meta 預設為 true，使用者可手動切換） */
   skipped: boolean;
   /** 角色最終來源（規則引擎、AI 決策或使用者手動指定） */

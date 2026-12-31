@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseLocalFile } from '../src/core/pipeline';
+import { cleanTextForSpeech, isTocLeaderLine } from '../src/core/cleaner';
+import { parseLocalFile, selectCrossPageMergePairs } from '../src/core/pipeline';
 import { parsePdfFile } from '../src/parsers/pdf';
 import { buildPdfBytes, type PdfTextDrawOp } from './pdf-builder';
 
@@ -1182,5 +1183,149 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     expect(active[2].level).toBe(active[3].level);
     expect(active[2].level).toBe(active[5].level);
     expect(active[2].level!).toBeGreaterThan(active[1].level!);
+  });
+
+  it('寬空白 \\t 保留與無點線目錄辨識（單筆不誤殺、雙筆辨識為 toc、朗讀壓縮單一 \\t）', async () => {
+    expect(isTocLeaderLine('基督的榮耀\t六')).toBe(true);
+    expect(isTocLeaderLine('第一章 介言\t12')).toBe(true);
+    expect(isTocLeaderLine('這是一句有句號的內文。\t12')).toBe(false);
+    expect(cleanTextForSpeech('基督的榮耀\t六')).toBe('基督的榮耀 六');
+
+    // 第 1 頁：2 筆無點線目錄（寬空白 + 頁碼）→ 皆標為 toc
+    // 第 2 頁：僅 1 筆「真實的禱告，乃是主發起   575」（詩歌頁）→ 不得誤標 toc，且 \t 還原為空白
+    const pdf = buildPdfBytes([
+      {
+        ops: [
+          { text: '基督的榮耀', x: 80, y: 700, fontSize: 14, font: 'cjk' },
+          { text: '六', x: 460, y: 700, fontSize: 14, font: 'cjk' },
+          { text: '道理成為真理', x: 80, y: 670, fontSize: 14, font: 'cjk' },
+          { text: '一四', x: 450, y: 670, fontSize: 14, font: 'cjk' },
+          { text: '神話語的執事', x: 80, y: 640, fontSize: 14, font: 'cjk' },
+          { text: '三一', x: 450, y: 640, fontSize: 14, font: 'cjk' },
+        ],
+      },
+      {
+        ops: [
+          { text: '真實的禱告乃是主發起', x: 80, y: 720, fontSize: 16, font: 'cjk-bold' },
+          { text: '575', x: 470, y: 720, fontSize: 16, font: 'cjk' },
+          { text: '這是一首詩歌的完整介紹文字，用來確認單獨出現的曲號不會被誤判成目錄條目。', x: 80, y: 670, fontSize: 12, font: 'cjk' },
+        ],
+      },
+    ]);
+
+    const doc = await parsePdfFile(pdf, 'tab-toc.pdf', undefined, {
+      category: 'prose',
+      layoutDirection: 'horizontal',
+    });
+    const p1 = doc.blocks.filter((b) => b.pageNumber === 1);
+    expect(p1.map((b) => [b.role, b.text])).toEqual([
+      ['toc', '基督的榮耀\t六'],
+      ['toc', '道理成為真理\t一四'],
+      ['toc', '神話語的執事\t三一'],
+    ]);
+    const p2Heading = doc.blocks.find((b) => b.pageNumber === 2 && !b.skipped);
+    expect(p2Heading?.role).not.toBe('toc');
+    expect(p2Heading?.text).toBe('真實的禱告乃是主發起 575');
+  });
+
+  it('虛擬切頁：雙層直排頁、上橫下直混排頁與跨子頁 AI 合併配對', async () => {
+    const addCol = (
+      ops: PdfTextDrawOp[],
+      text: string,
+      x: number,
+      startY: number,
+      step: number,
+      fontSize: number
+    ) => {
+      Array.from(text).forEach((ch, idx) => {
+        ops.push({ text: ch, x, y: startY - idx * step, fontSize, font: 'cjk' });
+      });
+    };
+
+    // 第 1 頁：兩層直排（上半 y=760..500、下半 y=380..120），中間寬空白溝 120pt
+    const p1Ops: PdfTextDrawOp[] = [
+      { text: '1', x: 290, y: 40, fontSize: 10 },
+    ];
+    addCol(p1Ops, '上半第一欄開始講述基督的榮耀', 500, 760, 18, 16);
+    addCol(p1Ops, '上半第二欄接著說明神的屬性。', 470, 760, 18, 16);
+    addCol(p1Ops, '下半第一欄繼續講述光輝彰顯', 500, 380, 18, 16);
+    addCol(p1Ops, '下半第二欄說明生命中的經歷。', 470, 380, 18, 16);
+
+    // 第 2 頁：上橫下直混排（上半橫排引言 >= 30 字、下半直排正文）
+    const p2Ops: PdfTextDrawOp[] = [
+      { text: '2', x: 290, y: 40, fontSize: 10 },
+      { text: '許多人認為成大業發大財就是榮耀然而聖經所啟示的榮耀', x: 90, y: 720, fontSize: 16, font: 'cjk' },
+      { text: '乃是指神的屬性與神的彰顯就是輝煌彰顯出來的神自己。', x: 90, y: 690, fontSize: 16, font: 'cjk' },
+      { text: '這一段引言文字用來驗證混排頁面上半橫排與下半直排。', x: 90, y: 660, fontSize: 16, font: 'cjk' },
+    ];
+    addCol(p2Ops, '直排第一欄開始進入信息本文', 500, 380, 18, 16);
+    addCol(p2Ops, '直排第二欄繼續說明聖經真理。', 470, 380, 18, 16);
+
+    const doc = await parsePdfFile(
+      buildPdfBytes([{ ops: p1Ops }, { ops: p2Ops }]),
+      'virtual-split.pdf',
+      undefined,
+      { category: 'prose', layoutDirection: 'vertical' }
+    );
+    const active = doc.blocks.filter((b) => !b.skipped);
+    const p1Text = active.filter((b) => b.pageNumber === 1).map((b) => b.text).join('');
+    expect(p1Text.indexOf('上半第一欄')).toBeLessThan(p1Text.indexOf('上半第二欄'));
+    expect(p1Text.indexOf('上半第二欄')).toBeLessThan(p1Text.indexOf('下半第一欄'));
+    expect(p1Text.indexOf('下半第一欄')).toBeLessThan(p1Text.indexOf('下半第二欄'));
+
+    const p2Blocks = active.filter((b) => b.pageNumber === 2);
+    expect(p2Blocks.length).toBeGreaterThanOrEqual(2);
+    expect(p2Blocks[0].text).toContain('許多人認為成大業');
+    expect(p2Blocks[p2Blocks.length - 1].text).toContain('直排第一欄');
+    expect(p2Blocks[0].subPage).toBe(0);
+    expect(p2Blocks[p2Blocks.length - 1].subPage).toBe(1);
+
+    // AI 跨頁合併：允許同實體頁相鄰子頁（subPage 0 → 1），不誤配一般同頁（皆 undefined）
+    const style = { fontSize: 16, bodyFontSize: 16, isBold: false, indentStep: 2 };
+    const pairs = selectCrossPageMergePairs([
+      {
+        id: 's0',
+        order: 0,
+        role: 'body',
+        ruleRole: 'body',
+        text: '上半頁末尾尚未結束',
+        pageNumber: 9,
+        subPage: 0,
+        skipped: false,
+        style,
+      },
+      {
+        id: 's1',
+        order: 1,
+        role: 'body',
+        ruleRole: 'body',
+        text: '下半頁開頭接著續寫。',
+        pageNumber: 9,
+        subPage: 1,
+        skipped: false,
+        style,
+      },
+      {
+        id: 'n0',
+        order: 2,
+        role: 'body',
+        ruleRole: 'body',
+        text: '一般同頁第一段無句號',
+        pageNumber: 10,
+        skipped: false,
+        style,
+      },
+      {
+        id: 'n1',
+        order: 3,
+        role: 'body',
+        ruleRole: 'body',
+        text: '一般同頁第二段不應配對。',
+        pageNumber: 10,
+        skipped: false,
+        style,
+      },
+    ]);
+    expect(pairs.map((p) => p.id)).toEqual(['s0|s1']);
   });
 });

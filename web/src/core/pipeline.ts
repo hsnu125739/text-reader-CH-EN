@@ -1652,12 +1652,20 @@ export function selectCrossPageMergePairs(
     let j = i + 1;
     while (j < blocks.length && blocks[j].skipped && blocks[j].role === 'noise') j++;
     const next = blocks[j];
+    const nextPage = next?.pageNumber;
+    const isAdjacentPageOrSubPage =
+      nextPage !== undefined &&
+      (nextPage === prev.pageNumber + 1 ||
+        (nextPage === prev.pageNumber &&
+          next.subPage !== undefined &&
+          next.subPage === (prev.subPage ?? 0) + 1));
     if (
       !next ||
       next.skipped ||
       NON_MERGEABLE_ROLES.has(next.role) ||
       next.roleSource === 'user' ||
-      next.pageNumber !== prev.pageNumber + 1 ||
+      !isAdjacentPageOrSubPage ||
+      nextPage === undefined ||
       !next.style ||
       computeStyleKey(prev.style, 'merge') !== computeStyleKey(next.style, 'merge') ||
       !isStyleCompatible(prev.style, next.style)
@@ -1671,7 +1679,7 @@ export function selectCrossPageMergePairs(
       id: `${prev.id}|${next.id}`,
       prevTail: prevText.slice(-40),
       nextHead: nextText.slice(0, 40),
-      pageNumber: next.pageNumber,
+      pageNumber: nextPage,
     });
   }
   return pairs;

@@ -408,8 +408,24 @@ export const BLOCK_RULES: readonly BlockRule[] = [
     id: 'common.toc-leader',
     description: '將目錄點狀／刪節號導引線接頁碼區塊標記為 toc 角色並預設略過',
     appliesTo: 'common',
-    apply: (blocks) =>
-      blocks.map((block) => (block.role === 'toc' || !isTocLeaderLine(block.text) ? block : toTocBlock(block))),
+    apply: (blocks) => {
+      const tabTocCountByPage = new Map<number, number>();
+      for (const b of blocks) {
+        if (b.role !== 'noise' && b.text.includes('\t') && isTocLeaderLine(b.text)) {
+          const p = b.pageNumber ?? -1;
+          tabTocCountByPage.set(p, (tabTocCountByPage.get(p) ?? 0) + 1);
+        }
+      }
+      return blocks.map((block) => {
+        if (block.role === 'noise' || block.role === 'toc' || !isTocLeaderLine(block.text)) {
+          return block;
+        }
+        if (block.text.includes('\t') && (tabTocCountByPage.get(block.pageNumber ?? -1) ?? 0) < 2) {
+          return block;
+        }
+        return toTocBlock(block);
+      });
+    },
   },
   {
     id: 'common.web-nav-noise',

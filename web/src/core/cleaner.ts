@@ -13,6 +13,10 @@ const DECORATIVE_LINE_RE = /^[\s=\-*_~─━•·—–＝－＊＿～・]{3,}$/
 const TOC_LEADER_RE =
   /(?:(?:\.[ \t]*){4,}|[…·•・]{2,})[ \t]*(?:\d{1,5}|[一二三四五六七八九十百零○〇]{1,5})(?:[ \t]*頁)?$/;
 
+/** 無點線目錄條目：文字（無結尾標點）+ 保留的寬空白 \t + 中／阿頁碼 */
+const TOC_TAB_ENTRY_RE =
+  /^[^\t]*[^\s\t。！？!?；;，,、：:]\t(?:\d{1,5}|[一二三四五六七八九十百零○〇]{1,5})(?:[ \t]*頁)?$/;
+
 /** 單一標準和弦記號（G、Em、G7、D/F#、Cmaj7 等） */
 const CHORD_TOKEN_RE =
   /^[A-G](?:#|b|♯|♭)?(?:m|maj|min|dim|aug|sus|add)?\d*(?:\/[A-G](?:#|b|♯|♭)?)?$/;
@@ -85,7 +89,7 @@ const NAV_SPLIT_RE = /[\s|｜/／·•・>＞<＜\-–—]+/;
 export function isTocLeaderLine(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 200) return false;
-  return TOC_LEADER_RE.test(trimmed);
+  return TOC_LEADER_RE.test(trimmed) || TOC_TAB_ENTRY_RE.test(trimmed);
 }
 
 /**
@@ -158,7 +162,7 @@ export function cleanTextForSpeech(text: string): string {
     match.length > 30 ? '' : match
   );
   const withoutFootnotes = withoutLongUrls.replace(FOOTNOTE_RE, '');
-  return withoutFootnotes.replace(/[ \t]{2,}/g, ' ').trim();
+  return withoutFootnotes.replace(/[ \t]+/g, ' ').trim();
 }
 
 /** 簡易 Markdown 標題前綴（# / ## / ###） */
