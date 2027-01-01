@@ -6,8 +6,8 @@
 // 分組門檻等調試知識零改變。STRICT_SENTENCE_END_RE／
 // LEADING_OUTLINE_NUM_RE 為跨模組共用，置於 ./constants。
 import type { DocCategory } from '@reader/shared';
-import { isTocLeaderLine } from '../../core/cleaner';
-import { getPdfLayoutPolicy } from '../../core/rule-registry';
+import { isTocLeaderLine } from '../../core/clean/predicates';
+import { getPdfLayoutPolicy } from './layout-policy';
 import { pickModeKey, quantizeFontSize } from '../../core/structure/style';
 import { getBand, isStandalonePageNumber } from './band';
 import { LEADING_OUTLINE_NUM_RE, STRICT_SENTENCE_END_RE } from './constants';

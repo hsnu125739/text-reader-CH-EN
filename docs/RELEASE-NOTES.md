@@ -166,3 +166,25 @@ import/export 與階段狀態註解）：`index.ts`（編排 470 行，`parsePdf
   分類編排維持 `pdf/index.ts` 方案 A。
 - 殘餘驗證缺口：F 類手動驗證（五類真實文件匯入朗讀）未做；
   prose／直排 corpus 仍為合成案例，待真實檔替換（見 `corpus/README.md`）。
+
+## 6. 主流程階段契約遷移 M1–M5（2027-01-01，本機分支未發布）
+
+依《主流程階段契約設計》§6.2 逐階段實施，每階段 corpus/baseline/
+pdf 快照零差異、能力 superset、原文不可改寫、AI 漸進省額度不變：
+
+| 階段 | 內容 | 狀態 |
+|---|---|---|
+| M1 契約落地 | Stage/StageOutcome 型別、app/orchestrator 主流程、txt 完整階段鏈 | 本機 commit bfa49be |
+| M2 非 PDF 全接 | 五格式＋url/gdoc 階段鏈、capabilities 審計、編排格式名分支 lint | 本機 commit a2f1053 |
+| M3 Clean 收攏 | Clean 獨立階段、cleaner 36 export 內部化、宣告式步驟清單 | 本機 commit aba3ca3 |
+| M4 PDF 複合化＋Persist | PDF Extract 複合階段邊界型別化、Persist 階段化、repository 門面 | 本機 commit f7ae373 |
+| M5 Enrich 子管線＋型別強制 | Enrich 內部改呼叫 enrich-clean/merge/hierarchy/pua 子階段；pipeline.ts 解散（匯入入口歸 orchestrator、殘餘歸 core/rebuild Rebuild 階段）；Raw/Structured/Final 全流通，中間層禁用持久化區塊型別（D-S4 lint 強制，邊界模組以 PersistedBlock 明示）；SeedAnnotation 排除 flags/anchor/origin | 本機分支 m5-enrich-types |
+
+- 型別流通證據：中間層（編排＋Clean/Structure/Finalize 內部）
+  grep 無 `TextBlock` 識別字；`TextBlock` 僅剩 parser 內部
+  （§4.1 parser 內部零改，PDF 演算法零改變）與 domain/types 定義處，
+  邊界一律 `PersistedBlock`。eslint 探針驗證：中間層引用即 error。
+- 未發布：M1–M5 為本機疊加分支，建議單一 PR 分段審查後 merge；
+  merge 前不部署，書架/IDB schema 不變、無遷移。
+- 殘餘：speech barrel 收窄與 ReaderView session controller
+  明示不在本設計範圍（§7.3）；private corpus 缺席警告同 §4.3。

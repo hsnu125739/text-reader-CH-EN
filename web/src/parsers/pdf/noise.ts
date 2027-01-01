@@ -4,8 +4,8 @@
 // 零改變。isLineMutedColor 原位於 K 區（normalizeCenteredTableRows
 // 與 classifyPdfHeadingRole 之間），其唯一使用者即本檔除噪邏輯，
 // 隨 J 一併搬入（函式宣告提升，搬移後相對順序不影響行為）。
-import { isNavLinkLine, isTocLeaderLine } from '../../core/cleaner';
-import { getPdfLayoutPolicy } from '../../core/rule-registry';
+import { isNavLinkLine, isTocLeaderLine } from '../../core/clean/predicates';
+import { getPdfLayoutPolicy } from './layout-policy';
 import {
   buildBandSlotKey,
   extractBandHeaderNumber,

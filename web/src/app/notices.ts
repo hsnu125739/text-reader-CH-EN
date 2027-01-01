@@ -17,6 +17,10 @@ export type NoticeSink = (notice: PipelineNotice) => void;
 const VISIBLE_STAGES = new Set<Degradation['stage']>(['classify', 'storage', 'rule']);
 
 export function degradationToNotice(d: Degradation): PipelineNotice | null {
+  // M2：Probe 軟警告以 degradations 形狀流通，可見化映射回 input notice
+  if (d.stage === 'probe' && d.code === 'SOFT_SIZE_WARNING') {
+    return { kind: 'input', code: d.code, message: d.message };
+  }
   if (!VISIBLE_STAGES.has(d.stage)) return null;
   return { kind: d.stage as PipelineNotice['kind'], code: d.code, message: d.message };
 }

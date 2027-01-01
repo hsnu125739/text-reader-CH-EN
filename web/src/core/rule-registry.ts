@@ -4,30 +4,31 @@ import type {
   DocumentRecord,
   FeatureId,
   StyleFingerprint,
-  TextBlock,
 } from '@reader/shared';
 import { isStyleCompatible } from './structure/style';
 import {
   BIBLE_VERSE_LINE_RE,
-  CHAPTER_HEADING_RE,
-  cleanTextForSpeech,
-  collapseCjkSpaces,
   HAS_CITATION_CUE_RE,
   hasSpeakableContent,
   inlineDashCitationRe,
+  isCopyrightLineNoise,
+  isPureCitationList,
+} from '../domain/bible';
+import {
+  CHAPTER_HEADING_RE,
+  collapseCjkSpaces,
   isAcademicMetadataNoise,
   isCaptionLine,
-  isCopyrightLineNoise,
   isDecorativeSeparator,
   isMusicalNotationNoise,
   isNavLinkLine,
-  isPureCitationList,
   isSheetMusicMetaLine,
   isTocHeadingLine,
   isTocLeaderLine,
   stripBulletPrefix,
-} from './cleaner';
-import type { Degradation } from '../domain/types';
+} from './clean/predicates';
+import { cleanTextForSpeech } from './speech/speech-text';
+import type { Degradation, StructuredBlock } from '../domain/types';
 import { PipelineError } from '../domain/errors';
 
 export type RuleAppliesTo = 'common' | readonly DocCategory[] | { feature: FeatureId };
@@ -49,7 +50,7 @@ export interface BlockRule {
   description: string;
   /** 'common' 套用至所有文件；陣列套用至指定互斥類別；{ feature } 套用至具備該特徵的文件 */
   appliesTo: RuleAppliesTo;
-  apply(blocks: TextBlock[], ctx: RuleContext): TextBlock[];
+  apply(blocks: StructuredBlock[], ctx: RuleContext): StructuredBlock[];
 }
 
 /** 規則 id 唯一性檢查（重複 id 會使降級提示無法定位，視為程式錯誤） */
@@ -61,71 +62,7 @@ export function assertUniqueRuleIds(rules: readonly BlockRule[]): void {
   }
 }
 
-export interface PdfLayoutPolicy {
-  enableTwoColumnSplit: boolean;
-  mergeAcrossNoise: boolean;
-  splitOnSectionMarkers: boolean;
-  preserveShortLines: boolean;
-  /** 逐頁計算字級眾數以判定標題（避免其他頁超大字體稀釋） */
-  perPageHeadingScale?: boolean;
-  /** 允許標題以全形／半形問號結尾 */
-  allowQuestionHeading?: boolean;
-  /** 將表格左欄垂直置中短標籤歸回行首並合併右欄折行 */
-  fixCenteredTableLabels?: boolean;
-  /** 啟用簡報字體樣式感知的段落合併與同頁粗體短行標題提升 */
-  styleAwareSlideMerge?: boolean;
-  /** 啟用基督徒經文綱目階層識別與附經文獨立分塊 */
-  bibleOutlineMode?: boolean;
-  isExtraNoiseLine?: (lineText: string) => boolean;
-}
-
-/**
- * 各互斥類別的 PDF 排版與行級雜訊政策。
- * 新增類別時至少需在 shared/types.ts 的 DOC_CATEGORIES 與此表補一筆；
- * BLOCK_RULES 僅在該類別有專屬區塊規則時才需新增（無專屬規則可不加）。
- */
-export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
-  prose: {
-    enableTwoColumnSplit: true,
-    mergeAcrossNoise: true,
-    splitOnSectionMarkers: false,
-    preserveShortLines: false,
-  },
-  academic: {
-    enableTwoColumnSplit: true,
-    mergeAcrossNoise: true,
-    splitOnSectionMarkers: false,
-    preserveShortLines: false,
-    isExtraNoiseLine: isAcademicMetadataNoise,
-  },
-  sheet_music: {
-    enableTwoColumnSplit: false,
-    mergeAcrossNoise: true,
-    splitOnSectionMarkers: true,
-    preserveShortLines: true,
-    isExtraNoiseLine: isMusicalNotationNoise,
-  },
-  slides: {
-    enableTwoColumnSplit: false,
-    mergeAcrossNoise: false,
-    splitOnSectionMarkers: false,
-    preserveShortLines: false,
-    styleAwareSlideMerge: true,
-    perPageHeadingScale: true,
-    allowQuestionHeading: true,
-    fixCenteredTableLabels: true,
-  },
-  bible_outline: {
-    enableTwoColumnSplit: false,
-    mergeAcrossNoise: true,
-    splitOnSectionMarkers: false,
-    preserveShortLines: false,
-    bibleOutlineMode: true,
-    isExtraNoiseLine: isCopyrightLineNoise,
-  },
-};
-
-function markNoiseWhere(blocks: TextBlock[], predicate: (text: string) => boolean): TextBlock[] {
+function markNoiseWhere(blocks: StructuredBlock[], predicate: (text: string) => boolean): StructuredBlock[] {
   return blocks.map((block) => {
     if (block.role === 'noise' || block.role === 'toc' || !predicate(block.text.trim())) {
       return block;
@@ -139,7 +76,7 @@ function markNoiseWhere(blocks: TextBlock[], predicate: (text: string) => boolea
   });
 }
 
-function splitBibleSidenote(block: TextBlock): TextBlock[] {
+function splitBibleSidenote(block: StructuredBlock): StructuredBlock[] {
   if (
     block.role === 'noise' ||
     block.role === 'toc' ||
@@ -179,7 +116,7 @@ function splitBibleSidenote(block: TextBlock): TextBlock[] {
     delete childStyle.numberingSig;
     delete childStyle.gapBeforeRatio;
   }
-  const sidenote: TextBlock = {
+  const sidenote: StructuredBlock = {
     id: block.id ? `${block.id}-sn` : '',
     order: block.order,
     role: 'sidenote',
@@ -194,7 +131,7 @@ function splitBibleSidenote(block: TextBlock): TextBlock[] {
 
 const SHORT_ZH_LIST_HEADING_RE = /^[一二三四五六七八九十]+、/;
 
-function demoteShortListHeadings(blocks: TextBlock[]): TextBlock[] {
+function demoteShortListHeadings(blocks: StructuredBlock[]): StructuredBlock[] {
   const result = [...blocks];
   let i = 0;
   while (i < result.length) {
@@ -218,7 +155,7 @@ function demoteShortListHeadings(blocks: TextBlock[]): TextBlock[] {
     }
     if (j - (i + 1) >= 2) {
       for (let k = i + 1; k < j; k++) {
-        const next: TextBlock = {
+        const next: StructuredBlock = {
           ...result[k],
           role: 'body',
           ruleRole: 'body',
@@ -242,7 +179,7 @@ function normalizeSlideText(text: string): string {
   return text.replace(/[\s\u00A0\u3000.,;:!?，。；：！？•▪▫▸►]+/g, '').toLowerCase();
 }
 
-function dedupProgressiveSlidePages(blocks: TextBlock[]): TextBlock[] {
+function dedupProgressiveSlidePages(blocks: StructuredBlock[]): StructuredBlock[] {
   const pageIndices = new Map<number, number[]>();
   blocks.forEach((b, idx) => {
     if (b.pageNumber === undefined || b.role === 'noise' || b.role === 'toc' || b.skipped) {
@@ -294,10 +231,10 @@ const BIBLE_LOWER_SPACE_RE =
 
 /** 確保經文綱目大點（壹貳參）與中點（一二三）編號序號與內文間保留單一空白 */
 export function ensureBibleHeadingSpaces(
-  blocks: TextBlock[],
+  blocks: StructuredBlock[],
   fallbackCategory: DocCategory = 'prose',
   pageCategories?: Record<number, DocCategory>
-): TextBlock[] {
+): StructuredBlock[] {
   return blocks.map((block) => {
     const cat =
       (pageCategories && block.pageNumber !== undefined
@@ -326,8 +263,8 @@ export function ensureBibleHeadingSpaces(
 }
 
 /** 將區塊改標為 toc 角色並清除標題層級／編號資訊。 */
-function toTocBlock(block: TextBlock): TextBlock {
-  const next: TextBlock = {
+function toTocBlock(block: StructuredBlock): StructuredBlock {
+  const next: StructuredBlock = {
     ...block,
     role: 'toc' as BlockRole,
     ruleRole: 'toc' as BlockRole,
@@ -343,8 +280,8 @@ function toTocBlock(block: TextBlock): TextBlock {
  * 偵測以「目錄 / 目录 / Table of Contents」開頭的無點線／無頁碼目錄區段（可跨頁）。
  * 遇重複出現的章節序號或樣式指紋明顯跳變時立即停止，避免誤標正文第一章／說明。
  */
-export function markTocSections(blocks: TextBlock[]): TextBlock[] {
-  let out: TextBlock[] | null = null;
+export function markTocSections(blocks: StructuredBlock[]): StructuredBlock[] {
+  let out: StructuredBlock[] | null = null;
   for (let i = 0; i < blocks.length; i++) {
     const start = blocks[i];
     if (start.role === 'noise' || !isTocHeadingLine(start.text)) continue;
@@ -582,10 +519,6 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
 ];
 
-export function getPdfLayoutPolicy(category: DocCategory = 'prose'): PdfLayoutPolicy {
-  return PDF_LAYOUT_POLICIES[category];
-}
-
 export function getRulesForCategory(
   category: DocCategory = 'prose',
   features: readonly FeatureId[] = [],
@@ -619,10 +552,10 @@ export interface ApplyRulesOptions {
  */
 function applyRuleIsolated(
   rule: BlockRule,
-  blocks: TextBlock[],
+  blocks: StructuredBlock[],
   ctx: RuleContext,
   degradations: Degradation[]
-): TextBlock[] {
+): StructuredBlock[] {
   try {
     return rule.apply(blocks, ctx);
   } catch (err) {
@@ -638,7 +571,7 @@ function applyRuleIsolated(
   }
 }
 
-function finalizeRuledBlocks(blocks: TextBlock[], ctx: RuleContext, degradations: Degradation[]): TextBlock[] {
+function finalizeRuledBlocks(blocks: StructuredBlock[], ctx: RuleContext, degradations: Degradation[]): StructuredBlock[] {
   let current = blocks;
   try {
     current = markTocSections(current);
@@ -662,10 +595,10 @@ function finalizeRuledBlocks(blocks: TextBlock[], ctx: RuleContext, degradations
 
 /** RuleContext 版入口：回傳區塊＋降級事實（等價於 applyRulesForCategory＋degradations） */
 export function applyRulesWithContext(
-  blocks: TextBlock[],
+  blocks: StructuredBlock[],
   ctx: RuleContext,
   rules: readonly BlockRule[] = BLOCK_RULES
-): { blocks: TextBlock[]; degradations: Degradation[] } {
+): { blocks: StructuredBlock[]; degradations: Degradation[] } {
   assertUniqueRuleIds(rules);
   const degradations: Degradation[] = [];
   let current = blocks.filter((b) => b.text.trim().length > 0);
@@ -676,11 +609,11 @@ export function applyRulesWithContext(
 }
 
 export function applyRulesForCategory(
-  blocks: TextBlock[],
+  blocks: StructuredBlock[],
   category: DocCategory = 'prose',
   features: readonly FeatureId[] = [],
   options?: ApplyRulesOptions
-): TextBlock[] {
+): StructuredBlock[] {
   return applyRulesWithContext(
     blocks,
     { category, features, onDegradation: options?.onDegradation },
@@ -693,21 +626,21 @@ export function applyRulesForCategory(
  * 未提供 pageCategories 時直接退回 applyRulesForCategory。
  */
 export function applyRulesForBlocksByPage(
-  blocks: TextBlock[],
+  blocks: StructuredBlock[],
   fallbackCategory: DocCategory = 'prose',
   pageCategories?: Record<number, DocCategory>,
   features: readonly FeatureId[] = [],
   options?: ApplyRulesOptions
-): TextBlock[] {
+): StructuredBlock[] {
   if (!pageCategories) {
     return applyRulesForCategory(blocks, fallbackCategory, features, options);
   }
   const rules = options?.rules ?? BLOCK_RULES;
   assertUniqueRuleIds(rules);
   const degradations: Degradation[] = [];
-  const out: TextBlock[] = [];
+  const out: StructuredBlock[] = [];
   let runCat: DocCategory | null = null;
-  let runBlocks: TextBlock[] = [];
+  let runBlocks: StructuredBlock[] = [];
   const flushRun = () => {
     if (runCat === null || runBlocks.length === 0) return;
     let current = runBlocks;

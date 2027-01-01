@@ -3,30 +3,16 @@ import { openDB } from 'idb';
 import type { DocumentRecord, SentenceItem, TextBlock } from '@reader/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  audioCacheStore,
+  documentStore,
+  lexiconStore,
+  settingsStore,
+  sourceStore,
+  templateStore,
   classifyStorageError,
-  clearAudioCache,
-  clearLexicon,
-  clearTemplates,
   DB_NAME,
-  deleteDocument,
   fillSettingsDefaults,
-  getAudio,
-  getCacheUsage,
-  getDocument,
-  getSettings,
-  getSourceByDocumentId,
-  isTombstoned,
-  listLexicon,
-  listSummaries,
-  listTemplates,
-  putAudio,
-  saveDocument,
-  saveLexiconEntry,
-  saveSettings,
-  saveSource,
-  saveTemplate,
   StorageError,
-  updateDocumentProgress,
 } from '../src/adapters/db';
 import { deriveProgressAnchor } from '../src/domain/progress-anchor';
 import { DEFAULT_SETTINGS, type UserSettings } from '../src/types/settings';
@@ -110,14 +96,14 @@ function audioEntry(
 
 afterEach(async () => {
   for (const id of createdIds.splice(0)) {
-    await deleteDocument(id);
+    await documentStore.delete(id);
   }
-  await clearAudioCache();
+  await audioCacheStore.clear();
 });
 
 describe('S2 兩層儲存（fake-indexeddb）', () => {
   it('schema 為八 store 且無 docChunks', async () => {
-    await listSummaries(); // 先經 repository 初始化 DB（upgrade 建 store）
+    await documentStore.listSummaries(); // 先經 repository 初始化 DB（upgrade 建 store）
     const db = await openDB(DB_NAME, 1);
     expect(Array.from(db.objectStoreNames).sort()).toEqual([
       'audioCache',
@@ -134,9 +120,9 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
 
   it('兩層 round-trip：書架只讀摘要、開書載完整文件（長文件亦然）', async () => {
     const doc = trackedDoc(150);
-    expect(await saveDocument(doc)).toBe(true);
+    expect(await documentStore.save(doc)).toBe(true);
 
-    const summary = (await listSummaries()).find((d) => d.id === doc.id);
+    const summary = (await documentStore.listSummaries()).find((d) => d.id === doc.id);
     expect(summary).toBeDefined();
     expect(summary).not.toHaveProperty('blocks');
     expect(summary).not.toHaveProperty('sentences');
@@ -145,7 +131,7 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
     expect(summary?.sentenceEstimatedSeconds).toHaveLength(150);
     expect(summary?.completeness).toBe('complete');
 
-    const loaded = await getDocument(doc.id);
+    const loaded = await documentStore.get(doc.id);
     expect(loaded?.blocks).toHaveLength(150);
     expect(loaded?.blocks.map((b) => b.id)).toEqual(doc.blocks.map((b) => b.id));
     expect(loaded?.sentences.map((s) => s.id)).toEqual(doc.sentences.map((s) => s.id));
@@ -154,18 +140,18 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
 
   it('交易原子性：完整文件寫入失敗時摘要不被覆寫（同交易 rollback）', async () => {
     const doc = trackedDoc(3);
-    await saveDocument(doc);
+    await documentStore.save(doc);
 
     const broken = {
       ...doc,
       title: '不應寫入的標題',
       blocks: [{ ...doc.blocks[0], text: (() => 'uncloneable') as unknown as string }],
     };
-    await expect(saveDocument(broken)).rejects.toBeInstanceOf(StorageError);
+    await expect(documentStore.save(broken)).rejects.toBeInstanceOf(StorageError);
 
-    const summary = (await listSummaries()).find((d) => d.id === doc.id);
+    const summary = (await documentStore.listSummaries()).find((d) => d.id === doc.id);
     expect(summary?.title).toBe(doc.title);
-    const loaded = await getDocument(doc.id);
+    const loaded = await documentStore.get(doc.id);
     expect(loaded?.title).toBe(doc.title);
     expect(loaded?.blocks).toHaveLength(3);
   });
@@ -173,9 +159,9 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
   it('刪除級聯＋tombstone：背景寫入不復活，templates/lexicon 不受影響', async () => {
     const victim = trackedDoc(5);
     const survivor = trackedDoc(2);
-    await saveDocument(victim);
-    await saveDocument(survivor);
-    await saveSource({
+    await documentStore.save(victim);
+    await documentStore.save(survivor);
+    await sourceStore.save({
       id: `src-${victim.id}`,
       documentId: victim.id,
       format: 'txt',
@@ -186,8 +172,8 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
       sha256: '0'.repeat(64),
       createdAt: Date.now(),
     });
-    await putAudio(audioEntry(`audio-${victim.id}`, victim.id, 100, Date.now()), 1_000_000);
-    await saveTemplate({
+    await audioCacheStore.put(audioEntry(`audio-${victim.id}`, victim.id, 100, Date.now()), 1_000_000);
+    await templateStore.save({
       id: uniqueId('tpl'),
       name: '測試範本',
       category: 'prose',
@@ -199,7 +185,7 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
       sourceKind: 'url',
       signature: { hostname: 'example.com', pathPrefix: '/a' },
     });
-    await saveLexiconEntry({
+    await lexiconStore.save({
       id: uniqueId('lex'),
       match: '測試詞',
       action: 'replace',
@@ -207,21 +193,21 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
       source: 'user',
     });
 
-    await deleteDocument(victim.id);
+    await documentStore.delete(victim.id);
     createdIds.splice(createdIds.indexOf(victim.id), 1);
 
-    expect(await isTombstoned(victim.id)).toBe(true);
-    expect(await getDocument(victim.id)).toBeUndefined();
-    expect(await getSourceByDocumentId(victim.id)).toBeUndefined();
-    expect(await getAudio(`audio-${victim.id}`)).toBeUndefined();
-    expect((await listSummaries()).some((d) => d.id === victim.id)).toBe(false);
-    expect(await listTemplates()).toHaveLength(1);
-    expect(await listLexicon()).toHaveLength(1);
+    expect(await documentStore.isTombstoned(victim.id)).toBe(true);
+    expect(await documentStore.get(victim.id)).toBeUndefined();
+    expect(await sourceStore.getByDocumentId(victim.id)).toBeUndefined();
+    expect(await audioCacheStore.get(`audio-${victim.id}`)).toBeUndefined();
+    expect((await documentStore.listSummaries()).some((d) => d.id === victim.id)).toBe(false);
+    expect(await templateStore.list()).toHaveLength(1);
+    expect(await lexiconStore.list()).toHaveLength(1);
 
     // 背景寫入（enrichment commit／延遲 save／segment 載入／音訊／原始檔／進度）全數丟棄
-    expect(await saveDocument(victim)).toBe(false);
+    expect(await documentStore.save(victim)).toBe(false);
     expect(
-      await saveSource({
+      await sourceStore.save({
         id: `src2-${victim.id}`,
         documentId: victim.id,
         format: 'txt',
@@ -233,35 +219,35 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
       }),
     ).toBe(false);
     expect(
-      await putAudio(audioEntry(`audio2-${victim.id}`, victim.id, 10, Date.now()), 1_000_000),
+      await audioCacheStore.put(audioEntry(`audio2-${victim.id}`, victim.id, 10, Date.now()), 1_000_000),
     ).toBe(false);
-    await updateDocumentProgress(victim.id, deriveProgressAnchor(victim, 1), 1);
-    expect(await getDocument(victim.id)).toBeUndefined();
-    expect((await listSummaries()).some((d) => d.id === victim.id)).toBe(false);
+    await documentStore.updateProgress(victim.id, deriveProgressAnchor(victim, 1), 1);
+    expect(await documentStore.get(victim.id)).toBeUndefined();
+    expect((await documentStore.listSummaries()).some((d) => d.id === victim.id)).toBe(false);
 
-    const stillThere = await getDocument(survivor.id);
+    const stillThere = await documentStore.get(survivor.id);
     expect(stillThere?.blocks).toHaveLength(2);
-    await clearTemplates();
-    await clearLexicon();
+    await templateStore.clear();
+    await lexiconStore.clear();
   });
 
-  it('audioCache LRU：cursor metadata 淘汰最舊，getAudio 更新存取時間', async () => {
+  it('audioCache LRU：cursor metadata 淘汰最舊，audioCacheStore.get 更新存取時間', async () => {
     const doc = trackedDoc(1);
-    await saveDocument(doc);
+    await documentStore.save(doc);
     const now = Date.now();
-    await putAudio(audioEntry('lru-a', doc.id, 400, now - 3000), 1000);
-    await putAudio(audioEntry('lru-b', doc.id, 400, now - 2000), 1000);
-    await putAudio(audioEntry('lru-c', doc.id, 400, now - 1000), 1000);
+    await audioCacheStore.put(audioEntry('lru-a', doc.id, 400, now - 3000), 1000);
+    await audioCacheStore.put(audioEntry('lru-b', doc.id, 400, now - 2000), 1000);
+    await audioCacheStore.put(audioEntry('lru-c', doc.id, 400, now - 1000), 1000);
     // 總量 1200 > 1000：最舊 lru-a 被淘汰
-    expect(await getAudio('lru-a')).toBeUndefined();
-    expect(await getCacheUsage()).toEqual({ bytes: 800, count: 2 });
+    expect(await audioCacheStore.get('lru-a')).toBeUndefined();
+    expect(await audioCacheStore.usage()).toEqual({ bytes: 800, count: 2 });
 
     // 存取 lru-b 後其 lastAccessedAt 更新，下一次淘汰改淘汰 lru-c
-    expect((await getAudio('lru-b'))?.key).toBe('lru-b');
-    await putAudio(audioEntry('lru-d', doc.id, 400, now + 1000), 1000);
-    expect(await getAudio('lru-c')).toBeUndefined();
-    expect((await getAudio('lru-b'))?.key).toBe('lru-b');
-    expect((await getAudio('lru-d'))?.key).toBe('lru-d');
+    expect((await audioCacheStore.get('lru-b'))?.key).toBe('lru-b');
+    await audioCacheStore.put(audioEntry('lru-d', doc.id, 400, now + 1000), 1000);
+    expect(await audioCacheStore.get('lru-c')).toBeUndefined();
+    expect((await audioCacheStore.get('lru-b'))?.key).toBe('lru-b');
+    expect((await audioCacheStore.get('lru-d'))?.key).toBe('lru-d');
   });
 
   it('儲存錯誤分類：配額／交易中止／開啟失敗／未知', () => {
@@ -284,24 +270,24 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
     const db = await openDB(DB_NAME, 1);
     await db.put('summaries', { id: badId, title: 42 });
     db.close();
-    await expect(listSummaries()).rejects.toMatchObject({ code: 'invalid_shape' });
+    await expect(documentStore.listSummaries()).rejects.toMatchObject({ code: 'invalid_shape' });
     const db2 = await openDB(DB_NAME, 1);
     await db2.delete('summaries', badId);
     db2.close();
-    await expect(listSummaries()).resolves.toBeDefined();
+    await expect(documentStore.listSummaries()).resolves.toBeDefined();
   });
 
   it('進度語意錨點（C-165）：只寫摘要層，rebuild 位移後恢復同一句', async () => {
     const doc = trackedDoc(4);
-    await saveDocument(doc);
+    await documentStore.save(doc);
     const anchor = deriveProgressAnchor(doc, 2);
     expect(anchor?.blockAnchor).toBe(doc.blocks[2].anchor);
-    await updateDocumentProgress(doc.id, anchor, 2);
+    await documentStore.updateProgress(doc.id, anchor, 2);
 
-    const summary = (await listSummaries()).find((d) => d.id === doc.id);
+    const summary = (await documentStore.listSummaries()).find((d) => d.id === doc.id);
     expect(summary?.progressAnchor).toEqual(anchor);
     expect(summary?.lastSentenceIndex).toBe(2);
-    expect((await getDocument(doc.id))?.lastSentenceIndex).toBe(2);
+    expect((await documentStore.get(doc.id))?.lastSentenceIndex).toBe(2);
 
     // rebuild：句首插入一句造成 index 位移，錨點仍恢復原句（index 2 → 3）
     const inserted: SentenceItem = {
@@ -320,11 +306,11 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
       lastSentenceIndex: 2,
       progressAnchor: anchor,
     };
-    await saveDocument(rebuilt);
-    const restored = await getDocument(doc.id);
+    await documentStore.save(rebuilt);
+    const restored = await documentStore.get(doc.id);
     expect(restored?.lastSentenceIndex).toBe(3);
     expect(restored?.sentences[3].id).toBe(doc.sentences[2].id);
-    const summaryAfter = (await listSummaries()).find((d) => d.id === doc.id);
+    const summaryAfter = (await documentStore.listSummaries()).find((d) => d.id === doc.id);
     expect(summaryAfter?.lastSentenceIndex).toBe(3);
     expect(summaryAfter?.progressAnchor).toEqual(anchor);
   });
@@ -355,16 +341,16 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
       },
       skipBibleCitations: true,
     };
-    await saveSettings(settings);
-    const loaded = await getSettings();
+    await settingsStore.save(settings);
+    const loaded = await settingsStore.get();
     expect(loaded.fontSizePx).toBe(22);
     expect(loaded.aiAssistEnabled).toBe(false);
     expect(loaded.mixedLangMode).toBe('document_primary');
     expect(loaded.readingOptions['bible.skipCitations']).toBe(true);
     expect(loaded.settingsVersion).toBe(1);
 
-    await saveSettings(DEFAULT_SETTINGS);
-    const restored = await getSettings();
+    await settingsStore.save(DEFAULT_SETTINGS);
+    const restored = await settingsStore.get();
     expect(restored.fontSizePx).toBe(DEFAULT_SETTINGS.fontSizePx);
     expect(restored.aiAssistEnabled).toBe(DEFAULT_SETTINGS.aiAssistEnabled);
   });

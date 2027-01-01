@@ -7,8 +7,8 @@ import type {
   DocCategory,
   DocumentRecord,
   QuotaStatus,
-  TextBlock,
 } from '@reader/shared';
+import type { PersistedBlock } from '../../domain/types';
 import type { BlockEditOp } from '../../app/edit-document';
 import type { PlayerState, SleepTimerMode } from '../../core/player';
 import type { ReaderSettingsSlice } from '../../types/settings';
@@ -59,7 +59,7 @@ export interface ReaderSegmentsProps {
 
 export interface ReaderEditingProps {
   /** docId 守衛：debounce flush 可能在文件切換後抵達，App 以 docId 丟棄過期 commit */
-  onUpdateBlocks: (docId: string, blocks: TextBlock[], overrides?: BlockOverride[]) => void;
+  onUpdateBlocks: (docId: string, blocks: PersistedBlock[], overrides?: BlockOverride[]) => void;
   /** S8 區塊新增/刪除/拆分意圖（edit-document 用例執行，docId 守衛同上） */
   onBlockEdit: (docId: string, op: BlockEditOp) => void;
   onApplyGlyphMap: (glyphMap: Record<string, string>) => void;

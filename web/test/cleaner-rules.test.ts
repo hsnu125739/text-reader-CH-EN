@@ -2,14 +2,16 @@
 // it 內容逐字搬移、未改斷言。
 import { describe, expect, it } from 'vitest';
 import {
-  cleanTextForSpeech,
   collapseCjkSpaces,
-  expandBibleReferencesForSpeech,
   isAcademicMetadataNoise,
-  isCopyrightLineNoise,
   isMusicalNotationNoise,
+} from '../src/core/clean/predicates';
+import { cleanTextForSpeech } from '../src/core/speech/speech-text';
+import {
+  expandBibleReferencesForSpeech,
+  isCopyrightLineNoise,
   stripBibleCitationsForSpeech,
-} from '../src/core/cleaner';
+} from '../src/domain/bible';
 import {
   detectBlockQualityFlags,
 } from '../src/core/confidence';

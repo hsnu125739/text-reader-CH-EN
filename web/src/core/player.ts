@@ -16,7 +16,7 @@ import {
   type TtsRequest,
   type TtsResponse,
 } from '../api/client';
-import { getAudio, putAudio } from '../adapters/db';
+import { audioCacheStore } from '../adapters/db';
 import type { BackgroundTaskRunner } from '../app/background-tasks';
 import {
   getDocOptionContext,
@@ -105,8 +105,8 @@ async function sha256Hex(text: string): Promise<string> {
 export function createDefaultPlayerAdapters(): PlayerAdapters {
   return {
     synthesizeTts,
-    getAudio,
-    putAudio,
+    getAudio: audioCacheStore.get,
+    putAudio: audioCacheStore.put,
     createAudio: () => new Audio(),
     createObjectURL: (blob) => URL.createObjectURL(blob),
     revokeObjectURL: (url) => URL.revokeObjectURL(url),

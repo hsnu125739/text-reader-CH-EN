@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PersistedBlock } from './domain/types';
 import { flushSync } from 'react-dom';
 import {
   type BlockOverride,
   type DocCategory,
   type DocumentRecord,
   type ImportProgress,
-  type TextBlock,
 } from '@reader/shared';
 import {
   type LibrarySettingsSlice,
@@ -24,43 +24,25 @@ import {
   applyGlyphMapToDocument,
   updateDocumentBlocks,
   updateDocumentReadingOptions,
-} from './core/pipeline';
+} from './core/rebuild';
 import { buildAiPreviewKey } from './domain/ai-decisions';
 import { collectPuaGlyphs } from './core/pua';
 import { clearRawBufferCache, evictRawBuffer } from './core/staged-loader';
-import { buildSourceBlobRecord, reanalyzeDocument } from './core/reanalyze';
+import { reanalyzeDocument } from './core/reanalyze';
 import {
   invalidateTemplateOnUserOverride,
   matchTemplate,
-  recordTemplateObservation,
 } from './core/templates';
 import {
-  clearAllSources,
-  clearAudioCache,
-  clearLexicon,
-  clearTemplates,
-  deleteDocument,
-  deleteLexiconEntry,
-  deleteTemplate,
-  getDocument,
-  getSettings,
-  getSourceByDocumentId,
-  getLibraryImportState,
-  importLibraryData,
-  isTombstoned,
-  listLexicon,
-  listSummaries,
-  listTemplates,
-  readLibraryForExport,
-  requestPersistentStorage,
-  saveDocument as saveDocumentRaw,
-  saveLexiconEntry,
-  saveSource,
-  saveTemplate,
-  updateDocumentProgress,
+  audioCacheStore,
+  documentStore,
+  lexiconStore,
+  libraryStore,
+  settingsStore,
+  sourceStore,
+  templateStore,
 } from './adapters/db';
 import { withStorageNotice, type PipelineNotice } from './app/notices';
-import { assertStorageQuotaForBytes } from './app/input-boundary';
 import { BackgroundTaskRunner } from './app/background-tasks';
 import { EnrichmentOrchestrator, type EnrichmentTrigger } from './app/enrichment';
 import { SegmentLoader } from './app/segment-loading';
@@ -83,6 +65,7 @@ import {
   type LibraryImportSelection,
 } from './app/library-transfer';
 import { executeImport, type ImportIntent, type RawSourceInput } from './app/import-document';
+import { runPersistStage } from './app/persist';
 import { useLibrary } from './hooks/useLibrary';
 import { usePlayer } from './hooks/usePlayer';
 import { useQuotaVoices } from './hooks/useQuotaVoices';
@@ -163,7 +146,7 @@ export function App() {
 
   // 儲存失敗可見化（C-167）：所有文件儲存經此包裝，失敗顯示非阻斷提示而非靜默
   const saveDocument = useCallback(async (doc: DocumentRecord): Promise<boolean> => {
-    const result = await withStorageNotice(() => saveDocumentRaw(doc), setAppNotice);
+    const result = await withStorageNotice(() => documentStore.save(doc), setAppNotice);
     return result.ok ? result.value : false;
   }, []);
 
@@ -193,7 +176,7 @@ export function App() {
   // S4 背景任務組裝：enrichment／PUA／segment 續載／speech 預跑共用同一 runner
   // （防重入、真取消、tombstone 檢查集中）；App 只注入 ports，不持有編排。
   const [{ runner: backgroundRunner, enrichment, segmentLoader }] = useState(() => {
-    const runner = new BackgroundTaskRunner({ isTombstoned });
+    const runner = new BackgroundTaskRunner({ isTombstoned: documentStore.isTombstoned });
     const enrichment = new EnrichmentOrchestrator(
       {
         getActiveDoc: () => activeDocRef.current,
@@ -253,7 +236,7 @@ export function App() {
         ),
       );
       // 進度只寫摘要層（語意錨點 C-165），不觸碰完整文件
-      void updateDocumentProgress(docId, anchor, index);
+      void documentStore.updateProgress(docId, anchor, index);
     },
     onCacheChange: () => {
       void refreshCacheStats();
@@ -302,10 +285,10 @@ export function App() {
     (async () => {
       try {
         const [loadedSettings, loadedDocs, loadedTemplates, loadedLexicon] = await Promise.all([
-          getSettings(),
-          listSummaries(),
-          listTemplates(),
-          listLexicon(),
+          settingsStore.get(),
+          documentStore.listSummaries(),
+          templateStore.list(),
+          lexiconStore.list(),
         ]);
         if (!alive) return;
         hydrateSettings(loadedSettings);
@@ -431,44 +414,30 @@ export function App() {
   );
 
 
+  // Persist 階段（M4，設計 §4.7）：儲存編排（原始檔／配額／兩層寫入／
+  // 範本學習）下沉 app/persist，App 只轉發意圖並同步 UI 狀態。
   const handleImportComplete = async (
     doc: DocumentRecord,
     rawSource?: RawSourceInput,
   ): Promise<DocumentRecord> => {
-    let docToSave = doc;
-    if (settings.saveSourceLocally && rawSource) {
-      void requestPersistentStorage();
-      const source = await buildSourceBlobRecord(doc.id, rawSource.format, rawSource.data, {
-        fileName: rawSource.fileName,
-        sourceRef: rawSource.sourceRef,
-        mimeType: rawSource.mimeType,
-      });
-      // C-171：存原始檔前查 IDB 配額（PDF/EPUB 軟警告的配額面）
-      await assertStorageQuotaForBytes(source.byteLength);
-      const savedSource = await withStorageNotice(() => saveSource(source), setAppNotice);
-      if (savedSource.ok && savedSource.value) {
-        docToSave = { ...doc, sourceId: source.id };
-      }
-    }
-    await commitDocument(docToSave, { persist: true, moveToTop: true });
-    if (
-      settings.templateFingerprintEnabled &&
-      docToSave.fingerprintSignature &&
-      (docToSave.categorySource === 'ai' || docToSave.categorySource === 'fingerprint')
-    ) {
-      const updatedTpl = recordTemplateObservation(templates, {
-        ...docToSave.fingerprintSignature,
-        category: docToSave.category ?? 'prose',
-      });
-      await saveTemplate(updatedTpl);
-      library.upsertTemplate(updatedTpl);
-    }
+    const { record, learnedTemplate } = await runPersistStage(
+      {
+        record: doc,
+        rawSource,
+        saveSourceLocally: settings.saveSourceLocally,
+        templateFingerprintEnabled: settings.templateFingerprintEnabled,
+        templates,
+      },
+      { onNotice: setAppNotice },
+    );
+    await commitDocument(record, { moveToTop: true });
+    if (learnedTemplate) library.upsertTemplate(learnedTemplate);
     await refreshCacheStats();
-    return docToSave;
+    return record;
   };
 
   const handleDeleteDoc = async (id: string) => {
-    // 背景任務真取消＋tombstone（deleteDocument 寫入）雙重防復活（C-166）
+    // 背景任務真取消＋tombstone（documentStore.delete 寫入）雙重防復活（C-166）
     backgroundRunner.cancel({ documentId: id });
     evictRawBuffer(id);
     if (activeDocRef.current?.id === id) {
@@ -477,14 +446,14 @@ export function App() {
       setMissingSourceDocId(null);
       setChunkError(null);
     }
-    await deleteDocument(id);
+    await documentStore.delete(id);
     library.removeDoc(id);
     await refreshCacheStats();
   };
 
   const handleUpdateBlocks = async (
     docId: string,
-    blocks: TextBlock[],
+    blocks: PersistedBlock[],
     overrides?: BlockOverride[],
   ) => {
     // docId 守衛（以 ref 為準）：編輯 debounce 的卸載 flush 可能在離開/切換
@@ -597,11 +566,11 @@ export function App() {
     const fullTarget =
       activeDocRef.current?.id === targetDoc.id
         ? activeDocRef.current
-        : await getDocument(targetDoc.id);
+        : await documentStore.get(targetDoc.id);
     if (!fullTarget) return;
     // S8/Q-10：full 重解析（有原始檔）使區塊編輯消失，先二次確認；
     // rules_only 保留編輯不提示。確認前不做任何異動。
-    const source = await getSourceByDocumentId(fullTarget.id);
+    const source = await sourceStore.getByDocumentId(fullTarget.id);
     const plan = planReanalyze(fullTarget, Boolean(source));
     if (plan.requiresConfirmation && !options.confirmedBlockEditLoss) {
       setPendingReanalyze({
@@ -635,7 +604,7 @@ export function App() {
       });
       return;
     }
-    if (await isTombstoned(fullTarget.id)) return;
+    if (await documentStore.isTombstoned(fullTarget.id)) return;
     const wasActive = activeDocRef.current?.id === fullTarget.id;
     await commitDocument(updated, { persist: true });
     if (wasActive) {
@@ -668,7 +637,7 @@ export function App() {
     if (!activeDoc) return;
     // S8/Q-10：改類別經重新分析，full 重解析前先二次確認（範本失效等異動之前）
     if (!confirmedBlockEditLoss) {
-      const source = await getSourceByDocumentId(activeDoc.id);
+      const source = await sourceStore.getByDocumentId(activeDoc.id);
       const plan = planReanalyze(activeDoc, Boolean(source));
       if (plan.requiresConfirmation) {
         setPendingReanalyze({
@@ -687,7 +656,7 @@ export function App() {
           : undefined);
       const invalidated = invalidateTemplateOnUserOverride(templates, targetTemplateId, category);
       if (invalidated) {
-        await saveTemplate(invalidated);
+        await templateStore.save(invalidated);
         library.upsertTemplate(invalidated);
       }
       await handleReanalyzeDoc(activeDoc, category, { confirmedBlockEditLoss: true });
@@ -754,14 +723,14 @@ export function App() {
   );
 
   const handleClearCache = async () => {
-    await clearAudioCache();
+    await audioCacheStore.clear();
     await refreshCacheStats();
   };
 
   const handleClearSources = async () => {
     clearRawBufferCache();
-    await clearAllSources();
-    // clearAllSources 已於單一 IndexedDB 交易內移除兩層 sourceId
+    await sourceStore.clearAll();
+    // sourceStore.clearAll 已於單一 IndexedDB 交易內移除兩層 sourceId
     setDocs((prev) =>
       prev.map((d) => {
         if (!d.sourceId) return d;
@@ -779,29 +748,29 @@ export function App() {
   };
 
   const handleDeleteTemplate = async (id: string) => {
-    await deleteTemplate(id);
+    await templateStore.delete(id);
     setTemplates((prev) => prev.filter((t) => t.id !== id));
   };
 
   const handleClearTemplates = async () => {
-    await clearTemplates();
+    await templateStore.clear();
     setTemplates([]);
   };
 
   const handleSaveLexiconEntry = async (entry: LexiconEntry) => {
     const existing = lexicon.find((item) => item.match === entry.match);
     const saved: LexiconEntry = existing ? { ...entry, id: existing.id } : entry;
-    await saveLexiconEntry(saved);
+    await lexiconStore.save(saved);
     library.upsertLexiconEntry(saved);
   };
 
   const handleDeleteLexiconEntry = async (id: string) => {
-    await deleteLexiconEntry(id);
+    await lexiconStore.delete(id);
     setLexicon((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleClearLexicon = async () => {
-    await clearLexicon();
+    await lexiconStore.clear();
     setLexicon([]);
   };
 
@@ -833,7 +802,7 @@ export function App() {
   /** S8 書架匯出（C-163）：快照讀取＋序列化，下載由 LibraryTransfer 組件執行 */
   const handleExportLibrary = async (): Promise<{ fileName: string; json: string }> => {
     const now = new Date();
-    const snapshot = await readLibraryForExport();
+    const snapshot = await libraryStore.readForExport();
     return {
       fileName: libraryExportFileName(now),
       json: JSON.stringify(buildLibraryExport(snapshot, now), null, 2),
@@ -847,7 +816,7 @@ export function App() {
    */
   const handleInspectLibraryImport = async (file: File) => {
     const parsed = parseLibraryExport(await file.text());
-    const state = await getLibraryImportState();
+    const state = await libraryStore.importState();
     return buildLibraryImportPreview(parsed, state);
   };
 
@@ -857,11 +826,11 @@ export function App() {
   ) => {
     const parsed = parseLibraryExport(await file.text());
     const prepared = prepareLibraryImport(parsed, selection, settingsRef.current);
-    const result = await importLibraryData(prepared);
+    const result = await libraryStore.importData(prepared);
     const [loadedDocs, loadedTemplates, loadedLexicon] = await Promise.all([
-      listSummaries(),
-      listTemplates(),
-      listLexicon(),
+      documentStore.listSummaries(),
+      templateStore.list(),
+      lexiconStore.list(),
     ]);
     setDocs(loadedDocs);
     setTemplates(loadedTemplates);
@@ -1024,7 +993,7 @@ export function App() {
             const reqId = ++openReqIdRef.current;
             setAiNotice(null);
             // 書架只讀摘要層，開書才載完整文件（兩層模型 Q-07）
-            const hydrated = await getDocument(doc.id);
+            const hydrated = await documentStore.get(doc.id);
             if (reqId !== openReqIdRef.current || !hydrated) return;
             const updated = updateDocumentReadingOptions(
               hydrated,

@@ -1,5 +1,5 @@
 import type { BlockRole, TextBlock } from '@reader/shared';
-import { isDecorativeSeparator } from '../core/cleaner';
+import { isDecorativeSeparator } from '../core/clean/predicates';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockLayoutHint } from '../core/structure/numbering';
 import { MAX_TEXT_CHARS, stripFileExtension } from './txt';

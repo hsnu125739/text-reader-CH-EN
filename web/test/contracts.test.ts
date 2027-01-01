@@ -7,11 +7,11 @@ import {
 } from '@reader/shared/contract';
 import { configureApiClient, getQuota } from '../src/api/client';
 import { createClassificationService } from '../src/app/classification';
+import { EXTENSION_FORMATS } from '../src/adapters/formats/registry';
 import {
   capabilitiesOf,
-  EXTENSION_FORMATS,
   FORMAT_CAPABILITIES,
-} from '../src/adapters/formats/registry';
+} from '../src/domain/capabilities';
 import { TEMPLATE_MATCHERS } from '../src/core/templates';
 import type { TemplateFingerprintRecord } from '@reader/shared';
 

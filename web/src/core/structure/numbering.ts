@@ -4,7 +4,7 @@ import type {
   DocCategory,
   StyleFingerprint,
 } from '@reader/shared';
-import { isPureCitationList } from '../cleaner';
+import { isPureCitationList } from '../../domain/bible';
 import { parseChineseNumber } from '../features';
 
 export type { BlockAlignment, StyleFingerprint };
@@ -48,7 +48,7 @@ export interface NativeListInfo {
   isMultiLevel?: boolean;
 }
 
-/** 各格式解析器提供的樣式與原生結構資訊（合併整併後持久化於 TextBlock.style） */
+/** 各格式解析器提供的樣式與原生結構資訊（合併整併後持久化於區塊 style） */
 export interface BlockLayoutHint extends StyleFingerprint {
   /** PDF 判斷為前一段的折行續行（如段首縮排回歸或滿行句末標點續行） */
   isContinuingLine?: boolean;
@@ -273,7 +273,7 @@ export function computeIndentSlot(text: string): { leadingLen: number; indentSlo
   return { leadingLen: i, indentSlot: Math.ceil(units / 2) };
 }
 
-/** 將完整 ParsedNumbering 精簡為持久化至 TextBlock 的 BlockNumberingMeta */
+/** 將完整 ParsedNumbering 精簡為持久化至區塊的 BlockNumberingMeta */
 export function toBlockNumberingMeta(num: ParsedNumbering): BlockNumberingMeta {
   return {
     sig: num.sig,

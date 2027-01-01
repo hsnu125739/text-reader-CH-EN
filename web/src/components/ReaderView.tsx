@@ -14,7 +14,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { SentenceItem, TextBlock } from '@reader/shared';
+import type { PersistedBlock } from '../domain/types';
+import type { SentenceItem } from '@reader/shared';
 import { getBlockFlagGroup, getReviewQueueBlocks } from '../core/confidence';
 import { playerIsPlaying } from '../core/player';
 import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
@@ -281,7 +282,7 @@ export function ReaderView(props: ReaderViewProps) {
     });
   }, []);
 
-  const updateBlock = useCallback((blockId: string, patch: Partial<TextBlock>) => {
+  const updateBlock = useCallback((blockId: string, patch: Partial<PersistedBlock>) => {
     const currentDoc = propsRef.current.doc;
     // 舊版文件若尚無 anchor，先於首次編輯時固定基準錨點，避免每次輸入產生不同覆寫
     const baseBlocks = currentDoc.blocks.every((b) => b.anchor)
@@ -289,7 +290,7 @@ export function ReaderView(props: ReaderViewProps) {
       : assignBlockAnchors(currentDoc.blocks);
     const nextBlocks = baseBlocks.map((b) => {
       if (b.id !== blockId) return b;
-      const next: TextBlock = { ...b, ...patch };
+      const next: PersistedBlock = { ...b, ...patch };
       if (patch.role !== undefined && patch.role !== 'heading' && patch.role !== 'numbered') {
         delete next.level;
         delete next.levelSource;
@@ -303,7 +304,7 @@ export function ReaderView(props: ReaderViewProps) {
       }
       return next;
     });
-    const overridePatch: Partial<Pick<TextBlock, 'role' | 'level' | 'skipped' | 'text'>> = {};
+    const overridePatch: Partial<Pick<PersistedBlock, 'role' | 'level' | 'skipped' | 'text'>> = {};
     if (patch.role !== undefined) overridePatch.role = patch.role;
     if (patch.level !== undefined) overridePatch.level = patch.level;
     if (patch.skipped !== undefined) overridePatch.skipped = patch.skipped;
@@ -315,7 +316,7 @@ export function ReaderView(props: ReaderViewProps) {
     propsRef.current.editing.onUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides);
   }, []);
 
-  const confirmReviewBlock = useCallback((block: TextBlock) => {
+  const confirmReviewBlock = useCallback((block: PersistedBlock) => {
     const currentDoc = propsRef.current.doc;
     const baseBlocks = currentDoc.blocks.every((b) => b.anchor)
       ? currentDoc.blocks
@@ -323,7 +324,7 @@ export function ReaderView(props: ReaderViewProps) {
     const isStructural = block.role === 'heading' || block.role === 'numbered';
     const nextBlocks = baseBlocks.map((b) => {
       if (b.id !== block.id) return b;
-      const next: TextBlock = { ...b, roleSource: 'user' as const };
+      const next: PersistedBlock = { ...b, roleSource: 'user' as const };
       if (isStructural && next.level !== undefined) next.levelSource = 'user';
       delete next.flags;
       return next;
@@ -708,7 +709,7 @@ export function ReaderView(props: ReaderViewProps) {
     }
   }
 
-  function jumpToReviewBlock(idx: number, queue: readonly TextBlock[] = activeReviewQueue) {
+  function jumpToReviewBlock(idx: number, queue: readonly PersistedBlock[] = activeReviewQueue) {
     const clamped = Math.min(Math.max(0, idx), Math.max(0, queue.length - 1));
     setReviewIndex(clamped);
     const target = queue[clamped];

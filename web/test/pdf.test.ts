@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { cleanTextForSpeech, isTocLeaderLine } from '../src/core/cleaner';
-import { parseLocalFile } from '../src/core/pipeline';
+import { isTocLeaderLine } from '../src/core/clean/predicates';
+import { cleanTextForSpeech } from '../src/core/speech/speech-text';
+import {
+  parseLocalFile,
+} from '../src/app/orchestrator';
 import { selectCrossPageMergePairs } from '../src/domain/ai-decisions';
 import { PipelineError } from '../src/domain/errors';
 import { parsePdfFile } from '../src/parsers/pdf';

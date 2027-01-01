@@ -3,8 +3,8 @@ import type {
   DocumentRecord,
   SourceFormat,
 } from '@reader/shared';
-import { getSourceByDocumentId, saveSource } from '../adapters/db';
-import { capabilitiesOf } from '../adapters/formats/registry';
+import { sourceStore } from '../adapters/db';
+import { capabilitiesOf } from '../domain/capabilities';
 import { assertStorageQuotaForBytes } from '../app/input-boundary';
 import { PipelineError } from '../domain/errors';
 
@@ -123,7 +123,7 @@ export function buildStagedSegmentMetas(
   firstChunkStats: { blockCount: number; sentenceCount: number }
 ): SegmentMeta[] {
   const ranges =
-    format === 'epub'
+    capabilitiesOf(format).unitKind === 'chapter'
       ? Array.from({ length: totalUnits }, (_, i) => ({ start: i + 1, end: i + 1 }))
       : planPdfRanges(totalUnits);
   return buildSegmentMetasFromRanges(format, ranges, firstChunkStats);
@@ -148,7 +148,7 @@ export async function resolveSourceBuffer(doc: DocumentRecord): Promise<ArrayBuf
   const cached = getCachedRawBuffer(doc.id);
   if (cached) return cached;
 
-  const source = await getSourceByDocumentId(doc.id);
+  const source = await sourceStore.getByDocumentId(doc.id);
   if (!source) return null;
 
   const buf =
@@ -183,7 +183,7 @@ export async function verifyAndCacheReupload(
     // C-171：存原始檔前查 IDB 配額（與匯入路徑 App.handleImportComplete 同一檢查）
     await assertStorageQuotaForBytes(buffer.byteLength);
     sourceId = doc.sourceId ?? `src-${doc.id}`;
-    await saveSource({
+    await sourceStore.save({
       id: sourceId,
       documentId: doc.id,
       format: doc.sourceFormat,

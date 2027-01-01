@@ -1,5 +1,6 @@
 import type { BlockRole, TextBlock } from '@reader/shared';
-import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
+import { isDecorativeSeparator } from '../core/clean/predicates';
+import { cleanTextForSpeech } from '../core/speech/speech-text';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockLayoutHint, NativeListInfo } from '../core/structure/numbering';
 import { extractUrlTemplateSignature } from '../core/templates';

@@ -6,10 +6,9 @@
 import { useCallback, useState } from 'react';
 import type { DocumentRecord, TemplateFingerprintRecord } from '@reader/shared';
 import {
+  audioCacheStore,
   deriveSummary,
-  getCachedDocumentIds,
-  getCacheUsage,
-  getSourcesUsage,
+  sourceStore,
 } from '../adapters/db';
 import type { DocumentSummary } from '../domain/types';
 import type { LexiconEntry } from '../types/storage';
@@ -29,9 +28,9 @@ export function useLibrary() {
 
   const refreshCacheStats = useCallback(async () => {
     const [usage, ids, srcUsage] = await Promise.all([
-      getCacheUsage(),
-      getCachedDocumentIds(),
-      getSourcesUsage(),
+      audioCacheStore.usage(),
+      audioCacheStore.cachedDocumentIds(),
+      sourceStore.usage(),
     ]);
     setCacheUsage(usage);
     setCachedDocIds(ids);

@@ -11,12 +11,11 @@
  * 失敗語意逐字複刻：role 失敗中止整輪、merge 失敗續 hierarchy、
  * hierarchy 失敗保留規則層級；每批 commit 落盤；429 設冷卻。
  * 決策套用在 domain/ai-decisions（純函數、門檻 0.72、無 text 欄位）。
+ * M5 子管線化（§4.6）：三步＋PUA 內部改呼叫 app/enrich-subpipeline
+ * 具名子階段（Clean／Structure 標注子集＋AI 決策套用）；本檔保留
+ * 觸發／冷卻／批次排程／通知（深模組不拆），對外入口不變。
  */
-import type {
-  DocumentRecord,
-  PuaGlyphSuggestion,
-  TextBlock,
-} from '@reader/shared';
+import type { DocumentRecord } from '@reader/shared';
 import {
   aiClean as defaultAiClean,
   aiHierarchy as defaultAiHierarchy,
@@ -34,25 +33,32 @@ import {
   type AiOcrGlyphsRequest,
   type AiOcrGlyphsResponse,
 } from '../api/client';
-import { applyGlyphMapToDocument } from '../core/pipeline';
+import { applyGlyphMapToDocument } from '../core/rebuild';
+import { capabilitiesOf } from '../domain/capabilities';
 import {
-  buildNumberedPuaContexts,
   collectPuaGlyphs,
   renderPuaContactSheet,
   type PuaGlyphInfo,
 } from '../core/pua';
 import { resolveSourceBuffer } from '../core/staged-loader';
 import {
-  applyAiDecisions,
-  applyAiHierarchyDecisions,
-  applyAiMergeDecisions,
-  expandAiDecisions,
   selectAiWindow,
   selectBlocksForAiHierarchy,
   selectCrossPageMergePairs,
 } from '../domain/ai-decisions';
-import type { MixedLangMode } from '../types/settings';
+import { defaultStageContext } from '../domain/types';
+import type { StageRunContext } from '../domain/stage';
 import { BackgroundTaskRunner } from './background-tasks';
+import {
+  enrichCleanStage,
+  enrichHierarchyStage,
+  enrichMergeStage,
+  enrichPuaStage,
+  type EnrichAiPorts,
+  type EnrichmentSettings,
+} from './enrich-subpipeline';
+
+export type { EnrichmentSettings };
 
 export type EnrichmentTrigger =
   | 'on-open'
@@ -63,12 +69,6 @@ export type EnrichmentTrigger =
 export interface EnrichmentNotice {
   type: 'info' | 'error';
   message: string;
-}
-
-export interface EnrichmentSettings {
-  mixedLangMode: MixedLangMode;
-  readingOptions: Record<string, boolean | string>;
-  aiAssistEnabled: boolean;
 }
 
 /** 編排所需的外部能力（ports）：App 組裝注入，測試以 fake 注入，永不真打 AI。 */
@@ -233,7 +233,6 @@ export class EnrichmentOrchestrator {
     const aiHierarchy = this.ports.aiHierarchy ?? defaultAiHierarchy;
     let sentCount = 0;
     const cachedCount = windowPlan.cachedDecisions.length;
-    let autoCheckedApplied = false;
     const clearAutoPaused = !auto;
 
     const getFreshDoc = (): DocumentRecord | null => {
@@ -250,136 +249,50 @@ export class EnrichmentOrchestrator {
         await this.ports.commitDoc(next);
       });
 
+    // 子管線執行上下文：取消／非確定性注入走 ctx，業務相依性走 ports（§2.3）
+    const ctx: StageRunContext = {
+      signal,
+      now: defaultStageContext.now,
+      newId: defaultStageContext.newId,
+    };
+
     try {
       const statusCb = (msg: string) => {
         if (!auto) setNoticeIfActive({ type: 'info', message: msg });
       };
+      const subPorts: EnrichAiPorts = {
+        getFreshDoc,
+        getSettings: () => this.ports.getSettings(),
+        commitDoc,
+        statusCb,
+        noteRateLimited: (err) => this.noteRateLimited(err),
+      };
 
-      // 先落盤快取命中與明確免檢區塊（零 token 消耗）
-      if (windowPlan.cachedDecisions.length > 0 || windowPlan.autoCheckedIds.length > 0) {
-        const fresh = getFreshDoc();
-        if (!fresh) return;
-        const curSettings = this.ports.getSettings();
-        const next = applyAiDecisions(fresh, windowPlan.cachedDecisions, curSettings.mixedLangMode, {
-          autoCheckedIds: windowPlan.autoCheckedIds,
-          readingOptions: curSettings.readingOptions,
-          clearAutoPaused,
-        });
-        autoCheckedApplied = true;
-        if (!(await commitDoc(next))) return;
-      }
+      // 子階段 1：Clean 標注子集（role 決策；失敗 throw 中止整輪）
+      const clean = (
+        await enrichCleanStage.run(
+          { ports: subPorts, windowPlan, clearAutoPaused, aiClean, onSentCount: (n) => { sentCount = n; } },
+          ctx,
+        )
+      ).value;
+      sentCount = clean.sentCount;
+      if (clean.aborted) return;
 
-      // 分批呼叫 API，每批完成立即合併至最新 doc 並寫入 IndexedDB；
-      // 取消時排隊批次不送出（client 佇列真取消），已 commit 批次保留。
-      let abortedByChange = false;
-      if (windowPlan.candidates.length > 0) {
-        await aiClean(
-          windowPlan.candidates,
-          statusCb,
-          async (batchDecisions) => {
-            if (abortedByChange) return;
-            const fresh = getFreshDoc();
-            if (!fresh) {
-              abortedByChange = true;
-              return;
-            }
-            const cacheUpdates: Record<string, { role: TextBlock['role'] | 'none'; confidence?: number }> = {};
-            for (const d of batchDecisions) {
-              const key = windowPlan.candidateKeys.get(d.id);
-              if (key) {
-                cacheUpdates[key] = {
-                  role: d.role,
-                  ...(d.confidence !== undefined ? { confidence: d.confidence } : {}),
-                };
-              }
-            }
-            const curSettings = this.ports.getSettings();
-            const expanded = expandAiDecisions(batchDecisions, windowPlan.duplicateGroups);
-            const next = applyAiDecisions(fresh, expanded, curSettings.mixedLangMode, {
-              ...(autoCheckedApplied ? {} : { autoCheckedIds: windowPlan.autoCheckedIds }),
-              cacheUpdates,
-              readingOptions: curSettings.readingOptions,
-              clearAutoPaused,
-            });
-            autoCheckedApplied = true;
-            sentCount += batchDecisions.length;
-            await commitDoc(next);
-          },
-          { signal },
-        );
-        if (abortedByChange) return;
-      }
+      // 子階段 2：跨頁合併標注（失敗保留原分段、續 hierarchy）
+      const merge = (
+        await enrichMergeStage.run({ ports: subPorts, aiMergePairs }, ctx)
+      ).value;
+      if (merge.aborted) return;
+      const mergedCount = merge.mergedCount;
+      const mergeError = merge.error;
 
-      const beforeMerge = getFreshDoc();
-      if (!beforeMerge) return;
-      const mergePairs = selectCrossPageMergePairs(beforeMerge.blocks);
-      let mergedCount = 0;
-      let mergeError: string | null = null;
-      if (mergePairs.length > 0) {
-        try {
-          const mDecisions = await aiMergePairs(mergePairs, statusCb, { signal });
-          const fresh = getFreshDoc();
-          if (!fresh) return;
-          const curSettings = this.ports.getSettings();
-          const merged = applyAiMergeDecisions(
-            fresh,
-            mDecisions,
-            curSettings.mixedLangMode,
-            curSettings.readingOptions,
-          );
-          mergedCount = merged.mergedCount;
-          if (merged.doc !== fresh) await commitDoc(merged.doc);
-        } catch (err) {
-          if (isAbortError(err) || signal.aborted) return;
-          this.noteRateLimited(err);
-          mergeError =
-            err instanceof Error ? err.message : '跨頁合併判斷失敗，已保留原分段。';
-        }
-      }
-
-      const beforeHierarchy = getFreshDoc();
-      if (!beforeHierarchy) return;
-      const plan = selectBlocksForAiHierarchy(beforeHierarchy.blocks, beforeHierarchy.category, {
-        onlyUnconfirmed: true,
-      });
-      let hierarchyError: string | null = null;
-      if (plan.headingItems.length > 0 || plan.numberedItems.length > 0) {
-        try {
-          if (plan.headingItems.length > 0) {
-            const hDecisions = await aiHierarchy('heading', plan.headingItems, statusCb, { signal });
-            const fresh = getFreshDoc();
-            if (!fresh) return;
-            const curSettings = this.ports.getSettings();
-            const next = applyAiHierarchyDecisions(
-              fresh,
-              hDecisions,
-              curSettings.mixedLangMode,
-              plan.headingGroupMembers,
-              curSettings.readingOptions,
-            );
-            await commitDoc(next);
-          }
-          if (plan.numberedItems.length > 0) {
-            const nDecisions = await aiHierarchy('numbered', plan.numberedItems, statusCb, { signal });
-            const fresh = getFreshDoc();
-            if (!fresh) return;
-            const curSettings = this.ports.getSettings();
-            const next = applyAiHierarchyDecisions(
-              fresh,
-              nDecisions,
-              curSettings.mixedLangMode,
-              plan.numberedGroupMembers,
-              curSettings.readingOptions,
-            );
-            await commitDoc(next);
-          }
-        } catch (err) {
-          if (isAbortError(err) || signal.aborted) return;
-          this.noteRateLimited(err);
-          hierarchyError =
-            err instanceof Error ? err.message : 'AI 層次確認失敗，已保留規則層級。';
-        }
-      }
+      // 子階段 3：Structure 標注子集（層次決策；失敗保留規則層級）
+      const hierarchy = (
+        await enrichHierarchyStage.run({ ports: subPorts, aiHierarchy }, ctx)
+      ).value;
+      if (hierarchy.aborted) return;
+      const plan = hierarchy.plan;
+      const hierarchyError = hierarchy.error;
 
       const finalFresh = getFreshDoc();
       if (!finalFresh) return;
@@ -452,7 +365,7 @@ export class EnrichmentOrchestrator {
       !unlocked ||
       !settings.aiAssistEnabled ||
       !activeDoc ||
-      activeDoc.sourceFormat !== 'pdf' ||
+      !capabilitiesOf(activeDoc.sourceFormat).supportsGlyphOcr ||
       activeDoc.puaAutoPaused ||
       this.runner.isKindRunning('pua-glyph')
     ) {
@@ -520,65 +433,31 @@ export class EnrichmentOrchestrator {
     signal: AbortSignal,
   ): Promise<void> {
     const docId = snapshot.id;
-    const recognize = this.ports.recognizePuaGlyphs ?? defaultRecognizePuaGlyphs;
-    const resolveBuffer = this.ports.resolveSourceBuffer ?? resolveSourceBuffer;
-    const renderSheet = this.ports.renderPuaContactSheet ?? renderPuaContactSheet;
     try {
-      const buffer = await resolveBuffer(snapshot);
-      if (!buffer || signal.aborted) return;
-      const batches: PuaGlyphInfo[][] = [];
-      for (let i = 0; i < todo.length; i += 20) {
-        batches.push(todo.slice(i, i + 20));
+      // 子階段：PUA 造字辨識（分批 Vision＋建議套用，§4.6）
+      const outcome = await enrichPuaStage.run(
+        {
+          snapshot,
+          todo,
+          getActiveDoc: () => this.ports.getActiveDoc(),
+          getSettings: () => this.ports.getSettings(),
+          commitIfAlive: (nextDoc) =>
+            this.runner.commitIfAlive(docId, signal, async () => {
+              await this.ports.commitDoc(nextDoc);
+            }),
+          recognizePuaGlyphs: this.ports.recognizePuaGlyphs ?? defaultRecognizePuaGlyphs,
+          resolveSourceBuffer: this.ports.resolveSourceBuffer ?? resolveSourceBuffer,
+          renderPuaContactSheet: this.ports.renderPuaContactSheet ?? renderPuaContactSheet,
+        },
+        {
+          signal,
+          now: defaultStageContext.now,
+          newId: defaultStageContext.newId,
+        },
+      );
+      if (outcome.value.collectedCount > 0 && !outcome.value.aborted) {
+        this.ports.refreshQuota?.();
       }
-
-      const collected: Record<string, PuaGlyphSuggestion> = {};
-      for (const batch of batches) {
-        if (signal.aborted || this.ports.getActiveDoc()?.id !== docId) return;
-        const sheet = await renderSheet(buffer, batch);
-        if (!sheet) continue;
-        const items = buildNumberedPuaContexts(snapshot.blocks, batch, snapshot.glyphMap);
-        const { results } = await recognize(
-          {
-            imageBase64: sheet.base64,
-            imageMimeType: sheet.mimeType,
-            items,
-          },
-          { signal },
-        );
-        batch.forEach((g, idx) => {
-          const sug = results[String(idx + 1)];
-          if (sug && sug.best) collected[g.char] = sug;
-        });
-      }
-
-      if (signal.aborted || Object.keys(collected).length === 0) return;
-      const fresh = this.ports.getActiveDoc();
-      if (!fresh || fresh.id !== docId) return;
-      const mergedSuggestions: Record<string, PuaGlyphSuggestion> = {
-        ...(fresh.glyphSuggestions ?? {}),
-        ...collected,
-      };
-      const mergedMap: Record<string, string> = { ...(fresh.glyphMap ?? {}) };
-      for (const [ch, sug] of Object.entries(collected)) {
-        if (!mergedMap[ch]?.trim()) mergedMap[ch] = sug.best;
-      }
-      const withSuggestions: DocumentRecord = {
-        ...fresh,
-        glyphSuggestions: mergedSuggestions,
-      };
-      const settings = this.ports.getSettings();
-      const nextDoc = fresh.puaAutoPaused
-        ? withSuggestions
-        : applyGlyphMapToDocument(
-            withSuggestions,
-            mergedMap,
-            settings.mixedLangMode,
-            settings.readingOptions,
-          );
-      await this.runner.commitIfAlive(docId, signal, async () => {
-        await this.ports.commitDoc(nextDoc);
-      });
-      this.ports.refreshQuota?.();
     } catch (err) {
       if (isAbortError(err) || signal.aborted) return;
       // D-01：Vision 429 延後——設冷卻且已嘗試字元不重打，錯誤可見
@@ -594,4 +473,5 @@ export class EnrichmentOrchestrator {
       }
     }
   }
+
 }

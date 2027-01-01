@@ -8,7 +8,8 @@
 // isLineMutedColor 原位於本區段內，唯一使用者為除噪邏輯，已隨
 // 階段 3（J）搬入 ./noise。
 import type { BlockAlignment, BlockRole, DocCategory } from '@reader/shared';
-import { BIBLE_VERSE_LINE_RE, CHAPTER_HEADING_RE } from '../../core/cleaner';
+import { CHAPTER_HEADING_RE } from '../../core/clean/predicates';
+import { BIBLE_VERSE_LINE_RE } from '../../domain/bible';
 import { isFakeHeading } from '../../core/structure/hierarchy';
 import { isStyleCompatible } from '../../core/structure/style';
 import {

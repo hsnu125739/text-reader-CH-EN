@@ -10,8 +10,9 @@
  * 本組件不直接改文件；拆分/刪除前重置草稿，舊草稿不 flush 覆寫。
  */
 import { memo, useState } from 'react';
+import type { PersistedBlock } from '../../domain/types';
 import { useDebouncedDraft } from '../../hooks/useDebouncedDraft';
-import type { BlockRole, TextBlock } from '@reader/shared';
+import type { BlockRole } from '@reader/shared';
 import type { BlockEditOp } from '../../app/edit-document';
 import { BLOCK_FLAG_LABELS, getFlagGroup } from '../../core/confidence';
 import { isDefaultSkippedRole } from '../../domain/ai-decisions';
@@ -96,14 +97,14 @@ export function AddBlockForm({
 }
 
 interface EditBlockProps {
-  block: TextBlock;
+  block: PersistedBlock;
   isCurrentBlock: boolean;
   needsReview: boolean;
   isFocusedReview: boolean;
   /** 文件僅剩一區塊時不可刪除（用例同樣守衛） */
   canDelete: boolean;
-  onUpdateBlock: (blockId: string, patch: Partial<TextBlock>) => void;
-  onConfirmReview: (block: TextBlock) => void;
+  onUpdateBlock: (blockId: string, patch: Partial<PersistedBlock>) => void;
+  onConfirmReview: (block: PersistedBlock) => void;
   onBlockEdit: (op: BlockEditOp) => void;
   registerBlockRef: (blockId: string, el: HTMLElement | null) => void;
 }

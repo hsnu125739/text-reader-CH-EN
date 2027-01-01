@@ -5,10 +5,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { FingerprintSignature, TemplateFingerprintRecord } from '@reader/shared';
 import { LOCAL_FILE_ADAPTERS, pdfAdapter } from '../src/adapters/formats';
 import { toPdfPipelineError } from '../src/adapters/formats/pdf';
-import { capabilitiesOf } from '../src/adapters/formats/registry';
+import { capabilitiesOf } from '../src/domain/capabilities';
 import { createClassificationService } from '../src/app/classification';
 import type { PipelineNotice } from '../src/app/notices';
-import { parseLocalFile } from '../src/core/pipeline';
+import {
+  parseLocalFile,
+} from '../src/app/orchestrator';
 import { computeSha256Hex, verifyAndCacheReupload } from '../src/core/staged-loader';
 import { PipelineError } from '../src/domain/errors';
 import { buildPdfBytes } from './pdf-builder';
@@ -70,8 +72,8 @@ describe('S7 PDF 封裝：registry 與編排層', () => {
     }
   });
 
-  it('編排層（pipeline）無格式名分支、無 specified 補正碼', () => {
-    const src = readFileSync(path.join(HERE, '../src/core/pipeline.ts'), 'utf8');
+  it('編排層（orchestrator，M5 pipeline 解散後住所）無格式名分支、無 specified 補正碼', () => {
+    const src = readFileSync(path.join(HERE, '../src/app/orchestrator.ts'), 'utf8');
     expect(src).not.toMatch(/=== '(pdf|epub|txt|md|docx)'/);
     expect(src).not.toMatch(/sourceFormat ===/);
     expect(src).not.toContain('編排層補正');
@@ -313,18 +315,20 @@ describe('S7 PDF 封裝：PipelineError 收尾與輸入邊界（C-171）', () =>
     expect(toPdfPipelineError(already)).toBe(already);
   });
 
-  it('軟警告 probe：>100MB 回非阻斷 notice、未超為 null（不硬擋）', async () => {
+  it('軟警告 probe：>100MB 回非阻斷 degradation、未超為空（不硬擋）', async () => {
     // probe 在 probeStaged=false 時只讀 byteLength，以假 buffer 避免配置 100MB
     const over = { byteLength: 100 * 1024 * 1024 + 1 } as ArrayBuffer;
     const probe = await pdfAdapter.probe({ buffer: over, fileName: 'big.pdf' });
-    expect(probe.softWarning).toMatchObject({ kind: 'input', code: 'SOFT_SIZE_WARNING' });
+    expect(probe.degradations).toEqual([
+      expect.objectContaining({ stage: 'probe', code: 'SOFT_SIZE_WARNING' }),
+    ]);
 
     const small = await pdfAdapter.probe({
       buffer: textPdf(1),
       fileName: 'small.pdf',
       probeStaged: true,
     });
-    expect(small.softWarning).toBeNull();
+    expect(small.degradations).toEqual([]);
     expect(small.staged).toBeUndefined();
   });
 

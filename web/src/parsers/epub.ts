@@ -1,10 +1,10 @@
 import type JSZip from 'jszip';
 import type { BlockRole, ImportProgress, TextBlock } from '@reader/shared';
 import {
-  cleanTextForSpeech,
   isDecorativeSeparator,
   parseSimpleHeading,
-} from '../core/cleaner';
+} from '../core/clean/predicates';
+import { cleanTextForSpeech } from '../core/speech/speech-text';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockLayoutHint } from '../core/structure/numbering';
 import { extractBlocksWithHintsFromElement } from './html';

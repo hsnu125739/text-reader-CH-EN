@@ -1,3 +1,14 @@
+/**
+ * Clean 階段內部小模組：文件層行級謂詞（主流程階段契約設計 §4.3／§五，M3）。
+ * 原 core/cleaner.ts 本地實作逐字搬移（規則行為／regex／門檻零改變）；
+ * cleaner.ts 已刪除（36 export 內部化，DoD ≤3 見 core/clean/index 門面）。
+ * 合法消費者僅：Clean 步驟（rule-registry）、Extract 內部預清理
+ * （parsers/*，含 pdf 複合階段內部）、Finalize 句切（sentences 的
+ * isDecorativeSeparator）、Enrich（domain/ai-decisions 的目錄/章節判定）。
+ * app／components／hooks／adapters 禁止直 import（eslint 強制），
+ * 一律經 Clean 階段入口。聖經知識住 domain/bible、朗讀清理住
+ * core/speech/speech-text，不再經此轉手。
+ */
 import type { BlockRole } from '@reader/shared';
 
 /** 純裝飾分隔線（= - * _ ~ ─ ━ • · 等符號組成） */
@@ -26,16 +37,6 @@ const JIANPU_CHARS_RE = /^[\s0-7|｜\-–—._/()（）•·~]+$/;
 const CJK_OR_PUNCT_CLASS =
   '[\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uF900-\\uFAFF，。！？；：、（）「」『』《》【】—…]';
 const CJK_GAP_RE = new RegExp(`(${CJK_OR_PUNCT_CLASS})[ \\t\\u3000]+(${CJK_OR_PUNCT_CLASS})`, 'g');
-
-/** 裸網址（超過 30 字元時於朗讀文字中移除）；/g regex 以 factory 回傳新實例（P33） */
-export function bareUrlRe(): RegExp {
-  return /https?:\/\/[^\s<>()[\]{}"'「」『』，。！？；：、]+/gi;
-}
-
-/** 句中註腳標記：[1]、[12]、[註1]、[注 2]；/g regex 以 factory 回傳新實例（P33） */
-export function footnoteRe(): RegExp {
-  return /\[\s*(?:[註注]\s*)?\d+\s*\]/g;
-}
 
 /** 常見中文與英文章節標題樣式 */
 export const CHAPTER_HEADING_RE =
@@ -153,20 +154,6 @@ export function collapseCjkSpaces(text: string): string {
   }
 }
 
-/**
- * 清理即將送往 TTS 的朗讀文字：
- * - 移除長度 > 30 字元的裸網址
- * - 移除上標式註腳編號（如 [1]、[註1]）
- * - 整理多餘空白
- */
-export function cleanTextForSpeech(text: string): string {
-  const withoutLongUrls = text.replace(bareUrlRe(), (match) =>
-    match.length > 30 ? '' : match
-  );
-  const withoutFootnotes = withoutLongUrls.replace(footnoteRe(), '');
-  return withoutFootnotes.replace(/[ \t]+/g, ' ').trim();
-}
-
 /** 簡易 Markdown 標題前綴（# / ## / ###） */
 const MD_HEADING_PREFIX_RE = /^(#{1,3})\s+(.+?)\s*#*\s*$/;
 
@@ -218,31 +205,6 @@ const CAPTION_LINE_RE =
 /** 歌譜作者與中繼資訊行（詞：…、曲：…、調：… 等） */
 const SHEET_MUSIC_META_RE = /^(?:詞|曲|詞曲|作詞|作曲|編曲|譯詞|原曲|調)\s*[:：]/;
 
-// 聖經領域知識已抽至 domain/bible（S3 單一住所）；此處 re-export 相容舊入口
-// （含 pdf.ts 既有 import，不改其一行）。新程式請直接 import '../domain/bible'。
-export {
-  BIBLE_BOOK_ABBR_PATTERN,
-  BIBLE_BOOK_FULL_NAMES,
-  BIBLE_VERSE_LINE_RE,
-  CH_VERSE_RUN_RE,
-  COLON_BIBLE_REF_RE,
-  COLON_BOOK_FULL_NAMES,
-  FULL_COLON_BIBLE_REF_RE,
-  HAS_CITATION_CUE_RE,
-  inlineDashCitationRe,
-  parenCitationRe,
-  TRAILING_DASH_CITATION_RE,
-  expandBibleReferencesForSpeech,
-  formatChVerseRun,
-  formatColonBibleRef,
-  getBibleUnit,
-  hasSpeakableContent,
-  isCopyrightLineNoise,
-  isPureCitationList,
-  isValidChVerseRun,
-  isValidColonBibleRef,
-  stripBibleCitationsForSpeech,
-} from '../domain/bible';
 /**
  * 判斷是否為學術論文常見的出版／引用中繼資訊雜訊。
  */

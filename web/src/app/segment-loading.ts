@@ -5,7 +5,12 @@
  * 載入完成後對新段落續跑 AI 整理（segment-loaded 觸發，Q-05 漸進）。
  */
 import type { DocumentRecord } from '@reader/shared';
-import { loadPendingSegment, mergeSegmentIntoDocument } from '../core/pipeline';
+import {
+  loadPendingSegment,
+} from '../app/orchestrator';
+import {
+  mergeSegmentIntoDocument,
+} from '../core/rebuild';
 import {
   resolveSourceBuffer,
   verifyAndCacheReupload,

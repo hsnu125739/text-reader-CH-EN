@@ -4,7 +4,8 @@
  * 成本不隨文件長度線性放大。句子為 button 語意，可鍵盤操作（a11y P29）。
  */
 import { memo, type ReactNode } from 'react';
-import type { SentenceItem, TextBlock } from '@reader/shared';
+import type { PersistedBlock } from '../../domain/types';
+import type { SentenceItem } from '@reader/shared';
 import { getDisplayHeadingLevel } from '../../core/speech';
 import { readerRenderStats } from './render-stats';
 
@@ -14,7 +15,7 @@ export interface ReaderBlockSentence {
 }
 
 interface ReaderBlockProps {
-  block: TextBlock;
+  block: PersistedBlock;
   sentences: readonly ReaderBlockSentence[] | undefined;
   /** 目前朗讀句在此區塊內的 pos；不在此區塊為 -1（memo 隔離關鍵） */
   activeSentencePos: number;

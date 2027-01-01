@@ -1,21 +1,25 @@
 /**
- * AI 決策選取與套用（S4 自 core/pipeline 移出，P6）。
+ * AI 決策選取與套用（S4 移出，P6）。
  *
  * 純函數層：零 IO、零 React；輸入文件不被修改，決策型別無 text 欄位，
  * AI 在型別上不可能改寫原文（架構書 v2 §6.3）。信心門檻 0.72
  * （LOW_CONFIDENCE_THRESHOLD）與失敗/降級語意逐字複刻移出前行為。
- * 編排（何時呼叫、冷卻、取消、落盤）在 app/enrichment，不在此檔。
+ * 編排（何時呼叫、冷卻、取消、落盤）在 app/enrichment 子管線，不在此檔。
+ * M5：本檔為 Enrich 決策邊界，操作持久化形狀 PersistedBlock
+ * （flags／origin 為持久化標注）；中間層流通 Raw／Structured／Final。
  */
 import type {
   BlockRole,
   DocCategory,
   DocumentRecord,
-  TextBlock,
 } from '@reader/shared';
 import type { MixedLangMode } from '../types/settings';
-import { BIBLE_VERSE_LINE_RE, CHAPTER_HEADING_RE, isTocHeadingLine } from '../core/cleaner';
+import { capabilitiesOf } from './capabilities';
+import { CHAPTER_HEADING_RE, isTocHeadingLine } from '../core/clean/predicates';
+import { BIBLE_VERSE_LINE_RE } from './bible';
 import { LOW_CONFIDENCE_THRESHOLD } from '../core/confidence';
-import { rebuildDocument } from '../core/pipeline';
+import { rebuildDocument } from '../core/rebuild';
+import type { PersistedBlock } from './types';
 import { isPolicyOverridableSkippedRole } from '../core/speech';
 import {
   analyzeNumberingHierarchy,
@@ -47,9 +51,11 @@ const VALID_ROLES = new Set<BlockRole>([
 
 const AI_PREVIEW_CHARS = 50;
 const AI_PREV_TAIL_CHARS = 25;
-const AI_PDF_WINDOW_PAGES = 20;
-const AI_SECTION_MAX_BLOCKS = 60;
-const AI_SECTION_MAX_CHARS = 5_000;
+// AI 漸進視窗大小唯一來源為 capabilities.aiWindow 宣告（M2 審計 §4.5，
+ // 刪格式名分支）；下列為無頁碼可依時（blocks 格式或起始區塊無 pageNumber）
+ // 的段落視窗後備值，與 BLOCK_WINDOW 宣告一致。
+const AI_SECTION_FALLBACK_BLOCKS = 60;
+const AI_SECTION_FALLBACK_CHARS = 5_000;
 const AI_WINDOW_MAX_CANDIDATES = 120;
 const MAX_HEADING_SAMPLE_TOTAL = 60;
 const MAX_HIERARCHY_SAMPLE_TOTAL = 80;
@@ -80,12 +86,12 @@ export function isDefaultSkippedRole(role: BlockRole): boolean {
   return role === 'noise' || isPolicyOverridableSkippedRole(role);
 }
 
-function isConfirmedSkipped(block: TextBlock): boolean {
+function isConfirmedSkipped(block: PersistedBlock): boolean {
   return isDefaultSkippedRole(block.ruleRole) && block.skipped;
 }
 
 function isDefinitelyNotNeedingAi(
-  block: TextBlock,
+  block: PersistedBlock,
   index: number,
   total: number,
   pageEdgeIds: Set<string>
@@ -120,7 +126,7 @@ function isDefinitelyNotNeedingAi(
   return true;
 }
 
-function computePageEdgeIds(blocks: readonly TextBlock[]): Set<string> {
+function computePageEdgeIds(blocks: readonly PersistedBlock[]): Set<string> {
   const pageFirst = new Map<number, string>();
   const pageLast = new Map<number, string>();
   for (const b of blocks) {
@@ -133,7 +139,7 @@ function computePageEdgeIds(blocks: readonly TextBlock[]): Set<string> {
 
 /** 產生短區塊（<=60字）的跨區間去重快取鍵；長段落回傳 null 以免前 50 字撞車誤判 */
 export function buildAiPreviewKey(
-  block: Pick<TextBlock, 'role' | 'text'>,
+  block: Pick<PersistedBlock, 'role' | 'text'>,
   category: DocCategory = 'prose'
 ): string | null {
   const trimmed = block.text.trim();
@@ -144,7 +150,7 @@ export function buildAiPreviewKey(
 /**
  * 篩選出最關鍵／最易出錯的區塊交給 Gemini Decision 2 判斷，並對完全相同內容去重。
  */
-export function selectBlocksForAiClean(blocks: TextBlock[]): {
+export function selectBlocksForAiClean(blocks: PersistedBlock[]): {
   candidates: AiCleanCandidate[];
   duplicateGroups: Map<string, string[]>;
 } {
@@ -214,7 +220,7 @@ export function selectAiWindow(doc: DocumentRecord, startBlockIndex = 0): AiWind
   const pageEdgeIds = computePageEdgeIds(blocks);
   const cache = doc.aiPreviewCache ?? {};
 
-  const isEligible = (block: TextBlock, idx: number): boolean =>
+  const isEligible = (block: PersistedBlock, idx: number): boolean =>
     !block.aiChecked &&
     block.roleSource !== 'user' &&
     !isDefinitelyNotNeedingAi(block, idx, blocks.length, pageEdgeIds);
@@ -247,14 +253,18 @@ export function selectAiWindow(doc: DocumentRecord, startBlockIndex = 0): AiWind
 
   const startBlock = blocks[effectiveStart];
   const startPage = startBlock.pageNumber;
-  const usePageWindow =
-    startPage !== undefined && (doc.sourceFormat === 'pdf' || doc.sourceFormat === 'epub');
+  const aiWindow = capabilitiesOf(doc.sourceFormat).aiWindow;
+  const usePageWindow = startPage !== undefined && aiWindow.kind !== 'blocks';
   const maxPage =
-    usePageWindow && startPage !== undefined
-      ? doc.sourceFormat === 'epub'
+    startPage === undefined || aiWindow.kind === 'blocks'
+      ? undefined
+      : aiWindow.kind === 'chapter'
         ? startPage
-        : startPage + AI_PDF_WINDOW_PAGES - 1
-      : undefined;
+        : startPage + aiWindow.pages - 1;
+  const sectionMaxBlocks =
+    aiWindow.kind === 'blocks' ? aiWindow.blocks : AI_SECTION_FALLBACK_BLOCKS;
+  const sectionMaxChars =
+    aiWindow.kind === 'blocks' ? aiWindow.chars : AI_SECTION_FALLBACK_CHARS;
 
   const candidates: AiCleanCandidate[] = [];
   const duplicateGroups = new Map<string, string[]>();
@@ -277,7 +287,7 @@ export function selectAiWindow(doc: DocumentRecord, startBlockIndex = 0): AiWind
     if (usePageWindow && maxPage !== undefined && block.pageNumber !== undefined && block.pageNumber > maxPage) {
       break;
     }
-    if (!usePageWindow && (sectionBlocks >= AI_SECTION_MAX_BLOCKS || sectionChars >= AI_SECTION_MAX_CHARS)) {
+    if (!usePageWindow && (sectionBlocks >= sectionMaxBlocks || sectionChars >= sectionMaxChars)) {
       break;
     }
     if (candidates.length >= AI_WINDOW_MAX_CANDIDATES) {
@@ -376,7 +386,8 @@ export function describeNextAiAction(doc: DocumentRecord, fromBlockIndex = 0): N
   }
   const wrappedBack = plan.startBlockIndex < fromBlockIndex;
   const startPage = doc.blocks[plan.startBlockIndex]?.pageNumber;
-  if (doc.sourceFormat === 'epub') {
+  const aiWindow = capabilitiesOf(doc.sourceFormat).aiWindow;
+  if (aiWindow.kind === 'chapter') {
     return {
       mode: 'chapter',
       label: wrappedBack && startPage !== undefined ? `整理第 ${startPage} 章` : '整理下一章',
@@ -384,8 +395,8 @@ export function describeNextAiAction(doc: DocumentRecord, fromBlockIndex = 0): N
       startBlockIndex: plan.startBlockIndex,
     };
   }
-  if (doc.sourceFormat === 'pdf') {
-    const endPage = startPage !== undefined ? startPage + AI_PDF_WINDOW_PAGES - 1 : undefined;
+  if (aiWindow.kind === 'pages') {
+    const endPage = startPage !== undefined ? startPage + aiWindow.pages - 1 : undefined;
     return {
       mode: 'pages',
       label:
@@ -420,7 +431,7 @@ export type AiDecision =
   | { kind: 'hierarchy'; blockId: string; level: number | 'none'; confidence?: number };
 
 function applyAiFlags(
-  block: TextBlock,
+  block: PersistedBlock,
   flag: 'none_answer' | 'ai_rule_disagree' | null
 ): void {
   const set = new Set(block.flags ?? []);
@@ -454,7 +465,7 @@ export function expandAiDecisions(
 
 /**
  * 套用 Gemini AI 智慧整理的區塊分類決策：
- * - 100% 保留原有 TextBlock.text 與 ruleRole 不改寫
+ * - 100% 保留原有 PersistedBlock.text 與 ruleRole 不改寫
  * - 'none' 回應：維持規則判斷，記錄 roleConfidence 與 'none_answer' 待確認旗標
  * - AI 與規則一致：採納結果、清除待確認旗標
  * - AI 與規則不一致且信心 >= LOW_CONFIDENCE_THRESHOLD：以 AI 為準，不標記待確認（保留 ruleRole 供還原）
@@ -482,7 +493,7 @@ export function applyAiDecisions(
   const autoCheckedSet = new Set(options?.autoCheckedIds ?? []);
   let appliedAiCount = 0;
 
-  const updatedBlocks: TextBlock[] = doc.blocks.map((block) => {
+  const updatedBlocks: PersistedBlock[] = doc.blocks.map((block) => {
     // 絕不覆寫使用者手動確認或調整過的區塊
     if (block.roleSource === 'user') return block;
 
@@ -499,7 +510,7 @@ export function applyAiDecisions(
       decision.confidence !== undefined ? { roleConfidence: decision.confidence } : {};
 
     if (decision.role === 'none') {
-      const nextBlock: TextBlock = { ...block, aiChecked: true, ...confidencePatch };
+      const nextBlock: PersistedBlock = { ...block, aiChecked: true, ...confidencePatch };
       applyAiFlags(nextBlock, 'none_answer');
       return nextBlock;
     }
@@ -510,7 +521,7 @@ export function applyAiDecisions(
       decision.confidence === undefined || decision.confidence >= LOW_CONFIDENCE_THRESHOLD;
 
     if (!isAgree && !isConfident) {
-      const nextBlock: TextBlock = {
+      const nextBlock: PersistedBlock = {
         ...block,
         role: block.ruleRole,
         skipped: isDefaultSkippedRole(block.ruleRole),
@@ -522,7 +533,7 @@ export function applyAiDecisions(
       return nextBlock;
     }
 
-    const nextBlock: TextBlock = {
+    const nextBlock: PersistedBlock = {
       ...block,
       role: nextRole,
       skipped: isDefaultSkippedRole(nextRole),
@@ -610,12 +621,12 @@ export interface AiHierarchySelection {
  * - numbered（3.4）：<= 80 筆全數送出；> 80 筆依方案一以 `selectNumberingGroupSamples` 群組抽樣
  */
 export function selectBlocksForAiHierarchy(
-  blocks: readonly TextBlock[],
+  blocks: readonly PersistedBlock[],
   category: DocCategory = 'prose',
   options?: { onlyUnconfirmed?: boolean }
 ): AiHierarchySelection {
   const onlyUnconfirmed = options?.onlyUnconfirmed ?? false;
-  const headingBlocks: TextBlock[] = [];
+  const headingBlocks: PersistedBlock[] = [];
   const numberedIndices: number[] = [];
 
   for (let i = 0; i < blocks.length; i++) {
@@ -632,7 +643,7 @@ export function selectBlocksForAiHierarchy(
   const headingItems: AiHierarchyRequestItem[] = [];
   const headingGroupMembers = new Map<string, string[]>();
   const toHeadingItem = (
-    b: TextBlock,
+    b: PersistedBlock,
     extra?: { groupId: string; groupCount: number }
   ): AiHierarchyRequestItem => {
     const ruleLvl = b.ruleLevel ?? b.level;
@@ -649,7 +660,7 @@ export function selectBlocksForAiHierarchy(
     for (const b of headingBlocks) headingItems.push(toHeadingItem(b));
   } else {
     // > 60 筆標題：依 (ruleLevel, 長度級距) 分層抽樣，避免長書數百個標題塞爆 50K TPM
-    const groups = new Map<string, TextBlock[]>();
+    const groups = new Map<string, PersistedBlock[]>();
     for (const b of headingBlocks) {
       const ruleLvl = b.ruleLevel ?? b.level ?? 0;
       const lenBucket = b.text.trim().length <= 12 ? 'S' : b.text.trim().length <= 30 ? 'M' : 'L';
@@ -678,7 +689,7 @@ export function selectBlocksForAiHierarchy(
   const numberedGroupMembers = new Map<string, string[]>();
 
   const toNumberedItem = (
-    b: TextBlock,
+    b: PersistedBlock,
     extra?: { groupId: string; groupCount: number }
   ): AiHierarchyRequestItem => {
     const prefix = b.numbering?.rawToken;
@@ -772,10 +783,10 @@ export interface AiHierarchyDecisionInput {
 }
 
 function applySingleLevelDecision(
-  block: TextBlock,
+  block: PersistedBlock,
   decision: { level: number | 'none'; confidence?: number }
-): TextBlock {
-  const nextBlock: TextBlock = { ...block };
+): PersistedBlock {
+  const nextBlock: PersistedBlock = { ...block };
   if (decision.confidence !== undefined) nextBlock.levelConfidence = decision.confidence;
   else delete nextBlock.levelConfidence;
 
@@ -844,7 +855,7 @@ const NON_MERGEABLE_ROLES = new Set<BlockRole>(['noise', 'toc', 'code', 'table',
  * 僅限相鄰頁、樣式指紋相容、中間僅允許略過的 noise、前段未以句末標點結尾且後段非章節／目錄標題。
  */
 export function selectCrossPageMergePairs(
-  blocks: readonly TextBlock[]
+  blocks: readonly PersistedBlock[]
 ): AiMergePairCandidate[] {
   const pairs: AiMergePairCandidate[] = [];
   for (let i = 0; i < blocks.length; i++) {
@@ -948,7 +959,7 @@ export function applyAiMergeDecisions(
     if (isConfidentMerge) {
       const mergedStyle = mergeStyleFingerprints([prevBlock.style, nextBlock.style]);
       const roleDiffers = prevBlock.role !== nextBlock.role;
-      const mergedBlock: TextBlock = {
+      const mergedBlock: PersistedBlock = {
         ...prevBlock,
         text: joinCrossPageText(prevBlock.text, nextBlock.text),
         ...(mergedStyle ? { style: mergedStyle } : {}),
@@ -986,7 +997,7 @@ export function normalizeBlockTextForExactMatch(text: string): string {
 }
 
 export interface AiCarryResult {
-  blocks: TextBlock[];
+  blocks: PersistedBlock[];
   /** 成功攜帶 AI 決策的舊區塊數（含合併整組） */
   carriedCount: number;
   /** 以合併整組一致攜帶（重新合併組成序列）的舊區塊數 */
@@ -995,7 +1006,7 @@ export interface AiCarryResult {
   droppedCount: number;
 }
 
-function hasAiAsset(block: TextBlock): boolean {
+function hasAiAsset(block: PersistedBlock): boolean {
   return (
     block.roleSource === 'ai' ||
     block.levelSource === 'ai' ||
@@ -1006,7 +1017,7 @@ function hasAiAsset(block: TextBlock): boolean {
 }
 
 /** 把舊區塊的 AI 決策欄位套到完全一致的新區塊（不碰 text/ruleRole/anchor/style 等新解析欄位） */
-function applyCarriedAiDecision(target: TextBlock, source: TextBlock, carryMergeChecked: boolean): void {
+function applyCarriedAiDecision(target: PersistedBlock, source: PersistedBlock, carryMergeChecked: boolean): void {
   if (source.roleSource === 'ai') {
     target.role = source.role;
     target.skipped = source.skipped;
@@ -1058,10 +1069,10 @@ function applyCarriedAiDecision(target: TextBlock, source: TextBlock, carryMerge
  * 純函數：不修改輸入區塊。
  */
 export function carryAiDecisionsExact(
-  oldBlocks: readonly TextBlock[],
-  newBlocks: readonly TextBlock[],
+  oldBlocks: readonly PersistedBlock[],
+  newBlocks: readonly PersistedBlock[],
 ): AiCarryResult {
-  const identityOf = (b: TextBlock): string =>
+  const identityOf = (b: PersistedBlock): string =>
     `${b.pageNumber ?? 0}|${normalizeBlockTextForExactMatch(b.text)}`;
 
   const oldCounts = new Map<string, number>();
@@ -1081,7 +1092,7 @@ export function carryAiDecisionsExact(
     });
   }
 
-  const result: Array<TextBlock | null> = newBlocks.map((b) => ({ ...b }));
+  const result: Array<PersistedBlock | null> = newBlocks.map((b) => ({ ...b }));
   const claimedNew = new Set<number>();
   const matchedOldToNew = new Map<number, number>();
   let carriedCount = 0;
@@ -1103,7 +1114,7 @@ export function carryAiDecisionsExact(
     });
   }
 
-  const nextNonNoiseIndex = (blocks: readonly TextBlock[], from: number): number => {
+  const nextNonNoiseIndex = (blocks: readonly PersistedBlock[], from: number): number => {
     let i = from + 1;
     while (i < blocks.length && blocks[i].skipped && blocks[i].role === 'noise') i++;
     return i;
@@ -1166,7 +1177,7 @@ export function carryAiDecisionsExact(
     const seq = sequences[0];
     const first = result[seq[0]]!;
     const mergedStyle = mergeStyleFingerprints(seq.map((i) => newBlocks[i].style));
-    const merged: TextBlock = {
+    const merged: PersistedBlock = {
       ...first,
       text: seq.reduce(
         (acc, i, pos) => (pos === 0 ? newBlocks[i].text : joinCrossPageText(acc, newBlocks[i].text)),
@@ -1194,7 +1205,7 @@ export function carryAiDecisionsExact(
   });
 
   return {
-    blocks: result.filter((b): b is TextBlock => b !== null),
+    blocks: result.filter((b): b is PersistedBlock => b !== null),
     carriedCount,
     mergedGroupCount,
     droppedCount,
@@ -1203,7 +1214,7 @@ export function carryAiDecisionsExact(
 
 /**
  * 套用 M3 AI 層次確認決策（含群組抽樣回填）：
- * - 100% 保留原有 TextBlock.text、ruleRole 與 ruleLevel
+ * - 100% 保留原有 PersistedBlock.text、ruleRole 與 ruleLevel
  * - 信心 >= LOW_CONFIDENCE_THRESHOLD 採納並標記 levelSource: 'ai'
  * - 群組抽樣回填採信心加權多數決，避免單一離群樣本覆寫整組
  */
@@ -1303,13 +1314,13 @@ export function restoreRuleRoles(
   doc: DocumentRecord,
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
-  const restoredBlocks: TextBlock[] = doc.blocks.map((block) => {
+  const restoredBlocks: PersistedBlock[] = doc.blocks.map((block) => {
     // S8：user-edit 區塊（新增/拆分）無規則判斷可還原，使用者內容原樣保留
     if (block.origin === 'user-edit') return block;
     const nextFlags = block.flags?.filter(
       (f) => f !== 'none_answer' && f !== 'ai_rule_disagree' && f !== 'low_confidence'
     );
-    const nextBlock: TextBlock = {
+    const nextBlock: PersistedBlock = {
       ...block,
       role: block.ruleRole,
       skipped: isDefaultSkippedRole(block.ruleRole),

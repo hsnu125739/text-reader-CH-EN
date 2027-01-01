@@ -4,7 +4,6 @@ import type {
   DocStyleState,
   ParseResult,
   StyleFingerprint,
-  TextBlock,
 } from '@reader/shared';
 import {
   detectNumberings,
@@ -13,16 +12,15 @@ import {
   type NumberingInputItem,
   type ParsedNumbering,
 } from './numbering';
-import { detectDocumentFeatures } from '../features';
-import { applyRulesForBlocksByPage, ensureBibleHeadingSpaces } from '../rule-registry';
-import type { Degradation } from '../../domain/types';
+import { runCleanSteps } from '../clean';
+import { ensureBibleHeadingSpaces } from '../rule-registry';
+import type { Degradation, StructuredBlock } from '../../domain/types';
 import {
   alignmentRank,
   computeStyleKey,
   effectiveIndent,
   isStyleCompatible,
   quantizeFontSize,
-  toPersistedStyle,
 } from './style';
 
 export type WebParseResult = ParseResult & {
@@ -1002,7 +1000,7 @@ export const SKIP_NUMBERING_ROLES = new Set([
 
 /** 自已分析區塊建立／更新文件級樣式接續狀態（供分段續載與重開延續判斷） */
 export function buildDocStyleState(
-  blocks: readonly TextBlock[],
+  blocks: readonly StructuredBlock[],
   prior?: DocStyleState,
   overwriteLevels = false
 ): DocStyleState {
@@ -1056,12 +1054,12 @@ export function buildDocStyleState(
  * 4. 非結構角色清除 `level`、`ruleLevel`、`numbering`。
  */
 export function analyzeDocumentStructure(
-  blocks: readonly TextBlock[],
+  blocks: readonly StructuredBlock[],
   hints: readonly (BlockLayoutHint | undefined)[] | undefined,
   fallbackCategory: DocCategory = 'prose',
   pageCategories?: Record<number, DocCategory>,
   priorStyleState?: DocStyleState
-): TextBlock[] {
+): StructuredBlock[] {
   if (blocks.length === 0) return [];
 
   const indicesByCat = new Map<DocCategory, number[]>();
@@ -1140,7 +1138,7 @@ export function analyzeDocumentStructure(
     }
 
     if (demotedHeadingIdxs.has(idx)) {
-      const next: TextBlock = { ...block, role: 'body', ruleRole: 'body' };
+      const next: StructuredBlock = { ...block, role: 'body', ruleRole: 'body' };
       delete next.level;
       delete next.ruleLevel;
       delete next.levelSource;
@@ -1151,7 +1149,7 @@ export function analyzeDocumentStructure(
 
     const hLevel = headingLevelByIdx.get(idx);
     if (hLevel !== undefined) {
-      const next: TextBlock = {
+      const next: StructuredBlock = {
         ...block,
         role: 'heading',
         ruleRole: 'heading',
@@ -1167,7 +1165,7 @@ export function analyzeDocumentStructure(
     if (block.role === 'numbered' || block.level !== undefined || block.numbering !== undefined) {
       const nextRole = block.role === 'numbered' ? 'body' : block.role;
       const nextRuleRole = block.ruleRole === 'numbered' ? 'body' : block.ruleRole;
-      const next: TextBlock = { ...block, role: nextRole, ruleRole: nextRuleRole };
+      const next: StructuredBlock = { ...block, role: nextRole, ruleRole: nextRuleRole };
       delete next.level;
       delete next.ruleLevel;
       delete next.levelSource;
@@ -1181,44 +1179,50 @@ export function analyzeDocumentStructure(
 }
 
 /**
- * 單一跨格式區塊結構化入口（消除 pdf.ts / pipeline.ts 四處重複呼叫與順序漂移）：
- * 1. 補齊穩定暫態 id 並將提示持久化至 block.style
- * 2. 偵測 features 並依連續同類區段套用區塊規則
- * 3. 執行跨格式結構分析（編號 DAG／標題分層／沿用 priorStyleState）
- * 4. 執行結構化後處理（經文綱目序號補空白）
+ * Structure 半段（M1 階段拆分，D-S1）：跨格式結構分析
+ * （編號 DAG／標題分層／沿用 priorStyleState）＋結構化後處理
+ * （經文綱目序號補空白）。輸入為 Clean 半段產出與其對齊提示。
+ */
+export function structureCleanedBlocks(
+  cleanedBlocks: readonly StructuredBlock[],
+  alignedHints: readonly (BlockLayoutHint | undefined)[] | undefined,
+  fallbackCategory: DocCategory = 'prose',
+  pageCategories?: Record<number, DocCategory>,
+  priorStyleState?: DocStyleState
+): StructuredBlock[] {
+  return ensureBibleHeadingSpaces(
+    analyzeDocumentStructure(
+      cleanedBlocks,
+      alignedHints,
+      fallbackCategory,
+      pageCategories,
+      priorStyleState
+    ),
+    fallbackCategory,
+    pageCategories
+  );
+}
+
+/**
+ * 單一跨格式區塊結構化入口（消除四處重複呼叫與順序漂移）：
+ * Clean 階段（core/clean 宣告式步驟清單，M3 收攏）串接 Structure 半段
+ * （structureCleanedBlocks）。舊路徑呼叫端維持此入口；階段鏈分別呼叫兩半段。
  */
 export function structureBlocks(
-  rawBlocks: readonly TextBlock[],
+  rawBlocks: readonly StructuredBlock[],
   rawHints: readonly (BlockLayoutHint | undefined)[] | undefined,
   fallbackCategory: DocCategory = 'prose',
   pageCategories?: Record<number, DocCategory>,
   priorStyleState?: DocStyleState,
   options?: { onDegradation?: (d: Degradation) => void }
-): { blocks: TextBlock[]; alignedHints: (BlockLayoutHint | undefined)[] } {
-  const hintsById = new Map<string, BlockLayoutHint>();
-  const preBlocks = rawBlocks.map((b, i) => {
-    const id = b.id || `b-${String(i + 1).padStart(3, '0')}`;
-    const hint = rawHints?.[i] ?? b.style;
-    if (hint) hintsById.set(id, hint);
-    const persisted = b.style ?? toPersistedStyle(hint);
-    if (b.id === id && b.style === persisted) return b;
-    return {
-      ...b,
-      id,
-      ...(persisted ? { style: persisted } : {}),
-    };
-  });
-  const features = detectDocumentFeatures(preBlocks, fallbackCategory);
-  // 若為類別切換（區塊已具 numbered/tokenType），先補齊經文綱目空白再進結構分析，避免無空白大點退回 body
-  const spacedPre = ensureBibleHeadingSpaces(preBlocks, fallbackCategory, pageCategories);
-  const ruled = applyRulesForBlocksByPage(spacedPre, fallbackCategory, pageCategories, features, {
-    onDegradation: options?.onDegradation,
-  });
-  const alignedHints = ruled.map((b) => hintsById.get(b.id) ?? b.style);
-  const blocks = ensureBibleHeadingSpaces(
-    analyzeDocumentStructure(ruled, alignedHints, fallbackCategory, pageCategories, priorStyleState),
+): { blocks: StructuredBlock[]; alignedHints: (BlockLayoutHint | undefined)[] } {
+  const cleaned = runCleanSteps(rawBlocks, rawHints, fallbackCategory, pageCategories, options);
+  const blocks = structureCleanedBlocks(
+    cleaned.blocks,
+    cleaned.alignedHints,
     fallbackCategory,
-    pageCategories
+    pageCategories,
+    priorStyleState
   );
-  return { blocks, alignedHints };
+  return { blocks, alignedHints: cleaned.alignedHints };
 }

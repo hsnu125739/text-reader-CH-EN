@@ -2,7 +2,7 @@ import {
   classificationService,
   type ClassifyPolicy,
 } from '../../app/classification';
-import { softSizeWarning } from '../../app/input-boundary';
+import { softSizeDegradation } from '../../app/input-boundary';
 import {
   PDF_STAGED_CHUNK_PAGES,
   PDF_STAGED_PAGE_THRESHOLD,
@@ -15,9 +15,10 @@ import {
   type PipelineStage,
 } from '../../domain/errors';
 import type { Degradation } from '../../domain/types';
+import { capabilitiesOf } from '../../domain/capabilities';
 import {
-  capabilitiesOf,
   type ExtractOutcome,
+  type ExtractParams,
   type FormatAdapter,
   type LocalFileInput,
   type ProbeResult,
@@ -25,6 +26,18 @@ import {
 } from './registry';
 
 /**
+ * PDF 複合階段邊界（主流程階段契約設計 §4.4，M4 型別化）：
+ * 對主流程只有 Probe／Extract 兩個入口；Extract 是複合階段——
+ * 內部序列「探測樣本→分類決策（注入的分類服務窄介面）→範本比對→
+ * 版面政策→擷取/還原/除噪/標題/組裝（parsers/pdf/ 模組）」封裝於此，
+ * 產出已結構化區塊（capabilities.structuredOutput），主流程跳過
+ * Classify／Clean／Structure、直入 Finalize。分類 callback 依 §2.4
+ * 只出現在複合階段內部：主流程以 ExtractParams 明示注入分類服務
+ * 窄介面（classify／classifyPages／matchTemplate），分類時機
+ * （解析前，Q-01）與樣本由 parsers/pdf/ 既有分類點決定，零改變。
+ * input 含 range／category／續載狀態（layoutDirection／
+ * priorStyleState），output 含 degradations（D-P4）。
+ *
  * PDF 薄封裝 adapter（S7，架構書 v2 §4.3 方案 A／統合規劃 §4.3，Q-13）：
  * parsers/pdf/ 解析演算法一行不改（唯一觸碰為 Q-03 首段範本閘門一行，
  * 見該檔 matchedTemplate 處註解）；本層只做三件事——
@@ -103,13 +116,29 @@ async function probePdf(input: LocalFileInput): Promise<ProbeResult> {
     format: 'pdf',
     byteLength: buffer.byteLength,
     // C-171 PDF 軟警告：100MB 非阻斷提示（配額檢查於存原始檔前，見 App／staged-loader）
-    softWarning: softSizeWarning('pdf', buffer.byteLength),
+    degradations: [softSizeDegradation('pdf', buffer.byteLength)].filter(
+      (d): d is NonNullable<typeof d> => d !== null,
+    ),
     ...(staged ? { staged } : {}),
   };
 }
 
-async function extractPdf(input: LocalFileInput): Promise<ExtractOutcome> {
+async function extractPdf(
+  input: LocalFileInput,
+  params?: ExtractParams,
+): Promise<ExtractOutcome> {
   const { buffer, fileName, onProgress } = input;
+  // M4 邊界參數：主流程經 ExtractParams 傳入（params 優先），
+  // 直接呼叫 adapter 者（續載／測試）經 input 同名欄位，行為一致。
+  const range = params?.range ?? input.range;
+  const category = params?.category ?? input.category;
+  const pageCategories = params?.pageCategories ?? input.pageCategories;
+  const perPageClassify = params?.perPageClassify ?? input.perPageClassify;
+  const matchTemplate = params?.matchTemplate ?? input.matchTemplate;
+  const classify = params?.classify ?? input.classify;
+  const classifyPages = params?.classifyPages ?? input.classifyPages;
+  const layoutDirection = params?.layoutDirection ?? input.layoutDirection;
+  const priorStyleState = params?.priorStyleState ?? input.priorStyleState;
   if (buffer.byteLength === 0) {
     throw new PipelineError('EMPTY_CONTENT', 'extract', 'PDF 檔案內容為空，未建立文件。');
   }
@@ -117,34 +146,34 @@ async function extractPdf(input: LocalFileInput): Promise<ExtractOutcome> {
   const degradations: Degradation[] = [];
   // Q-03：範本比對僅首段（非分段或 range 自第 1 頁起）；續載段不傳 matchTemplate，
   // 與 pdf.ts 閘門（rangeStart===1）雙重守護，續載沿用首段類別不重判。
-  const isFirstSegment = !input.range || input.range.start <= 1;
+  const isFirstSegment = !range || range.start <= 1;
   // Q-09／D-P4：指定類別由 parsers/pdf/ 直接標記 categorySource='specified'，
   // 本層不再事後補正。
 
   try {
     const { parsePdfFile } = await import('../../parsers/pdf');
     const parsed = await parsePdfFile(buffer, fileName, onProgress, {
-      category: input.category,
-      pageCategories: input.pageCategories,
-      perPageClassify: input.perPageClassify,
+      category,
+      pageCategories,
+      perPageClassify,
       matchTemplate:
-        input.matchTemplate && isFirstSegment
+        matchTemplate && isFirstSegment
           ? (candidate) => {
               // D-P4：範本比對拋錯由分類服務降級（跳過範本走 AI），
               // 降級事實併入 degradations 發非阻斷 notice，不 fatal。
               const head = classificationService.decideHead({
                 fingerprint: candidate,
-                matchTemplate: input.matchTemplate,
+                matchTemplate,
               });
               degradations.push(...head.degradations);
               return head.template ?? null;
             }
           : undefined,
-      classify: input.classify
+      classify: classify
         ? async (sample) => {
             const decision = await classificationService.decide({
               sample,
-              classify: input.classify,
+              classify,
               policy: PDF_CLASSIFY_POLICY,
             });
             if (decision.source !== 'ai') {
@@ -158,11 +187,11 @@ async function extractPdf(input: LocalFileInput): Promise<ExtractOutcome> {
             return { category: decision.category, confidence: decision.confidence ?? 0 };
           }
         : undefined,
-      classifyPages: input.classifyPages
+      classifyPages: classifyPages
         ? async (pages) => {
             const decision = await classificationService.decidePages({
               pages,
-              classifyPages: input.classifyPages!,
+              classifyPages,
             });
             if (decision.degradations.length > 0) {
               // 逐頁失敗：拋回 pdf/ 降級路徑（清除 pageCategories，
@@ -173,9 +202,9 @@ async function extractPdf(input: LocalFileInput): Promise<ExtractOutcome> {
             return { categories: decision.categories, confidences: decision.confidences };
           }
         : undefined,
-      pageRange: input.range,
-      layoutDirection: input.layoutDirection,
-      priorStyleState: input.priorStyleState,
+      pageRange: range,
+      layoutDirection,
+      priorStyleState,
     });
 
     // 依發生序：本層事實（範本比對／純文字分類）先於 pdf/ 分類失敗事實

@@ -4,26 +4,28 @@ import {
   assertExtractedWithinLimit,
   assertHardCharLimit,
   assertNonEmptyText,
-  softSizeWarning,
+  softSizeDegradation,
 } from '../../app/input-boundary';
 import type { WebParseResult } from '../../core/structure/hierarchy';
 import { EPUB_STAGED_CHAR_BUDGET, planEpubRanges } from '../../core/staged-loader';
 import { PipelineError, wrapUnknownPipelineError } from '../../domain/errors';
+import { capabilitiesOf } from '../../domain/capabilities';
 import {
-  capabilitiesOf,
   type ExtractOutcome,
+  type ExtractParams,
   type FormatAdapter,
   type LocalFileInput,
   type ProbeResult,
   type StagedPlan,
+  type UnitRange,
 } from './registry';
 
-export type { ExtractOutcome, FormatAdapter, LocalFileInput, ProbeResult, StagedPlan };
+export type { ExtractOutcome, ExtractParams, FormatAdapter, LocalFileInput, ProbeResult, StagedPlan, UnitRange };
 
 /**
  * 非 PDF format adapters（S3，架構書 v2 §4.2／統合規劃 §4.2）：
  * txt/md/html(url·gdoc)/docx/epub（＋paste）統一 probe/extract/capabilities 契約，
- * 編排層（core/pipeline）只讀宣告走新編排，不再寫格式分派 switch。
+ * 編排層（app/orchestrator）只讀宣告走新編排，不再寫格式分派 switch。
  * 分類時機 post-extract、樣本來源不變（Q-01）；輸入邊界 C-171 於 probe/extract 執行；
  * 第三方例外於 adapter 邊界包裝為 PipelineError（友善訊息＋原始錯誤 console）。
  * PDF 不在此列（S7 封裝見 ./pdf.ts，parsers/pdf/ 演算法不碰）；
@@ -33,7 +35,7 @@ export type { ExtractOutcome, FormatAdapter, LocalFileInput, ProbeResult, Staged
 function adapter<Input>(
   format: SourceFormat,
   probe: (input: Input) => Promise<ProbeResult>,
-  extract: (input: Input) => Promise<ExtractOutcome>,
+  extract: (input: Input, params?: ExtractParams) => Promise<ExtractOutcome>,
 ): FormatAdapter<Input> {
   return { format, capabilities: capabilitiesOf(format), probe, extract };
 }
@@ -71,7 +73,7 @@ async function textFileProbe(
   const text = decodeTextBuffer(buffer);
   assertNonEmptyText(text, label);
   assertHardCharLimit(text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').length, label);
-  return { format, byteLength: buffer.byteLength, charCount: text.length, softWarning: null };
+  return { format, byteLength: buffer.byteLength, charCount: text.length, degradations: [] };
 }
 
 // ── txt ──────────────────────────────────────────────────────────────────────
@@ -110,7 +112,7 @@ export const pasteAdapter = adapter<PasteInput>(
   async ({ text }) => {
     assertNonEmptyText(text, '貼上文字');
     assertHardCharLimit(text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').length, '貼上文字');
-    return { format: 'paste', charCount: text.length, softWarning: null };
+    return { format: 'paste', charCount: text.length, degradations: [] };
   },
   async ({ text, title }) => {
     const { parsePlainText } = await import('../../parsers/txt');
@@ -126,7 +128,7 @@ export const docxAdapter = adapter<LocalFileInput>(
     if (buffer.byteLength === 0) {
       throw new PipelineError('EMPTY_CONTENT', 'probe', 'DOCX 檔案內容為空，未建立文件。');
     }
-    return { format: 'docx', byteLength: buffer.byteLength, softWarning: null };
+    return { format: 'docx', byteLength: buffer.byteLength, degradations: [] };
   },
   async ({ buffer, fileName }) => {
     try {
@@ -168,11 +170,14 @@ export const epubAdapter = adapter<LocalFileInput>(
     return {
       format: 'epub',
       byteLength: buffer.byteLength,
-      softWarning: softSizeWarning('epub', buffer.byteLength),
+      degradations: [softSizeDegradation('epub', buffer.byteLength)].filter(
+        (d): d is NonNullable<typeof d> => d !== null,
+      ),
       ...(staged ? { staged } : {}),
     };
   },
-  async ({ buffer, fileName, onProgress, range: chapterRange }) => {
+  async ({ buffer, fileName, onProgress, range: inputRange }, params) => {
+    const chapterRange = params?.range ?? inputRange;
     try {
       const { parseEpubFile } = await import('../../parsers/epub');
       const parsed = await parseEpubFile(
@@ -206,7 +211,7 @@ export function htmlAdapter(sourceFormat: 'url' | 'gdoc'): FormatAdapter<HtmlInp
     sourceFormat,
     async ({ html }) => {
       assertNonEmptyText(html, sourceFormat === 'gdoc' ? 'Google 文件' : '網頁');
-      return { format: sourceFormat, charCount: html.length, softWarning: null };
+      return { format: sourceFormat, charCount: html.length, degradations: [] };
     },
     async ({ html, sourceRef }) => {
       try {
