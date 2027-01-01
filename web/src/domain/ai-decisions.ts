@@ -977,6 +977,231 @@ export function applyAiMergeDecisions(
 }
 
 /**
+ * C-169 完全一致正規化：NFKC＋移除全部空白（含 NBSP／全形空白）。
+ * 標點與文字本身必須全同——嚴格標準僅用於 AI 決策保留，
+ * user 修正維持 anchor 精準／前綴模糊比對（Q-12，兩套標準並存）。
+ */
+export function normalizeBlockTextForExactMatch(text: string): string {
+  return text.normalize('NFKC').replace(/[\s\u00A0\u3000]+/g, '');
+}
+
+export interface AiCarryResult {
+  blocks: TextBlock[];
+  /** 成功攜帶 AI 決策的舊區塊數（含合併整組） */
+  carriedCount: number;
+  /** 以合併整組一致攜帶（重新合併組成序列）的舊區塊數 */
+  mergedGroupCount: number;
+  /** 有 AI 資產但未完全一致／歧義而未攜帶的舊區塊數（留待背景漸進補跑） */
+  droppedCount: number;
+}
+
+function hasAiAsset(block: TextBlock): boolean {
+  return (
+    block.roleSource === 'ai' ||
+    block.levelSource === 'ai' ||
+    block.aiChecked === true ||
+    block.mergeChecked === true ||
+    (block.flags ?? []).some((f) => f === 'none_answer' || f === 'ai_rule_disagree')
+  );
+}
+
+/** 把舊區塊的 AI 決策欄位套到完全一致的新區塊（不碰 text/ruleRole/anchor/style 等新解析欄位） */
+function applyCarriedAiDecision(target: TextBlock, source: TextBlock, carryMergeChecked: boolean): void {
+  if (source.roleSource === 'ai') {
+    target.role = source.role;
+    target.skipped = source.skipped;
+    target.roleSource = 'ai';
+    if (source.roleConfidence !== undefined) target.roleConfidence = source.roleConfidence;
+    else delete target.roleConfidence;
+    if (source.role !== 'heading' && source.role !== 'numbered') {
+      delete target.level;
+      delete target.levelSource;
+      delete target.levelConfidence;
+      delete target.numbering;
+    } else if (source.role === 'heading') {
+      delete target.numbering;
+    }
+  }
+  if (
+    (target.role === 'heading' || target.role === 'numbered') &&
+    source.level !== undefined &&
+    (source.levelSource === 'ai' || source.roleSource === 'ai')
+  ) {
+    target.level = source.level;
+    target.levelSource = source.levelSource ?? 'rule';
+    if (source.levelConfidence !== undefined) target.levelConfidence = source.levelConfidence;
+    else delete target.levelConfidence;
+  }
+  if (target.role === 'numbered' && source.numbering) {
+    target.numbering = source.numbering;
+  }
+  if (source.aiChecked) target.aiChecked = true;
+  if (carryMergeChecked && source.mergeChecked) target.mergeChecked = true;
+  const aiFlags = (source.flags ?? []).filter(
+    (f) => f === 'none_answer' || f === 'ai_rule_disagree',
+  );
+  if (aiFlags.length > 0) {
+    const merged = new Set([...(target.flags ?? []), ...aiFlags]);
+    target.flags = Array.from(merged);
+  }
+}
+
+/**
+ * AI 決策完全一致保留（C-169/Q-12）：重新分析後，舊 AI 決策僅在
+ * 「位置（頁/章 pageNumber）＋正規化全文＋重複出現序號」三者全同時套回新區塊。
+ * - 同一 identity 在新舊兩邊出現次數不同＝歧義，整組不套（不猜哪一筆存活）。
+ * - 舊合併區塊（mergeChecked 且無單塊完全一致）需組成序列整組一致才重新合併攜帶；
+ *   組成被其他完全一致占用、或有多種組成方式（歧義）皆不套。
+ * - mergeChecked（AI 判定不合併）需配對的下一區塊亦完全一致才攜帶，否則留待補跑重判。
+ * - user 區塊不攜帶（user 修正走 overrides anchor 模糊比對，套用順序在其後並優先）。
+ * 未攜帶者維持新解析的未檢查狀態，由背景漸進補跑（Q-05 省額度：一致者不重打 AI）。
+ * 純函數：不修改輸入區塊。
+ */
+export function carryAiDecisionsExact(
+  oldBlocks: readonly TextBlock[],
+  newBlocks: readonly TextBlock[],
+): AiCarryResult {
+  const identityOf = (b: TextBlock): string =>
+    `${b.pageNumber ?? 0}|${normalizeBlockTextForExactMatch(b.text)}`;
+
+  const oldCounts = new Map<string, number>();
+  for (const b of oldBlocks) oldCounts.set(identityOf(b), (oldCounts.get(identityOf(b)) ?? 0) + 1);
+  const newCounts = new Map<string, number>();
+  for (const b of newBlocks) newCounts.set(identityOf(b), (newCounts.get(identityOf(b)) ?? 0) + 1);
+
+  // 新區塊 identity＋序號 -> index（序號為同 identity 內的出現序）
+  const newIndexByKey = new Map<string, number>();
+  {
+    const seen = new Map<string, number>();
+    newBlocks.forEach((b, idx) => {
+      const id = identityOf(b);
+      const occ = seen.get(id) ?? 0;
+      seen.set(id, occ + 1);
+      newIndexByKey.set(`${id}|${occ}`, idx);
+    });
+  }
+
+  const result: Array<TextBlock | null> = newBlocks.map((b) => ({ ...b }));
+  const claimedNew = new Set<number>();
+  const matchedOldToNew = new Map<number, number>();
+  let carriedCount = 0;
+  let mergedGroupCount = 0;
+  let droppedCount = 0;
+
+  // 階段 1：單塊完全一致（次數對等才不歧義）
+  {
+    const seen = new Map<string, number>();
+    oldBlocks.forEach((old, oldIdx) => {
+      const id = identityOf(old);
+      const occ = seen.get(id) ?? 0;
+      seen.set(id, occ + 1);
+      if (oldCounts.get(id) !== newCounts.get(id)) return;
+      const newIdx = newIndexByKey.get(`${id}|${occ}`);
+      if (newIdx === undefined || claimedNew.has(newIdx)) return;
+      claimedNew.add(newIdx);
+      matchedOldToNew.set(oldIdx, newIdx);
+    });
+  }
+
+  const nextNonNoiseIndex = (blocks: readonly TextBlock[], from: number): number => {
+    let i = from + 1;
+    while (i < blocks.length && blocks[i].skipped && blocks[i].role === 'noise') i++;
+    return i;
+  };
+
+  // 階段 2：單塊攜帶（mergeChecked 需配對下一塊亦完全一致）
+  for (const [oldIdx, newIdx] of matchedOldToNew) {
+    const old = oldBlocks[oldIdx];
+    if (old.roleSource === 'user' || !hasAiAsset(old)) continue;
+    let carryMerge = false;
+    if (old.mergeChecked) {
+      const oldNext = nextNonNoiseIndex(oldBlocks, oldIdx);
+      const newNext = nextNonNoiseIndex(newBlocks, newIdx);
+      carryMerge =
+        oldNext >= oldBlocks.length ||
+        matchedOldToNew.get(oldNext) === newNext;
+    }
+    applyCarriedAiDecision(result[newIdx]!, old, carryMerge);
+    carriedCount++;
+  }
+
+  // 階段 3：舊合併區塊整組一致（組成序列連續、join 後正規化全文全同、位置頁全同）
+  oldBlocks.forEach((old, oldIdx) => {
+    if (matchedOldToNew.has(oldIdx)) return;
+    if (old.roleSource === 'user' || !hasAiAsset(old)) return;
+    if (!old.mergeChecked) {
+      droppedCount++;
+      return;
+    }
+    const targetNorm = normalizeBlockTextForExactMatch(old.text);
+    const sequences: number[][] = [];
+    for (let start = 0; start < newBlocks.length; start++) {
+      if (claimedNew.has(start)) continue;
+      if ((newBlocks[start].pageNumber ?? 0) !== (old.pageNumber ?? 0)) continue;
+      let joined = newBlocks[start].text;
+      const seq = [start];
+      for (let end = start + 1; end < newBlocks.length && seq.length < 16; end++) {
+        if (claimedNew.has(end)) break;
+        // 組成序列頁碼須不遞減且相鄰（跨頁合併原判準）；無頁碼文件不做合併攜帶
+        const prevPage = newBlocks[end - 1].pageNumber;
+        const page = newBlocks[end].pageNumber;
+        if (prevPage === undefined || page === undefined) break;
+        if (page !== prevPage && page !== prevPage + 1) break;
+        joined = joinCrossPageText(joined, newBlocks[end].text);
+        seq.push(end);
+        const norm = normalizeBlockTextForExactMatch(joined);
+        if (norm === targetNorm) {
+          sequences.push([...seq]);
+          break;
+        }
+        if (norm.length > targetNorm.length) break;
+      }
+      if (sequences.length > 1) break;
+    }
+    if (sequences.length !== 1) {
+      // 0＝不一致、>1＝歧義：皆不套，組成區塊留待背景補跑重判合併
+      droppedCount++;
+      return;
+    }
+    const seq = sequences[0];
+    const first = result[seq[0]]!;
+    const mergedStyle = mergeStyleFingerprints(seq.map((i) => newBlocks[i].style));
+    const merged: TextBlock = {
+      ...first,
+      text: seq.reduce(
+        (acc, i, pos) => (pos === 0 ? newBlocks[i].text : joinCrossPageText(acc, newBlocks[i].text)),
+        '',
+      ),
+      ...(mergedStyle ? { style: mergedStyle } : {}),
+    };
+    // rawText：組成皆有 rawText 才以相同 join 規則重建（glyph 可逆性不丟）
+    if (seq.every((i) => newBlocks[i].rawText !== undefined)) {
+      merged.rawText = seq.reduce(
+        (acc, i, pos) =>
+          pos === 0 ? newBlocks[i].rawText! : joinCrossPageText(acc, newBlocks[i].rawText!),
+        '',
+      );
+      if (merged.rawText === merged.text) delete merged.rawText;
+    } else {
+      delete merged.rawText;
+    }
+    applyCarriedAiDecision(merged, old, true);
+    result[seq[0]] = merged;
+    for (const i of seq) claimedNew.add(i);
+    for (let k = 1; k < seq.length; k++) result[seq[k]] = null;
+    carriedCount++;
+    mergedGroupCount++;
+  });
+
+  return {
+    blocks: result.filter((b): b is TextBlock => b !== null),
+    carriedCount,
+    mergedGroupCount,
+    droppedCount,
+  };
+}
+
+/**
  * 套用 M3 AI 層次確認決策（含群組抽樣回填）：
  * - 100% 保留原有 TextBlock.text、ruleRole 與 ruleLevel
  * - 信心 >= LOW_CONFIDENCE_THRESHOLD 採納並標記 levelSource: 'ai'

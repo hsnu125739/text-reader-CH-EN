@@ -53,9 +53,12 @@ export function TocDrawer({
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const inertTargetsRef = useRef(inertTargets);
-  inertTargetsRef.current = inertTargets;
+  // ref 紀律（S5）：render 期不寫 ref，effect 同步最新 props
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    inertTargetsRef.current = inertTargets;
+  });
   const closeTimerRef = useRef<number | null>(null);
   const isClosingRef = useRef(false);
   const dragRef = useRef<{ id: number; startX: number; startY: number; active: boolean } | null>(

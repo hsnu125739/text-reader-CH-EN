@@ -16,23 +16,17 @@ import {
 import { parsePlainText } from '../parsers/txt';
 import {
   LOCAL_FILE_ADAPTERS,
-  epubAdapter,
   htmlAdapter,
   pasteAdapter,
-  type LocalNonPdfFormat,
-} from '../adapters/formats/non-pdf';
-import { assertNonEmptyText, softSizeWarning } from '../app/input-boundary';
+  type LocalFileInput,
+} from '../adapters/formats';
+import { assertNonEmptyText } from '../app/input-boundary';
 import { emitDegradationNotices, type NoticeSink } from '../app/notices';
 import { PipelineError } from '../domain/errors';
 import {
   buildSegmentMetasFromRanges,
-  buildStagedSegmentMetas,
   cacheRawBuffer,
   computeSha256Hex,
-  EPUB_STAGED_CHAR_BUDGET,
-  PDF_STAGED_CHUNK_PAGES,
-  PDF_STAGED_PAGE_THRESHOLD,
-  planEpubRanges,
 } from './staged-loader';
 import { detectBlockQualityFlags } from './confidence';
 import { detectDocumentFeatures } from './features';
@@ -156,7 +150,9 @@ export function assignBlockAnchors(blocks: TextBlock[]): TextBlock[] {
   const seen = new Map<string, number>();
   return blocks.map((block) => {
     const page = block.pageNumber ?? 0;
-    const norm = block.text.replace(/[\s\u00A0\u3000|]+/g, '').slice(0, 24);
+    // S6：anchor 以 rawText（glyphMap 套用前原文）為基準，重新分析重套 glyph 後
+    // anchor 不漂移，overrides／進度錨點比對基準前後一致。
+    const norm = (block.rawText ?? block.text).replace(/[\s\u00A0\u3000|]+/g, '').slice(0, 24);
     const baseKey = `${page}|${norm}`;
     const occ = seen.get(baseKey) ?? 0;
     seen.set(baseKey, occ + 1);
@@ -314,116 +310,91 @@ export async function parseLocalFile(
   onProgress?.({ stage: 'reading', message: `正在讀取 ${fileName}…` });
   const buffer = await readFileAsArrayBuffer(file);
 
-  let parsed: WebParseResult;
-  let meta: {
+  // S7：編排層對所有本機格式一視同仁——查 adapter registry、讀 capabilities
+  // 宣告（classifyTiming／supportsStagedLoad），不寫格式名分支（PDF 封裝內部除外）。
+  const format = EXTENSION_FORMATS[ext];
+  const adapter = format ? LOCAL_FILE_ADAPTERS[format] : undefined;
+  if (!format || !adapter) {
+    throw new PipelineError(
+      'UNSUPPORTED_FORMAT',
+      'probe',
+      `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
+    );
+  }
+  const allowStaged = options?.stagedLoading !== false;
+  const input: LocalFileInput = {
+    buffer,
+    fileName,
+    onProgress,
+    probeStaged: allowStaged,
+    category: options?.category,
+    pageCategories: options?.pageCategories,
+    perPageClassify: options?.perPageClassify,
+    matchTemplate: options?.matchTemplate,
+    classify: options?.classify,
+    classifyPages: options?.classifyPages,
+  };
+
+  const probe = await adapter.probe(input);
+  if (probe.softWarning) options?.onNotice?.(probe.softWarning);
+  const staged = probe.staged;
+  if (staged) {
+    onProgress?.({ stage: 'parsing', message: staged.message });
+  } else {
+    onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
+  }
+  const outcome = await adapter.extract(
+    staged
+      ? {
+          ...input,
+          range: staged.ranges[0],
+          // 長文件首段仍只跑一次整份分類；避免逐頁分類一開始連打整本書
+          perPageClassify: false,
+        }
+      : input
+  );
+  // 分類／儲存降級事實隨 extract 結果回傳（Q-04），編排層統一轉 notice
+  emitDegradationNotices(outcome.degradations ?? [], options?.onNotice);
+  const { degradations: _degradations, ...parsed } = outcome;
+
+  // 分類時機依 capabilities 宣告（Q-01）：pre-extract 格式已於 extract 內
+  // 經 ClassificationService 決策（含 specified／範本／逐頁），編排層只讀結果；
+  // post-extract 格式以 blocks 樣本呼叫同一服務。
+  const meta: {
     category: DocCategory;
     categorySource?: CategorySource;
     categoryConfidence?: number;
     templateId?: string;
-  } = { category: options?.category ?? 'prose', categorySource: 'default' };
-
-  let stagedFormat: 'pdf' | 'epub' | null = null;
-  let stagedTotalUnits = 0;
-  let stagedEpubRanges: Array<{ start: number; end: number }> | null = null;
-  const allowStaged = options?.stagedLoading !== false;
-
-  if (EXTENSION_FORMATS[ext] === 'pdf') {
-    // C-171 PDF 軟警告僅編排層介面（100MB 非阻斷提示），不改 pdf.ts 解析
-    const pdfWarning = softSizeWarning('pdf', buffer.byteLength);
-    if (pdfWarning) options?.onNotice?.(pdfWarning);
-    const { getPdfPageCount, parsePdfFile } = await import('../parsers/pdf');
-    const pageCount = allowStaged ? await getPdfPageCount(buffer) : 0;
-    if (allowStaged && pageCount > PDF_STAGED_PAGE_THRESHOLD) {
-      stagedFormat = 'pdf';
-      stagedTotalUnits = pageCount;
-      onProgress?.({
-        stage: 'parsing',
-        message: `長篇 PDF（共 ${pageCount} 頁），優先解析前 ${PDF_STAGED_CHUNK_PAGES} 頁…`,
-      });
-      parsed = await parsePdfFile(buffer, fileName, onProgress, {
-        ...options,
-        pageRange: { start: 1, end: Math.min(pageCount, PDF_STAGED_CHUNK_PAGES) },
-        // 長書階段 0 仍只跑一次整書分類；避免 perPageClassify 一開始連打整本書
-        perPageClassify: false,
-      });
-    } else {
-      onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
-      parsed = await parsePdfFile(buffer, fileName, onProgress, options);
-    }
-    meta = {
-      category: parsed.category ?? meta.category,
-      // Q-09：指定類別標 specified（pdf 封裝內部仍回 default，編排層補正，S7 接服務後移除）
-      categorySource:
-        options?.category && (parsed.categorySource ?? 'default') === 'default'
-          ? 'specified'
-          : (parsed.categorySource ?? 'default'),
-      categoryConfidence: parsed.categoryConfidence,
-      ...(parsed.templateId ? { templateId: parsed.templateId } : {}),
-    };
-  } else {
-    // S3 新編排：五非 PDF 格式走 adapter probe/extract/capabilities，舊分派 switch 已刪
-    const format = EXTENSION_FORMATS[ext] as LocalNonPdfFormat | undefined;
-    const adapter = format ? LOCAL_FILE_ADAPTERS[format] : undefined;
-    if (!format || !adapter) {
-      throw new PipelineError(
-        'UNSUPPORTED_FORMAT',
-        'probe',
-        `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
-      );
-    }
-    onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
-    if (format === 'epub') {
-      const probe = await epubAdapter.probe({
-        buffer,
-        fileName,
-        probeChapterCounts: allowStaged,
-      });
-      if (probe.softWarning) options?.onNotice?.(probe.softWarning);
-      const charCounts = probe.epubChapterCharCounts ?? [];
-      const epubRanges = allowStaged ? planEpubRanges(charCounts, EPUB_STAGED_CHAR_BUDGET) : [];
-      if (allowStaged && epubRanges.length > 1) {
-        stagedFormat = 'epub';
-        stagedTotalUnits = charCounts.length;
-        stagedEpubRanges = epubRanges;
-        const first = epubRanges[0];
-        onProgress?.({
-          stage: 'parsing',
-          message: `長篇 EPUB（共 ${charCounts.length} 章），優先解析第 ${first.start}–${first.end} 章…`,
-        });
-        parsed = await epubAdapter.extract({ buffer, fileName, onProgress, chapterRange: first });
-      } else {
-        parsed = await epubAdapter.extract({ buffer, fileName, onProgress });
-      }
-    } else {
-      const input = { buffer, fileName };
-      const probe = await adapter.probe(input);
-      if (probe.softWarning) options?.onNotice?.(probe.softWarning);
-      parsed = await adapter.extract(input);
-    }
-    // 分類時機 post-extract、樣本不變（Q-01）
-    meta = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
-  }
+  } =
+    adapter.capabilities.classifyTiming === 'pre-extract'
+      ? {
+          category: parsed.category ?? options?.category ?? 'prose',
+          categorySource: parsed.categorySource ?? 'default',
+          categoryConfidence: parsed.categoryConfidence,
+          ...(parsed.templateId ? { templateId: parsed.templateId } : {}),
+        }
+      : await resolveCategory(
+          sampleFromBlocks(parsed.blocks),
+          options,
+          parsed.fingerprintSignature
+        );
 
   onProgress?.({ stage: 'analyzing', message: '正在進行分句與語系分析…' });
   let record = finalizeDocument(parsed, meta, options?.mixedLangMode, defaultStageContext, options?.onNotice);
 
-  if (stagedFormat) {
+  if (staged) {
     const sourceSha256 = await computeSha256Hex(buffer);
     const stats = {
       blockCount: record.blocks.length,
       sentenceCount: record.sentences.length,
     };
-    const segments =
-      stagedFormat === 'epub' && stagedEpubRanges
-        ? buildSegmentMetasFromRanges('epub', stagedEpubRanges, stats)
-        : buildStagedSegmentMetas(stagedFormat, stagedTotalUnits, stats);
     record = {
       ...record,
-      segments,
+      segments: buildSegmentMetasFromRanges(format, staged.ranges, stats),
       totalSentencesCount: record.sentences.length,
       sourceSha256,
       sourceByteLength: buffer.byteLength,
-      sourceTotalUnits: stagedTotalUnits,
+      sourceTotalUnits: staged.totalUnits,
     };
     cacheRawBuffer(record.id, buffer);
   }
@@ -453,39 +424,34 @@ export async function loadPendingSegment(
   const category = doc.category ?? 'prose';
   const fileName = doc.sourceRef || `${doc.title}.${doc.sourceFormat}`;
 
-  let rawBlocks: TextBlock[];
-  let chunkSkippedImagePages: number[] = [];
-  let chunkLargeImagePages: number[] = [];
-  if (doc.sourceFormat === 'pdf') {
-    const { parsePdfFile } = await import('../parsers/pdf');
-    const parsed = await parsePdfFile(buffer, fileName, undefined, {
-      category,
-      ...(doc.pageCategories ? { pageCategories: doc.pageCategories } : {}),
-      ...(doc.detectedLayout === 'horizontal' || doc.detectedLayout === 'vertical'
-        ? { layoutDirection: doc.detectedLayout }
-        : {}),
-      ...(doc.styleState ? { priorStyleState: doc.styleState } : {}),
-      pageRange: { start, end },
-    });
-    rawBlocks = parsed.blocks;
-    if (parsed.skippedImagePages?.length) chunkSkippedImagePages = parsed.skippedImagePages;
-    if (parsed.largeImagePages?.length) chunkLargeImagePages = parsed.largeImagePages;
-  } else if (doc.sourceFormat === 'epub') {
-    const parsed = await epubAdapter.extract({
-      buffer,
-      fileName,
-      chapterRange: { start, end },
-    });
-    rawBlocks = structureBlocks(
-      parsed.blocks,
-      parsed.layoutHints,
-      category,
-      doc.pageCategories,
-      doc.styleState
-    ).blocks;
-  } else {
+  // S7：續載同樣查 registry——supportsStagedLoad 宣告可續載格式，
+  // structuredOutput 宣告產出是否已結構化，編排層不寫格式名分支。
+  const adapter = LOCAL_FILE_ADAPTERS[doc.sourceFormat];
+  if (!adapter || !adapter.capabilities.supportsStagedLoad) {
     throw new PipelineError('SEGMENT_UNSUPPORTED', 'segment', `目前不支援 ${doc.sourceFormat} 的分段續載。`);
   }
+  const parsed = await adapter.extract({
+    buffer,
+    fileName,
+    range: { start, end },
+    category,
+    ...(doc.pageCategories ? { pageCategories: doc.pageCategories } : {}),
+    ...(doc.detectedLayout === 'horizontal' || doc.detectedLayout === 'vertical'
+      ? { layoutDirection: doc.detectedLayout }
+      : {}),
+    ...(doc.styleState ? { priorStyleState: doc.styleState } : {}),
+  });
+  const rawBlocks: TextBlock[] = adapter.capabilities.structuredOutput
+    ? parsed.blocks
+    : structureBlocks(
+        parsed.blocks,
+        parsed.layoutHints,
+        category,
+        doc.pageCategories,
+        doc.styleState
+      ).blocks;
+  const chunkSkippedImagePages = parsed.skippedImagePages ?? [];
+  const chunkLargeImagePages = parsed.largeImagePages ?? [];
 
   const prevMaxOrder = doc.blocks.reduce((max, b) => Math.max(max, b.order), -1);
   const orderBase = Math.max(chunkIndex * 10_000, prevMaxOrder + 1);
@@ -680,6 +646,16 @@ export function rebuildDocument(
       | 'pageCategories'
       | 'pageCategoryConfidences'
       | 'glyphMap'
+      | 'glyphSuggestions'
+      | 'puaAutoPaused'
+      | 'puaBannerDismissedKey'
+      | 'progressAnchor'
+      | 'sourceRef'
+      | 'sourceSha256'
+      | 'sourceByteLength'
+      | 'sourceTotalUnits'
+      | 'fingerprintSignature'
+      | 'segments'
     >
   >,
   readingOptions?: Record<string, boolean | string>,
@@ -723,8 +699,13 @@ export function rebuildDocument(
     'aiPreviewCache',
     'aiAutoPaused',
     'glyphMap',
+    'glyphSuggestions',
+    'puaAutoPaused',
+    'puaBannerDismissedKey',
+    'progressAnchor',
     'previousSnapshot',
     'unmatchedOverrides',
+    'segments',
   ] as const) {
     if (patch && key in patch && patch[key] === undefined) {
       delete next[key];

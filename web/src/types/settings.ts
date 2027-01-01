@@ -76,3 +76,62 @@ export const DEFAULT_SETTINGS: UserSettings = {
   prefetchCount: 2,
   cacheLimitBytes: 209_715_200,
 };
+
+/**
+ * S5 settings 切片傳遞：組件只收到自己需要的欄位子集（架構書 §8.3），
+ * 切片物件由 App 以 useMemo 穩定 identity，無關設定變更不觸發重算。
+ * 整包替換改為 patch（Partial<UserSettings>）由 App 統一合併。
+ */
+export type ReaderSettingsSlice = Pick<
+  UserSettings,
+  | 'readingOptions'
+  | 'skipBibleCitations'
+  | 'ssmlEnabled'
+  | 'zhVoiceName'
+  | 'enVoiceName'
+  | 'zhDialogueVoiceName'
+  | 'enDialogueVoiceName'
+  | 'defaultTier'
+>;
+
+export type LibrarySettingsSlice = Pick<
+  UserSettings,
+  | 'theme'
+  | 'aiAssistEnabled'
+  | 'perPageClassify'
+  | 'saveSourceLocally'
+  | 'templateFingerprintEnabled'
+  | 'mixedLangMode'
+>;
+
+export type AppearanceSettingsSlice = Pick<
+  UserSettings,
+  'theme' | 'fontSizePx' | 'lineHeight'
+>;
+
+export type VoiceSettingsSlice = Pick<
+  UserSettings,
+  | 'zhVoiceName'
+  | 'enVoiceName'
+  | 'zhDialogueVoiceName'
+  | 'enDialogueVoiceName'
+  | 'mixedLangMode'
+>;
+
+export type AiSettingsSlice = Pick<
+  UserSettings,
+  'aiAssistEnabled' | 'perPageClassify'
+>;
+
+/** 設定 patch 入口型別：只傳變更欄位，App 合併後走既有 changeSettings 分類。 */
+export type SettingsPatch = Partial<UserSettings>;
+export type PatchSettings = (patch: SettingsPatch) => void;
+
+export type AdvancedSettingsSlice = Pick<
+  UserSettings,
+  | 'ssmlEnabled'
+  | 'readingOptions'
+  | 'prefetchCount'
+  | 'saveSourceLocally'
+  | 'templateFingerprintEnabled'
+>;

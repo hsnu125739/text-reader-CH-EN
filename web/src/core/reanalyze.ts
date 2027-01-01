@@ -29,6 +29,9 @@ import { buildDocStyleState } from './structure/hierarchy';
 import { detectPrimaryLang } from './sentences';
 import { computeSha256Hex } from './staged-loader';
 import { PipelineError } from '../domain/errors';
+import { carryAiDecisionsExact } from '../domain/ai-decisions';
+import { deriveProgressAnchor, resolveProgressAnchor } from '../domain/progress-anchor';
+import { applyGlyphMapToBlocks } from './pua';
 import type { NoticeSink } from '../app/notices';
 
 export { assignBlockAnchors };
@@ -108,6 +111,46 @@ export function recordUserOverride(
   return [...existing, merged];
 }
 
+function overrideFromUserBlock(block: TextBlock): BlockOverride | null {
+  if (block.roleSource !== 'user' && block.levelSource !== 'user') return null;
+  if (!block.anchor) return null;
+  return {
+    anchor: block.anchor,
+    ...(block.roleSource === 'user' ? { role: block.role, skipped: block.skipped } : {}),
+    ...(block.levelSource === 'user' && block.level !== undefined
+      ? { level: block.level }
+      : {}),
+  };
+}
+
+/**
+ * 目前文件的 user 修正清單：doc.overrides（持久化覆寫，含文字編輯）與
+ * 區塊上 roleSource/levelSource='user'（尚未進 overrides 者）依 anchor 聯集，
+ * overrides 欄位優先（文字編輯只存在於 overrides）。
+ * S6：重新分析與還原共用此聯集，區塊上的 user 修正不因未進 overrides 而遺失。
+ */
+export function collectUserCorrections(doc: DocumentRecord): BlockOverride[] {
+  const byAnchor = new Map<string, BlockOverride>();
+  for (const block of doc.blocks) {
+    const ov = overrideFromUserBlock(block);
+    if (ov) byAnchor.set(ov.anchor, ov);
+  }
+  for (const ov of doc.overrides ?? []) {
+    byAnchor.set(ov.anchor, { ...byAnchor.get(ov.anchor), ...ov });
+  }
+  return [...byAnchor.values()];
+}
+
+/** unmatched 佇列項目的人讀說明（UI 提示共用；文字編輯原文優先） */
+export function describeUnmatchedOverride(item: UnmatchedOverride): string {
+  const parts: string[] = [];
+  if (item.text !== undefined) parts.push(item.text);
+  if (item.role !== undefined) parts.push(`角色改為 ${item.role}`);
+  if (item.level !== undefined) parts.push(`層級改為 ${item.level}`);
+  if (item.skipped !== undefined) parts.push(item.skipped ? '設為跳過朗讀' : '設為朗讀');
+  return parts.join('；') || '手動修正';
+}
+
 function applyOverrideToBlock(block: TextBlock, ov: BlockOverride): void {
   if (ov.role !== undefined) {
     block.role = ov.role;
@@ -134,10 +177,12 @@ function applyOverrideToBlock(block: TextBlock, ov: BlockOverride): void {
 }
 
 /**
- * 將使用者覆寫套回重跑解析產生的新區塊：
- * - 精準 anchor 命中：完整轉移 role（標記 roleSource: 'user'）、skipped、text
- * - 同頁＋前 12 字前綴命中：轉移 role 與 skipped；文字編輯不靜默丟棄，改列入 unmatchedOverrides
- * - 完全未命中且含文字編輯：列入 unmatchedOverrides
+ * 將使用者覆寫套回重跑解析產生的新區塊（user 修正維持 anchor 模糊比對，Q-12）：
+ * - 精準 anchor 命中：完整轉移 role（標記 roleSource: 'user'）、level、skipped、text
+ * - 同頁＋前 12 字前綴命中：轉移 role / level / skipped；文字編輯不套（邊界已變），
+ *   未轉移的欄位進 unmatchedOverrides
+ * - 完全未命中：全欄位（role/level/skipped/text）進 unmatchedOverrides，不靜默丟失（S6/Q-17）
+ * level 僅能套在 heading/numbered 上；套不進去的 level 同樣進 unmatched。
  */
 export function applyOverridesToBlocks(
   newBlocks: TextBlock[],
@@ -158,6 +203,17 @@ export function applyOverridesToBlocks(
   const matchedOverrideIndices = new Set<number>();
   const unmatchedOverrides: UnmatchedOverride[] = [];
 
+  const pushUnmatched = (ov: BlockOverride, fields: Partial<UnmatchedOverride>): void => {
+    const { norm } = parseAnchorParts(ov.anchor);
+    unmatchedOverrides.push({
+      anchor: ov.anchor,
+      preview: norm || (fields.text ?? describeUnmatchedOverride({ anchor: ov.anchor, preview: '', ...fields })).slice(0, 24),
+      ...fields,
+    });
+  };
+  const levelDropped = (ov: BlockOverride, block: TextBlock): boolean =>
+    ov.level !== undefined && block.level !== ov.level;
+
   // 階段 1：精準 anchor 命中
   overrides.forEach((ov, ovIdx) => {
     const idx = anchorToIndex.get(ov.anchor);
@@ -169,9 +225,10 @@ export function applyOverridesToBlocks(
     if (ov.text !== undefined) {
       block.text = ov.text;
     }
+    if (levelDropped(ov, block)) pushUnmatched(ov, { level: ov.level });
   });
 
-  // 階段 2：區塊邊界合併／拆開時，依同頁＋正規化前 12 字前綴轉移 role / skipped
+  // 階段 2：區塊邊界合併／拆開時，依同頁＋正規化前 12 字前綴轉移 role / level / skipped
   overrides.forEach((ov, ovIdx) => {
     if (matchedOverrideIndices.has(ovIdx)) return;
     const { page, norm } = parseAnchorParts(ov.anchor);
@@ -197,23 +254,20 @@ export function applyOverridesToBlocks(
     if (matchedIdx >= 0) {
       usedIndices.add(matchedIdx);
       applyOverrideToBlock(result[matchedIdx], ov);
-      if (ov.text !== undefined) {
-        unmatchedOverrides.push({
-          anchor: ov.anchor,
-          preview: norm || ov.text.slice(0, 24),
-          text: ov.text,
-        });
-      }
+      const leftover: Partial<UnmatchedOverride> = {};
+      if (ov.text !== undefined) leftover.text = ov.text;
+      if (levelDropped(ov, result[matchedIdx])) leftover.level = ov.level;
+      if (Object.keys(leftover).length > 0) pushUnmatched(ov, leftover);
       return;
     }
 
-    if (ov.text !== undefined) {
-      unmatchedOverrides.push({
-        anchor: ov.anchor,
-        preview: norm || ov.text.slice(0, 24),
-        text: ov.text,
-      });
-    }
+    // 完全未命中：全欄位進 unmatched，不靜默丟失（S6/Q-17）
+    pushUnmatched(ov, {
+      ...(ov.role !== undefined ? { role: ov.role } : {}),
+      ...(ov.level !== undefined ? { level: ov.level } : {}),
+      ...(ov.skipped !== undefined ? { skipped: ov.skipped } : {}),
+      ...(ov.text !== undefined ? { text: ov.text } : {}),
+    });
   });
 
   return { blocks: result, unmatchedOverrides };
@@ -307,36 +361,117 @@ async function reparseFromSource(
   });
 }
 
+/** S6 資產保全報告：重新分析前後資產差異的可核對數字（DoD 證據與 UI 提示來源） */
+export interface ReanalyzeAssetReport {
+  /** 完全一致攜帶的 AI 決策數（C-169） */
+  aiCarriedCount: number;
+  /** 其中以合併整組一致攜帶者 */
+  aiMergedGroupCount: number;
+  /** 不一致／歧義未攜帶、留待背景補跑的 AI 決策數 */
+  aiDroppedCount: number;
+  /** 未能自動套回、進 unmatched 佇列的 user 修正數 */
+  unmatchedCount: number;
+}
+
+function pageCategoriesEqual(
+  a: Record<number, DocCategory> | undefined,
+  b: Record<number, DocCategory> | undefined,
+): boolean {
+  const aKeys = Object.keys(a ?? {});
+  const bKeys = Object.keys(b ?? {});
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((k) => a?.[Number(k)] === b?.[Number(k)]);
+}
+
 /**
- * 重新分析文件：
- * - 有原始檔（`source`）：完整重跑管線 ①～⑤（可重切版面與規則），以 anchor 轉移使用者覆寫，回傳 `mode: 'full'`。
- * - 無原始檔：退回階段 ③～⑤ 重套規則，回傳 `mode: 'rules_only'`。
- * 兩種路徑皆保留單層 `previousSnapshot` 供一鍵還原。
+ * 重新分析文件（S6 資產保全，Q-17）：
+ * - 有原始檔（`source`）：完整重跑管線 ①～⑤（可重切版面與規則），回傳 `mode: 'full'`。
+ *   資產全保留：glyphMap（重新套用）/glyphSuggestions/puaAutoPaused/puaBannerDismissedKey、
+ *   ai 狀態（aiCleaned 依攜帶結果、aiAutoRan/aiAutoPaused/aiPreviewCache）、
+ *   sourceSha256/sourceByteLength/sourceTotalUnits/sourceRef/fingerprintSignature、
+ *   進度語意錨點、overrides 聯集；AI 決策依 C-169 完全一致攜帶，不一致留待背景補跑；
+ *   categorySource='user'/'specified' 不被重解析覆蓋（以原類別重解析、不重跑分類）；
+ *   overrides 未命中全進 unmatchedOverrides。
+ * - 無原始檔：退回階段 ③～⑤ 重套規則，回傳 `mode: 'rules_only'`（資產同樣保留，
+ *   類別變更時 aiPreviewCache 依 category 分鍵保留、aiAutoPaused 為使用者偏好保留）。
+ * 兩種路徑皆先完整計算、保留單層 `previousSnapshot`，由呼叫端單一交易寫入
+ * （saveDocument 摘要＋完整文件同交易）；計算失敗拋錯、原文件不動。
  */
 export async function reanalyzeDocument(
   doc: DocumentRecord,
   source: SourceBlobRecord | undefined,
   options: ReanalyzeOptions
-): Promise<{ doc: DocumentRecord; mode: 'full' | 'rules_only' }> {
+): Promise<{ doc: DocumentRecord; mode: 'full' | 'rules_only'; assets: ReanalyzeAssetReport }> {
   const now = new Date().toISOString();
   const previousSnapshot: NonNullable<DocumentRecord['previousSnapshot']> = {
     blocks: doc.blocks,
     category: doc.category,
+    ...(doc.categorySource ? { categorySource: doc.categorySource } : {}),
+    ...(doc.categoryConfidence !== undefined
+      ? { categoryConfidence: doc.categoryConfidence }
+      : {}),
     ...(doc.pageCategories ? { pageCategories: doc.pageCategories } : {}),
+    ...(doc.pageCategoryConfidences
+      ? { pageCategoryConfidences: doc.pageCategoryConfidences }
+      : {}),
     savedAt: now,
   };
+  const corrections = collectUserCorrections(doc);
+  const progressAnchor = doc.progressAnchor ?? deriveProgressAnchor(doc, doc.lastSentenceIndex);
 
   if (source) {
-    const reparsed = await reparseFromSource(doc, source, options);
-    const { blocks: mergedBlocks, unmatchedOverrides } = applyOverridesToBlocks(
-      reparsed.blocks,
-      doc.overrides ?? []
+    // categorySource user/specified 受保護：以原類別重解析，不讓重分類覆蓋（§6.3）
+    const protectedCategory =
+      !options.category &&
+      (doc.categorySource === 'user' || doc.categorySource === 'specified')
+        ? (doc.category ?? 'prose')
+        : undefined;
+    const reparsed = await reparseFromSource(
+      doc,
+      source,
+      protectedCategory ? { ...options, category: protectedCategory } : options,
     );
 
-    const finalCategory = options.category ?? reparsed.category ?? 'prose';
-    const categorySource = options.category ? 'user' : (reparsed.categorySource ?? 'default');
-    const categoryConfidence = options.category ? undefined : reparsed.categoryConfidence;
-    const templateId = options.category ? undefined : reparsed.analysis?.templateId;
+    const finalCategory = options.category ?? protectedCategory ?? reparsed.category ?? 'prose';
+    const categorySource = options.category
+      ? 'user'
+      : protectedCategory
+        ? doc.categorySource!
+        : (reparsed.categorySource ?? 'default');
+    const categoryConfidence =
+      options.category || protectedCategory ? undefined : reparsed.categoryConfidence;
+    const templateId =
+      options.category || protectedCategory ? undefined : reparsed.analysis?.templateId;
+    const pageCategories =
+      options.category || protectedCategory ? undefined : reparsed.pageCategories;
+    const pageCategoryConfidences =
+      options.category || protectedCategory ? undefined : reparsed.pageCategoryConfidences;
+
+    // glyph 資產重新套用（anchor 以 rawText 為基準，套用後不漂移）
+    const glyphBlocks =
+      doc.glyphMap && Object.keys(doc.glyphMap).length > 0
+        ? applyGlyphMapToBlocks(reparsed.blocks, doc.glyphMap)
+        : reparsed.blocks;
+
+    // AI 決策完全一致攜帶（C-169）；類別（含逐頁）改變時決策語境已變，不攜帶、留待補跑
+    const categoryUnchanged =
+      finalCategory === (doc.category ?? 'prose') &&
+      pageCategoriesEqual(pageCategories, doc.pageCategories);
+    const carry = categoryUnchanged
+      ? carryAiDecisionsExact(doc.blocks, glyphBlocks)
+      : { blocks: glyphBlocks, carriedCount: 0, mergedGroupCount: 0, droppedCount: 0 };
+
+    const { blocks: mergedBlocks, unmatchedOverrides } = applyOverridesToBlocks(
+      carry.blocks,
+      corrections,
+    );
+
+    const fingerprintSignature = reparsed.fingerprintSignature ?? doc.fingerprintSignature;
+    const sourceRef = doc.sourceRef ?? reparsed.sourceRef;
+    const sourceSha256 = source.sha256 ?? doc.sourceSha256;
+    const sourceByteLength = source.byteLength ?? doc.sourceByteLength;
+    const sourceTotalUnits = doc.sourceTotalUnits ?? reparsed.sourceTotalUnits;
+
     const nextDoc = rebuildDocument(
       { ...reparsed, lastSentenceIndex: doc.lastSentenceIndex },
       mergedBlocks,
@@ -349,17 +484,35 @@ export async function reanalyzeDocument(
         category: finalCategory,
         categorySource,
         categoryConfidence,
-        pageCategories: options.category ? undefined : reparsed.pageCategories,
-        pageCategoryConfidences: options.category ? undefined : reparsed.pageCategoryConfidences,
+        pageCategories,
+        pageCategoryConfidences,
         analysis: {
           pipelineVersion: CURRENT_PIPELINE_VERSION,
           categorySource,
           ...(categoryConfidence !== undefined ? { categoryConfidence } : {}),
           ...(templateId ? { templateId } : {}),
         },
-        ...(doc.overrides?.length ? { overrides: doc.overrides } : {}),
+        ...(corrections.length ? { overrides: corrections } : {}),
         unmatchedOverrides: unmatchedOverrides.length > 0 ? unmatchedOverrides : undefined,
+        // ── S6 資產保留清單（§6.3）──
+        ...(doc.glyphMap ? { glyphMap: doc.glyphMap } : {}),
+        ...(doc.glyphSuggestions ? { glyphSuggestions: doc.glyphSuggestions } : {}),
+        ...(doc.puaAutoPaused !== undefined ? { puaAutoPaused: doc.puaAutoPaused } : {}),
+        ...(doc.puaBannerDismissedKey
+          ? { puaBannerDismissedKey: doc.puaBannerDismissedKey }
+          : {}),
+        aiCleaned: carry.carriedCount > 0,
         ...(doc.aiAutoRan !== undefined ? { aiAutoRan: doc.aiAutoRan } : {}),
+        ...(doc.aiAutoPaused !== undefined ? { aiAutoPaused: doc.aiAutoPaused } : {}),
+        ...(doc.aiPreviewCache ? { aiPreviewCache: doc.aiPreviewCache } : {}),
+        ...(sourceRef ? { sourceRef } : {}),
+        ...(sourceSha256 ? { sourceSha256 } : {}),
+        ...(sourceByteLength !== undefined ? { sourceByteLength } : {}),
+        ...(sourceTotalUnits !== undefined ? { sourceTotalUnits } : {}),
+        ...(fingerprintSignature ? { fingerprintSignature } : {}),
+        ...(progressAnchor ? { progressAnchor } : {}),
+        // full 重解析已解析全文，分段 pending 狀態消滅
+        segments: undefined,
         styleState: buildDocStyleState(mergedBlocks),
         previousSnapshot,
       },
@@ -367,8 +520,23 @@ export async function reanalyzeDocument(
     );
     nextDoc.id = doc.id;
     nextDoc.updatedAt = now;
+    // 進度以語意錨點在新句子中重新定位，index 僅快取（C-165）
+    nextDoc.lastSentenceIndex = resolveProgressAnchor(
+      nextDoc,
+      progressAnchor,
+      doc.lastSentenceIndex,
+    );
 
-    return { doc: nextDoc, mode: 'full' };
+    return {
+      doc: nextDoc,
+      mode: 'full',
+      assets: {
+        aiCarriedCount: carry.carriedCount,
+        aiMergedGroupCount: carry.mergedGroupCount,
+        aiDroppedCount: carry.droppedCount,
+        unmatchedCount: unmatchedOverrides.length,
+      },
+    };
   }
 
   // 無原始檔：退回階段 ③～⑤ 重套規則（單次 rebuildDocument）
@@ -386,7 +554,7 @@ export async function reanalyzeDocument(
     ? restructureBlocksForCategory(baseBlocks, options.category, undefined, options.onNotice)
     : restructureBlocksForCategory(baseBlocks, finalCategory, doc.pageCategories, options.onNotice);
   const ruled = rawRuled.every((b) => b.anchor) ? rawRuled : assignBlockAnchors(rawRuled);
-  const { blocks: mergedBlocks } = applyOverridesToBlocks(ruled, doc.overrides ?? []);
+  const { blocks: mergedBlocks, unmatchedOverrides } = applyOverridesToBlocks(ruled, corrections);
   const categorySource = options.category
     ? 'user'
     : (doc.categorySource ?? doc.analysis?.categorySource ?? 'default');
@@ -401,8 +569,12 @@ export async function reanalyzeDocument(
       categoryConfidence,
       pageCategories: options.category ? undefined : doc.pageCategories,
       pageCategoryConfidences: options.category ? undefined : doc.pageCategoryConfidences,
-      ...(categoryChanged ? { aiPreviewCache: undefined, aiAutoPaused: undefined } : {}),
-      unmatchedOverrides: undefined,
+      // S6：aiPreviewCache 依 category 分鍵、aiAutoPaused 為使用者偏好，類別變更皆保留；
+      // aiCleaned 則隨 aiChecked 清除而歸零，待背景補跑後重新標記。
+      ...(categoryChanged ? { aiCleaned: false } : {}),
+      ...(corrections.length ? { overrides: corrections } : {}),
+      unmatchedOverrides: unmatchedOverrides.length > 0 ? unmatchedOverrides : undefined,
+      ...(progressAnchor ? { progressAnchor } : {}),
       analysis: {
         pipelineVersion: CURRENT_PIPELINE_VERSION,
         categorySource,
@@ -414,12 +586,27 @@ export async function reanalyzeDocument(
     options.readingOptions
   );
   nextDoc.updatedAt = now;
+  nextDoc.lastSentenceIndex = resolveProgressAnchor(
+    nextDoc,
+    progressAnchor,
+    doc.lastSentenceIndex,
+  );
 
-  return { doc: nextDoc, mode: 'rules_only' };
+  return {
+    doc: nextDoc,
+    mode: 'rules_only',
+    assets: {
+      aiCarriedCount: 0,
+      aiMergedGroupCount: 0,
+      aiDroppedCount: 0,
+      unmatchedCount: unmatchedOverrides.length,
+    },
+  };
 }
 
 /**
  * 還原至最近一次重新分析前保留的 `previousSnapshot`（並重建句子與特徵）。
+ * S6：類別來源／信心度／逐頁分類一併還原；進度錨點在還原後句子中重新定位。
  */
 export function restorePreviousSnapshot(
   doc: DocumentRecord,
@@ -430,21 +617,31 @@ export function restorePreviousSnapshot(
   if (!snap) return doc;
 
   const category = snap.category ?? doc.category ?? 'prose';
+  const categorySource = snap.categorySource ?? doc.categorySource;
   const blocks = snap.blocks.every((b) => b.anchor)
     ? snap.blocks
     : assignBlockAnchors(snap.blocks);
-  return rebuildDocument(
+  const restored = rebuildDocument(
     doc,
     blocks,
     mixedLangMode,
     {
       category,
+      ...(categorySource ? { categorySource } : {}),
+      categoryConfidence: snap.categoryConfidence,
       primaryLang: detectPrimaryLang(blocks),
       pageCategories: snap.pageCategories,
+      pageCategoryConfidences: snap.pageCategoryConfidences,
       styleState: buildDocStyleState(blocks),
       previousSnapshot: undefined,
       unmatchedOverrides: undefined,
     },
     readingOptions
   );
+  restored.lastSentenceIndex = resolveProgressAnchor(
+    restored,
+    doc.progressAnchor,
+    doc.lastSentenceIndex,
+  );
+  return restored;
 }

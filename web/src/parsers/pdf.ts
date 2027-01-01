@@ -3601,8 +3601,9 @@ export async function parsePdfFile(
       }
     };
 
+    // Q-03（S7 唯一觸碰行）：長 PDF 首段（rangeStart===1）亦可比對範本；續載段不比對
     const matchedTemplate =
-      !isRanged && !options?.category && !pageCategories && options?.matchTemplate
+      (!isRanged || rangeStart === 1) && !options?.category && !pageCategories && options?.matchTemplate
         ? options.matchTemplate(fingerprintSignature)
         : null;
 

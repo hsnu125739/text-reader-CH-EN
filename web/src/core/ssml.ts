@@ -11,7 +11,6 @@ import type {
 import {
   LexiconEntry,
 } from '../types/storage';
-import { getEffectiveCategory } from './rule-registry';
 import {
   buildRoleSsmlNodes,
   DEFAULT_PROSODY_BY_ROLE,
@@ -148,42 +147,113 @@ export function buildSpeakingPayload(
 }
 
 /**
+ * S5 memo 化（架構書 §14）：docCtx／profile／逐句結果以
+ * 文件物件＋settings 物件＋lexicon 物件為 key 快取（WeakMap，文件釋放即回收），
+ * 消除每句 O(blocks) 的 getDocOptionContext／blocks.find。
+ * 前提：文件與設定皆不可變更新（全 App 既有紀律）；新物件即新 key，不會讀到舊值。
+ */
+type PrepareDoc = Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks' | 'features'> &
+  Partial<Pick<DocumentRecord, 'sentences'>>;
+type PrepareSettings = Pick<
+  UserSettings,
+  'ssmlEnabled' | 'zhVoiceName' | 'enVoiceName' | 'defaultTier'
+> &
+  Partial<
+    Pick<
+      UserSettings,
+      'skipBibleCitations' | 'readingOptions' | 'zhDialogueVoiceName' | 'enDialogueVoiceName'
+    >
+  >;
+
+interface PrepareDocMeta {
+  docCtx: ReturnType<typeof getDocOptionContext>;
+  blockById: Map<string, DocumentRecord['blocks'][number]>;
+  sentencePosById: Map<string, number>;
+}
+
+const EMPTY_LEXICON: readonly LexiconEntry[] = [];
+const docMetaCache = new WeakMap<object, PrepareDocMeta>();
+const resultCache = new WeakMap<
+  object,
+  WeakMap<object, WeakMap<object, Map<string, PreparedSentenceSpeech | null>>>
+>();
+
+function getDocMeta(doc: PrepareDoc): PrepareDocMeta {
+  let meta = docMetaCache.get(doc);
+  if (!meta) {
+    meta = {
+      docCtx: getDocOptionContext(doc),
+      blockById: new Map(doc.blocks.map((b) => [b.id, b])),
+      sentencePosById: new Map((doc.sentences ?? []).map((s, i) => [s.id, i])),
+    };
+    docMetaCache.set(doc, meta);
+  }
+  return meta;
+}
+
+/**
  * 單一朗讀準備入口：判定有效類別、解析朗讀政策與發音詞典、標註與渲染朗讀稿、
  * 透過型別化 SSML 建構器組裝內容與快取鍵輸入。不可朗讀時回傳 null。
  */
 export function prepareSentenceSpeech(
-  doc: Pick<DocumentRecord, 'category' | 'pageCategories' | 'blocks' | 'features'> &
-    Partial<Pick<DocumentRecord, 'sentences'>>,
+  doc: PrepareDoc,
   sentence: SentenceItem,
-  settings: Pick<
-    UserSettings,
-    'ssmlEnabled' | 'zhVoiceName' | 'enVoiceName' | 'defaultTier'
-  > &
-    Partial<
-      Pick<
-        UserSettings,
-        'skipBibleCitations' | 'readingOptions' | 'zhDialogueVoiceName' | 'enDialogueVoiceName'
-      >
-    >,
+  settings: PrepareSettings,
   userLexicon?: readonly LexiconEntry[]
 ): PreparedSentenceSpeech | null {
-  const category = getEffectiveCategory(doc, sentence.blockId);
-  const docCtx = getDocOptionContext(doc);
-  const profile = resolveReadingProfile(category, settings, docCtx.features, userLexicon);
+  const lexiconKey = userLexicon ?? EMPTY_LEXICON;
+  let bySettings = resultCache.get(doc);
+  if (!bySettings) {
+    bySettings = new WeakMap();
+    resultCache.set(doc, bySettings);
+  }
+  let byLexicon = bySettings.get(settings);
+  if (!byLexicon) {
+    byLexicon = new WeakMap();
+    bySettings.set(settings, byLexicon);
+  }
+  let bySentence = byLexicon.get(lexiconKey);
+  if (!bySentence) {
+    bySentence = new Map();
+    byLexicon.set(lexiconKey, bySentence);
+  }
+  // 快取鍵含句子內容指紋：同 id 但內容不同的句子物件（測試/重建）不誤命中
+  const sentenceKey = JSON.stringify([
+    sentence.id,
+    sentence.blockId,
+    sentence.text,
+    sentence.lang,
+    sentence.role,
+    sentence.level ?? null,
+    sentence.isBlockEnd,
+    sentence.sceneBreakAfter ?? false,
+    sentence.numbering ?? null,
+  ]);
+  const cached = bySentence.get(sentenceKey);
+  if (cached !== undefined) return cached;
+
+  const meta = getDocMeta(doc);
+  // 與 getEffectiveCategory 等價，但以 blockById 索引取代每句 blocks.find
+  const fallback = doc.category ?? 'prose';
+  let category = fallback;
+  if (doc.pageCategories && sentence.blockId) {
+    const pageNumber = meta.blockById.get(sentence.blockId)?.pageNumber;
+    if (pageNumber !== undefined) category = doc.pageCategories[pageNumber] ?? fallback;
+  }
+  const profile = resolveReadingProfile(category, settings, meta.docCtx.features, userLexicon);
   const voiceName = resolveSentenceVoiceName(sentence, profile, settings);
   const tier = inferVoiceTier(voiceName, settings.defaultTier);
 
   let slidePageNumber: number | undefined;
   let isSlidePageStart = false;
   if (profile.category === 'slides' && profile.announceSlidePage) {
-    const currBlock = doc.blocks.find((b) => b.id === sentence.blockId);
-    slidePageNumber = currBlock?.pageNumber;
+    slidePageNumber = meta.blockById.get(sentence.blockId)?.pageNumber;
     if (slidePageNumber !== undefined && doc.sentences) {
-      const idx = doc.sentences.findIndex((s) => s.id === sentence.id);
+      const idx = meta.sentencePosById.get(sentence.id);
       if (idx === 0) {
         isSlidePageStart = true;
-      } else if (idx > 0) {
-        const prevBlock = doc.blocks.find((b) => b.id === doc.sentences![idx - 1].blockId);
+      } else if (idx !== undefined && idx > 0) {
+        const prevBlock = meta.blockById.get(doc.sentences[idx - 1].blockId);
         isSlidePageStart = prevBlock?.pageNumber !== slidePageNumber;
       }
     }
@@ -196,30 +266,30 @@ export function prepareSentenceSpeech(
     slidePageNumber,
     isSlidePageStart,
   });
-  if (!rendered.spoken) return null;
-
-  const content = settings.ssmlEnabled
-    ? serializeSsml(
-        rendered.ssmlNodes ??
-          buildRoleSsmlNodes(
-            rendered.spoken,
-            getProsodyForSentence(profile.prosody, sentence.role, sentence.level),
-            sentence.isBlockEnd
-          ),
-        tier
-      )
-    : rendered.spoken;
-  const payload: SpeakingPayload = {
-    inputType: settings.ssmlEnabled ? 'ssml' : 'text',
-    content,
-    languageCode,
-  };
-  if (!payload.content) return null;
-
-  return {
-    ...payload,
-    voiceName,
-    tier,
-    cacheKeyInput: `${voiceName}|${settings.ssmlEnabled}|${payload.content}`,
-  };
+  let result: PreparedSentenceSpeech | null = null;
+  if (rendered.spoken) {
+    const content = settings.ssmlEnabled
+      ? serializeSsml(
+          rendered.ssmlNodes ??
+            buildRoleSsmlNodes(
+              rendered.spoken,
+              getProsodyForSentence(profile.prosody, sentence.role, sentence.level),
+              sentence.isBlockEnd
+            ),
+          tier
+        )
+      : rendered.spoken;
+    if (content) {
+      result = {
+        inputType: settings.ssmlEnabled ? 'ssml' : 'text',
+        content,
+        languageCode,
+        voiceName,
+        tier,
+        cacheKeyInput: `${voiceName}|${settings.ssmlEnabled}|${content}`,
+      };
+    }
+  }
+  bySentence.set(sentenceKey, result);
+  return result;
 }

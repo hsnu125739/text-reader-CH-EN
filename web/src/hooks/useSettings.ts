@@ -3,7 +3,7 @@
  * 設定只補缺省的遷移紀律在 db 層（fillSettingsDefaults）；此 hook 只持有
  * 狀態＋ref 鏡像＋落盤，並提供「哪些變更需要重建目前文件句子」的純判斷。
  */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { saveSettings } from '../adapters/db';
 import { resolveRolePolicy } from '../core/speech';
 import { DEFAULT_SETTINGS, type UserSettings } from '../types/settings';
@@ -38,7 +38,10 @@ export function classifySettingsChange(
 export function useSettings(persist: (settings: UserSettings) => Promise<unknown> = saveSettings) {
   const [settings, setSettingsState] = useState<UserSettings>(DEFAULT_SETTINGS);
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+  // ref 紀律（S5）：render 期不寫 ref；變更入口同步寫入、effect 兜底同步
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   /** 初始化載入（不落盤） */
   const hydrateSettings = useCallback((loaded: UserSettings) => {
