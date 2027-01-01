@@ -210,10 +210,17 @@ export interface BlockOverride {
   text?: string;
 }
 
+/**
+ * 重新分析／還原後未能自動套回的使用者修正（S6/Q-17：全欄位進佇列，不靜默丟失）。
+ * text 僅文字編輯有值；role/level/skipped 為非文字修正原樣保留，供 UI 提示與日後手動套回。
+ */
 export interface UnmatchedOverride {
   anchor: string;
   preview: string;
-  text: string;
+  text?: string;
+  role?: BlockRole;
+  level?: number;
+  skipped?: boolean;
 }
 
 export interface PuaGlyphSuggestion {
@@ -361,7 +368,11 @@ export interface DocumentRecord {
   previousSnapshot?: {
     blocks: TextBlock[];
     category?: DocCategory;
+    /** S6：還原時類別來源一併還原（user/specified 不被還原動作洗掉） */
+    categorySource?: CategorySource;
+    categoryConfidence?: number;
     pageCategories?: Record<number, DocCategory>;
+    pageCategoryConfidences?: Record<number, number>;
     savedAt: string;
   };
   primaryLang: SentenceLang;

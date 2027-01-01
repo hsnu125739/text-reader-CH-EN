@@ -1,31 +1,27 @@
-import { useRef, useState, type DragEvent, type FormEvent } from 'react';
+/**
+ * 書架畫面（S5）：只收集匯入意圖並轉發（編排在 app/import-document），
+ * busy 雙軌改 useAsyncTask（同步防重入＋取消，拖放 busy 時第二次匯入被擋）。
+ * a11y：匯入 tabs 補 tabpanel 與方向鍵流程（P29）。
+ */
+import { useId, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   CURRENT_PIPELINE_VERSION,
   DOC_CATEGORY_LABELS,
   type DocumentRecord,
-  type FingerprintSignature,
   type ImportProgress,
   type SourceFormat,
-  type TemplateFingerprintRecord,
 } from '@reader/shared';
-import {
-  type MixedLangMode,
-} from '../types/settings';
-import { classifyDocument, classifyDocumentPages, fetchUrl } from '../api/client';
-import {
-  parseFetchedHtmlAsync,
-  parseLocalFile,
-  parsePastedTextAsync,
-  type DocumentClassifier,
-  type DocumentPagesClassifier,
-} from '../core/pipeline';
+import type { ImportIntent, RawSourceInput } from '../app/import-document';
 import { getDistinctDocCategories } from '../core/rule-registry';
-import { matchTemplate } from '../core/templates';
 import type { DocumentSummary } from '../domain/types';
-import type { PipelineNotice } from '../app/notices';
 import { friendlyErrorMessage } from '../domain/errors';
+import { useAsyncTask } from '../hooks/useAsyncTask';
+import { useTabListKeyboard } from '../hooks/useTabListKeyboard';
+import type { LibrarySettingsSlice } from '../types/settings';
 import { Dialog } from './Dialog';
 import { IconMoon, IconPlus, IconSettings, IconSun, IconTrash } from './icons';
+
+export type { RawSourceInput };
 
 const FORMAT_LABELS: Record<SourceFormat, string> = {
   txt: 'TXT',
@@ -46,32 +42,31 @@ const LAYOUT_LABELS = {
 
 type ImportTab = 'paste' | 'file' | 'url';
 
-export interface RawSourceInput {
-  format: SourceFormat;
-  data: Blob | string;
-  fileName?: string;
-  sourceRef?: string;
-  mimeType?: string;
+const IMPORT_TABS: Array<{ value: ImportTab; label: string }> = [
+  { value: 'paste', label: '貼上文字' },
+  { value: 'file', label: '檔案匯入' },
+  { value: 'url', label: '公開連結' },
+];
+
+export interface LibraryActions {
+  onToggleTheme: () => void;
+  onOpenSettings: () => void;
+  onOpenDoc: (doc: DocumentSummary | DocumentRecord) => void | Promise<void>;
+  /** 匯入意圖執行（App 組裝 use case＋存檔），回傳已存文件 */
+  onImport: (
+    intent: ImportIntent,
+    onProgress: (progress: ImportProgress) => void,
+    signal: AbortSignal,
+  ) => Promise<DocumentRecord>;
+  onReanalyzeDoc: (doc: DocumentSummary) => Promise<void>;
+  onDeleteDoc: (id: string) => Promise<void>;
 }
 
 interface LibraryViewProps {
   docs: DocumentSummary[];
-  templates: TemplateFingerprintRecord[];
   cachedDocIds: Set<string>;
-  theme: 'paper' | 'dark';
-  aiAssistEnabled: boolean;
-  perPageClassify: boolean;
-  saveSourceLocally: boolean;
-  templateFingerprintEnabled: boolean;
-  mixedLangMode: MixedLangMode;
-  onToggleTheme: () => void;
-  onOpenSettings: () => void;
-  onOpenDoc: (doc: DocumentSummary | DocumentRecord) => void | Promise<void>;
-  onImportComplete: (doc: DocumentRecord, rawSource?: RawSourceInput) => Promise<DocumentRecord>;
-  onReanalyzeDoc: (doc: DocumentSummary) => Promise<void>;
-  onDeleteDoc: (id: string) => Promise<void>;
-  /** 非阻斷提示（C-167 分類降級／D-04 規則跳過／C-171 軟警告） */
-  onNotice?: (notice: PipelineNotice) => void;
+  settings: LibrarySettingsSlice;
+  actions: LibraryActions;
 }
 
 function formatRemaining(doc: DocumentSummary): string {
@@ -88,164 +83,94 @@ function formatRemaining(doc: DocumentSummary): string {
   return `剩餘約 ${h} 小時 ${m} 分`;
 }
 
-export function LibraryView({
-  docs,
-  templates,
-  cachedDocIds,
-  theme,
-  aiAssistEnabled,
-  perPageClassify,
-  saveSourceLocally,
-  templateFingerprintEnabled,
-  mixedLangMode,
-  onToggleTheme,
-  onOpenSettings,
-  onOpenDoc,
-  onImportComplete,
-  onReanalyzeDoc,
-  onDeleteDoc,
-  onNotice,
-}: LibraryViewProps) {
+export function LibraryView({ docs, cachedDocIds, settings, actions }: LibraryViewProps) {
+  const { theme, saveSourceLocally } = settings;
+  const { onToggleTheme, onOpenSettings, onOpenDoc, onReanalyzeDoc, onDeleteDoc } = actions;
   const [importOpen, setImportOpen] = useState(false);
   const [tab, setTab] = useState<ImportTab>('paste');
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [dragging, setDragging] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentSummary | null>(null);
   const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  function resetImportState() {
-    setError(null);
-    setProgress(null);
-    setBusy(false);
-  }
+  const tabPanelId = useId();
+  const importTask = useAsyncTask();
+  const busy = importTask.busy;
 
   function openImport() {
-    resetImportState();
+    setError(null);
+    setProgress(null);
     setImportOpen(true);
   }
 
-  async function finalizeImport(doc: DocumentRecord, rawSource?: RawSourceInput) {
-    const savedDoc = await onImportComplete(doc, rawSource);
-    setPasteTitle('');
-    setPasteText('');
-    setUrlInput('');
-    setImportOpen(false);
-    resetImportState();
-    onOpenDoc(savedDoc);
+  const ERROR_FALLBACK: Record<ImportIntent['kind'], string> = {
+    paste: '文字解析失敗，請確認內容後再試。',
+    file: '檔案解析失敗，請確認檔案後再試。',
+    url: '連結匯入失敗，請確認連結後再試。',
+  };
+
+  /** 匯入意圖轉發：useAsyncTask 同步防重入（busy 時拖放／連點不觸發第二次） */
+  function submitImport(intent: ImportIntent) {
+    void importTask.run(async (signal) => {
+      setError(null);
+      try {
+        const savedDoc = await actions.onImport(intent, setProgress, signal);
+        if (signal.aborted) return;
+        setPasteTitle('');
+        setPasteText('');
+        setUrlInput('');
+        setImportOpen(false);
+        setProgress(null);
+        onOpenDoc(savedDoc);
+      } catch (err) {
+        if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          setProgress(null);
+          return;
+        }
+        setError(friendlyErrorMessage(err, ERROR_FALLBACK[intent.kind]));
+        setProgress(null);
+      }
+    });
   }
 
-  const classifier: DocumentClassifier | undefined = aiAssistEnabled
-    ? classifyDocument
-    : undefined;
-
-  // 即使未開啟逐頁分類，仍提供 classifyPages 供低信心多頁 PDF 自適應升級
-  const pageClassifier: DocumentPagesClassifier | undefined = aiAssistEnabled
-    ? classifyDocumentPages
-    : undefined;
-
-  const templateMatcher = templateFingerprintEnabled
-    ? (cand: FingerprintSignature) =>
-        matchTemplate(cand, templates)
-    : undefined;
-
-  async function handlePasteSubmit(e: FormEvent) {
+  function handlePasteSubmit(e: FormEvent) {
     e.preventDefault();
     if (!pasteText.trim()) {
       setError('請貼上要朗讀的文字內容');
       return;
     }
-    setBusy(true);
-    setError(null);
-    if (aiAssistEnabled) {
-      setProgress({ stage: 'analyzing', message: '正在辨識文件類別…' });
-    }
-    try {
-      const doc = await parsePastedTextAsync(pasteText, pasteTitle.trim() || undefined, {
-        classify: classifier,
-        mixedLangMode,
-        onNotice,
-      });
-      await finalizeImport(doc, { format: 'paste', data: pasteText });
-    } catch (err) {
-      setError(friendlyErrorMessage(err, '文字解析失敗，請確認內容後再試。'));
-      setBusy(false);
-      setProgress(null);
-    }
-  }
-
-  async function handleFile(file: File) {
-    setBusy(true);
-    setError(null);
-    setProgress({ stage: 'reading', message: `正在讀取 ${file.name}…` });
-    try {
-      const doc = await parseLocalFile(file, (p) => setProgress(p), {
-        classify: classifier,
-        classifyPages: pageClassifier,
-        perPageClassify,
-        matchTemplate: templateMatcher,
-        mixedLangMode,
-        onNotice,
-      });
-      await finalizeImport(doc, {
-        format: doc.sourceFormat,
-        data: file,
-        fileName: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-      });
-    } catch (err) {
-      setError(friendlyErrorMessage(err, '檔案解析失敗，請確認檔案後再試。'));
-      setBusy(false);
-      setProgress(null);
-    }
+    submitImport({ kind: 'paste', text: pasteText, title: pasteTitle.trim() || undefined });
   }
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
     setDragging(false);
     const file = e.dataTransfer.files[0];
-    if (file) void handleFile(file);
+    if (file) submitImport({ kind: 'file', file });
   }
 
-  async function handleUrlSubmit(e: FormEvent) {
+  function handleUrlSubmit(e: FormEvent) {
     e.preventDefault();
     const url = urlInput.trim();
     if (!url) {
       setError('請輸入公開網頁或 Google Docs 連結');
       return;
     }
-    setBusy(true);
-    setError(null);
-    setProgress({ stage: 'reading', message: '正在擷取網頁內容…' });
-    try {
-      const res = await fetchUrl(url);
-      setProgress({
-        stage: 'parsing',
-        message: aiAssistEnabled ? '正在辨識類別並抽取正文…' : '正在抽取正文並去噪…',
-      });
-      const doc = await parseFetchedHtmlAsync(res.html, res.sourceFormat, res.finalUrl, {
-        classify: classifier,
-        matchTemplate: templateMatcher,
-        mixedLangMode,
-        onNotice,
-      });
-      await finalizeImport(doc, {
-        format: res.sourceFormat,
-        data: res.html,
-        sourceRef: res.finalUrl,
-        mimeType: 'text/html;charset=utf-8',
-      });
-    } catch (err) {
-      setError(friendlyErrorMessage(err, '連結匯入失敗，請確認連結後再試。'));
-      setBusy(false);
-      setProgress(null);
-    }
+    submitImport({ kind: 'url', url });
   }
+
+  const { registerTab, handleKeyDown: handleTabKeyDown } = useTabListKeyboard(
+    IMPORT_TABS.map((t) => t.value),
+    tab,
+    (value) => {
+      setTab(value);
+      setError(null);
+    },
+  );
 
   return (
     <>
@@ -371,34 +296,23 @@ export function LibraryView({
         }}
         title="匯入內容"
       >
-        <div className="tabs" role="tablist" aria-label="匯入方式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'paste'}
-            className={`tab${tab === 'paste' ? ' tab-active' : ''}`}
-            onClick={() => { setTab('paste'); setError(null); }}
-          >
-            貼上文字
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'file'}
-            className={`tab${tab === 'file' ? ' tab-active' : ''}`}
-            onClick={() => { setTab('file'); setError(null); }}
-          >
-            檔案匯入
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'url'}
-            className={`tab${tab === 'url' ? ' tab-active' : ''}`}
-            onClick={() => { setTab('url'); setError(null); }}
-          >
-            公開連結
-          </button>
+        <div className="tabs" role="tablist" aria-label="匯入方式" onKeyDown={handleTabKeyDown}>
+          {IMPORT_TABS.map(({ value, label }) => (
+            <button
+              key={value}
+              ref={registerTab(value)}
+              type="button"
+              role="tab"
+              id={`${tabPanelId}-tab-${value}`}
+              aria-selected={tab === value}
+              aria-controls={tabPanelId}
+              tabIndex={tab === value ? 0 : -1}
+              className={`tab${tab === value ? ' tab-active' : ''}`}
+              onClick={() => { setTab(value); setError(null); }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         {error && (
@@ -416,6 +330,11 @@ export function LibraryView({
           </div>
         )}
 
+        <div
+          id={tabPanelId}
+          role="tabpanel"
+          aria-labelledby={`${tabPanelId}-tab-${tab}`}
+        >
         {tab === 'paste' && (
           <form onSubmit={handlePasteSubmit}>
             <div className="field">
@@ -466,7 +385,7 @@ export function LibraryView({
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   e.target.value = '';
-                  if (file) void handleFile(file);
+                  if (file) submitImport({ kind: 'file', file });
                 }}
               />
               <button
@@ -512,6 +431,17 @@ export function LibraryView({
               {busy ? '擷取中…' : '擷取並匯入'}
             </button>
           </form>
+        )}
+        </div>
+        {busy && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ width: '100%', marginTop: 10 }}
+            onClick={importTask.cancel}
+          >
+            取消匯入
+          </button>
         )}
       </Dialog>
 

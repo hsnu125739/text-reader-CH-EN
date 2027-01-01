@@ -1,4 +1,4 @@
-import type { ImportProgress, SourceFormat } from '@reader/shared';
+import type { SourceFormat } from '@reader/shared';
 import {
   assertBlocksNonEmpty,
   assertExtractedWithinLimit,
@@ -6,10 +6,19 @@ import {
   assertNonEmptyText,
   softSizeWarning,
 } from '../../app/input-boundary';
-import type { PipelineNotice } from '../../app/notices';
 import type { WebParseResult } from '../../core/structure/hierarchy';
+import { EPUB_STAGED_CHAR_BUDGET, planEpubRanges } from '../../core/staged-loader';
 import { PipelineError, wrapUnknownPipelineError } from '../../domain/errors';
-import { capabilitiesOf, type FormatCapabilities } from './registry';
+import {
+  capabilitiesOf,
+  type ExtractOutcome,
+  type FormatAdapter,
+  type LocalFileInput,
+  type ProbeResult,
+  type StagedPlan,
+} from './registry';
+
+export type { ExtractOutcome, FormatAdapter, LocalFileInput, ProbeResult, StagedPlan };
 
 /**
  * 非 PDF format adapters（S3，架構書 v2 §4.2／統合規劃 §4.2）：
@@ -17,30 +26,14 @@ import { capabilitiesOf, type FormatCapabilities } from './registry';
  * 編排層（core/pipeline）只讀宣告走新編排，不再寫格式分派 switch。
  * 分類時機 post-extract、樣本來源不變（Q-01）；輸入邊界 C-171 於 probe/extract 執行；
  * 第三方例外於 adapter 邊界包裝為 PipelineError（友善訊息＋原始錯誤 console）。
- * PDF 不在此列（S7 封裝，pdf.ts 一行不碰）；其軟警告由編排層呼叫 softSizeWarning。
+ * PDF 不在此列（S7 封裝見 ./pdf.ts，parsers/pdf.ts 演算法不碰）；
+ * 本機檔案 adapter 全集（含 PDF）由 ./index.ts 彙整，編排層只查 registry。
  */
-
-export interface ProbeResult {
-  format: SourceFormat;
-  byteLength?: number;
-  charCount?: number;
-  /** PDF/EPUB 100MB 軟警告（非阻斷，D-05） */
-  softWarning: PipelineNotice | null;
-  /** epub probe 副產物：各章字數（供分段規劃，行為同舊 getEpubChapterCharCounts） */
-  epubChapterCharCounts?: number[];
-}
-
-export interface FormatAdapter<Input> {
-  readonly format: SourceFormat;
-  readonly capabilities: FormatCapabilities;
-  probe(input: Input): Promise<ProbeResult>;
-  extract(input: Input): Promise<WebParseResult>;
-}
 
 function adapter<Input>(
   format: SourceFormat,
   probe: (input: Input) => Promise<ProbeResult>,
-  extract: (input: Input) => Promise<WebParseResult>,
+  extract: (input: Input) => Promise<ExtractOutcome>,
 ): FormatAdapter<Input> {
   return { format, capabilities: capabilitiesOf(format), probe, extract };
 }
@@ -82,8 +75,8 @@ async function textFileProbe(
 }
 
 // ── txt ──────────────────────────────────────────────────────────────────────
-export interface TxtInput { buffer: ArrayBuffer; fileName: string }
-export const txtAdapter = adapter<TxtInput>(
+export type TxtInput = LocalFileInput;
+export const txtAdapter = adapter<LocalFileInput>(
   'txt',
   ({ buffer }) => textFileProbe('txt', buffer, 'TXT 檔案'),
   async ({ buffer, fileName }) => {
@@ -93,8 +86,8 @@ export const txtAdapter = adapter<TxtInput>(
 );
 
 // ── md ───────────────────────────────────────────────────────────────────────
-export interface MdInput { buffer: ArrayBuffer; fileName: string }
-export const mdAdapter = adapter<MdInput>(
+export type MdInput = LocalFileInput;
+export const mdAdapter = adapter<LocalFileInput>(
   'md',
   ({ buffer }) => textFileProbe('md', buffer, 'Markdown 檔案'),
   async ({ buffer, fileName }) => {
@@ -126,8 +119,8 @@ export const pasteAdapter = adapter<PasteInput>(
 );
 
 // ── docx ─────────────────────────────────────────────────────────────────────
-export interface DocxInput { buffer: ArrayBuffer; fileName: string }
-export const docxAdapter = adapter<DocxInput>(
+export type DocxInput = LocalFileInput;
+export const docxAdapter = adapter<LocalFileInput>(
   'docx',
   async ({ buffer }) => {
     if (buffer.byteLength === 0) {
@@ -151,33 +144,35 @@ export const docxAdapter = adapter<DocxInput>(
 );
 
 // ── epub ─────────────────────────────────────────────────────────────────────
-export interface EpubInput {
-  buffer: ArrayBuffer;
-  fileName: string;
-  onProgress?: (p: ImportProgress) => void;
-  chapterRange?: { start: number; end: number };
-  /** probe 是否估算各章字數（分段規劃；關閉時不讀 spine，行為同舊 stagedLoading=false） */
-  probeChapterCounts?: boolean;
-}
-export const epubAdapter = adapter<EpubInput>(
+export type EpubInput = LocalFileInput;
+export const epubAdapter = adapter<LocalFileInput>(
   'epub',
-  async ({ buffer, probeChapterCounts }) => {
+  async ({ buffer, probeStaged }) => {
     if (buffer.byteLength === 0) {
       throw new PipelineError('EMPTY_CONTENT', 'probe', 'EPUB 檔案內容為空，未建立文件。');
     }
-    let epubChapterCharCounts: number[] | undefined;
-    if (probeChapterCounts) {
+    let staged: StagedPlan | undefined;
+    if (probeStaged) {
       const { getEpubChapterCharCounts } = await import('../../parsers/epub');
-      epubChapterCharCounts = await getEpubChapterCharCounts(buffer);
+      const charCounts = await getEpubChapterCharCounts(buffer);
+      const ranges = planEpubRanges(charCounts, EPUB_STAGED_CHAR_BUDGET);
+      if (ranges.length > 1) {
+        const first = ranges[0];
+        staged = {
+          totalUnits: charCounts.length,
+          ranges,
+          message: `長篇 EPUB（共 ${charCounts.length} 章），優先解析第 ${first.start}–${first.end} 章…`,
+        };
+      }
     }
     return {
       format: 'epub',
       byteLength: buffer.byteLength,
       softWarning: softSizeWarning('epub', buffer.byteLength),
-      ...(epubChapterCharCounts ? { epubChapterCharCounts } : {}),
+      ...(staged ? { staged } : {}),
     };
   },
-  async ({ buffer, fileName, onProgress, chapterRange }) => {
+  async ({ buffer, fileName, onProgress, range: chapterRange }) => {
     try {
       const { parseEpubFile } = await import('../../parsers/epub');
       const parsed = await parseEpubFile(
@@ -232,13 +227,3 @@ export function htmlAdapter(sourceFormat: 'url' | 'gdoc'): FormatAdapter<HtmlInp
     },
   );
 }
-
-/** 本機檔案非 PDF adapter 對照（編排分派唯一入口，取代舊 switch） */
-export const LOCAL_FILE_ADAPTERS = {
-  txt: txtAdapter,
-  md: mdAdapter,
-  docx: docxAdapter,
-  epub: epubAdapter,
-} as const;
-
-export type LocalNonPdfFormat = keyof typeof LOCAL_FILE_ADAPTERS;

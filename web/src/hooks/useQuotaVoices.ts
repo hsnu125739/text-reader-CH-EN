@@ -2,7 +2,7 @@
  * 配額/聲線 hook（S4 自 App 抽出，含序號防護補現況缺口）：
  * 連續 refresh 時舊回應不覆蓋新回應（序號較新者勝）。
  */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { QuotaStatus } from '@reader/shared';
 import { getQuota, getVoices, type VoiceOption } from '../api/client';
 
@@ -20,7 +20,9 @@ export function useQuotaVoices(ports: QuotaVoicesPorts = {}) {
   const quotaSeqRef = useRef(0);
   const voicesSeqRef = useRef(0);
   const portsRef = useRef(ports);
-  portsRef.current = ports;
+  useEffect(() => {
+    portsRef.current = ports;
+  });
 
   const refreshQuota = useCallback(async () => {
     const seq = ++quotaSeqRef.current;

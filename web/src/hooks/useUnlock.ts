@@ -20,7 +20,9 @@ export function useUnlock(ports: UnlockPorts = {}) {
   const [unlocked, setUnlocked] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const portsRef = useRef(ports);
-  portsRef.current = ports;
+  useEffect(() => {
+    portsRef.current = ports;
+  });
 
   // 401 handler 注入 api client：通行碼失效時回解鎖門（與移出前行為相同）
   useEffect(

@@ -1,8 +1,11 @@
 import type {
   SegmentMeta,
   DocumentRecord,
+  SourceFormat,
 } from '@reader/shared';
 import { getSourceByDocumentId, saveSource } from '../adapters/db';
+import { capabilitiesOf } from '../adapters/formats/registry';
+import { assertStorageQuotaForBytes } from '../app/input-boundary';
 import { PipelineError } from '../domain/errors';
 
 // 依真實 20 本中文 PDF 與 6 本中文 EPUB 實測反推（單段目標 <= ~1 MB JSON）：
@@ -72,15 +75,28 @@ export function planEpubRanges(
 }
 
 /**
+ * PDF 固定頁數分段規劃（每段 PDF_STAGED_CHUNK_PAGES 頁，1-based 含端點）。
+ * 供 PDF adapter probe 產出 StagedPlan；與 planEpubRanges 對稱。
+ */
+export function planPdfRanges(totalPages: number): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (let start = 1; start <= totalPages; start += PDF_STAGED_CHUNK_PAGES) {
+    ranges.push({ start, end: Math.min(totalPages, start + PDF_STAGED_CHUNK_PAGES - 1) });
+  }
+  return ranges;
+}
+
+/**
  * 依明確的頁碼／章節區間建立分段解析清單（Chunk 0 為已解析，其餘標為 pending）。
+ * 單位標籤依 capabilities.unitKind 宣告（編排層不寫格式名分支）。
  */
 export function buildSegmentMetasFromRanges(
-  format: 'pdf' | 'epub',
+  format: SourceFormat,
   ranges: ReadonlyArray<{ start: number; end: number }>,
   firstChunkStats: { blockCount: number; sentenceCount: number }
 ): SegmentMeta[] {
+  const unit = capabilitiesOf(format).unitKind === 'chapter' ? '章' : '頁';
   return ranges.map((range, index) => {
-    const unit = format === 'epub' ? '章' : '頁';
     const label =
       range.start === range.end
         ? `第 ${range.start} ${unit}`
@@ -107,11 +123,10 @@ export function buildStagedSegmentMetas(
   totalUnits: number,
   firstChunkStats: { blockCount: number; sentenceCount: number }
 ): SegmentMeta[] {
-  const chunkSize = format === 'epub' ? 1 : PDF_STAGED_CHUNK_PAGES;
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (let start = 1; start <= totalUnits; start += chunkSize) {
-    ranges.push({ start, end: Math.min(totalUnits, start + chunkSize - 1) });
-  }
+  const ranges =
+    format === 'epub'
+      ? Array.from({ length: totalUnits }, (_, i) => ({ start: i + 1, end: i + 1 }))
+      : planPdfRanges(totalUnits);
   return buildSegmentMetasFromRanges(format, ranges, firstChunkStats);
 }
 
@@ -166,6 +181,8 @@ export async function verifyAndCacheReupload(
   cacheRawBuffer(doc.id, buffer);
   let sourceId: string | undefined;
   if (saveSourceLocally) {
+    // C-171：存原始檔前查 IDB 配額（與匯入路徑 App.handleImportComplete 同一檢查）
+    await assertStorageQuotaForBytes(buffer.byteLength);
     sourceId = doc.sourceId ?? `src-${doc.id}`;
     await saveSource({
       id: sourceId,

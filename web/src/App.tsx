@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   type BlockOverride,
   type DocCategory,
   type DocumentRecord,
+  type ImportProgress,
   type TextBlock,
 } from '@reader/shared';
-import { DEFAULT_SETTINGS, type UserSettings } from './types/settings';
+import {
+  type LibrarySettingsSlice,
+  type ReaderSettingsSlice,
+  type SettingsPatch,
+  type UserSettings,
+} from './types/settings';
 import type { LexiconEntry } from './types/storage';
 import { ApiClientError, getQuota } from './api/client';
 import { Dialog } from './components/Dialog';
-import { LibraryView, type RawSourceInput } from './components/LibraryView';
+import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { reconcileVoiceSettings, SettingsDrawer } from './components/SettingsDrawer';
 import { UnlockView } from './components/UnlockView';
-import { ReaderPlayer, type PlayerState, type SleepTimerMode } from './core/player';
 import {
   applyGlyphMapToDocument,
   updateDocumentBlocks,
@@ -63,23 +68,14 @@ import {
   type RestoreKind,
   type RestorePlan,
 } from './app/edit-document';
+import { executeImport, type ImportIntent, type RawSourceInput } from './app/import-document';
 import { useLibrary } from './hooks/useLibrary';
+import { usePlayer } from './hooks/usePlayer';
 import { useQuotaVoices } from './hooks/useQuotaVoices';
 import { useSettings } from './hooks/useSettings';
 import { useUnlock } from './hooks/useUnlock';
 import { deriveProgressAnchor, resolveProgressAnchor } from './domain/progress-anchor';
 import type { DocumentSummary } from './domain/types';
-
-const INITIAL_PLAYER_STATE: PlayerState = {
-  documentId: null,
-  currentIndex: 0,
-  isPlaying: false,
-  isLoading: false,
-  errorMessage: null,
-  playbackRate: DEFAULT_SETTINGS.playbackRate,
-  sleepTimer: 'off',
-  sleepRemainingSec: null,
-};
 
 export function App() {
   const [initState, setInitState] = useState<'loading' | 'error' | 'ready'>('loading');
@@ -87,7 +83,6 @@ export function App() {
   const [initRetryCount, setInitRetryCount] = useState(0);
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [playerState, setPlayerState] = useState<PlayerState>(INITIAL_PLAYER_STATE);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ type: 'info' | 'error'; message: string } | null>(null);
   // C-167 非阻斷提示（分類降級／儲存失敗／規則跳過／軟警告）
@@ -112,16 +107,12 @@ export function App() {
       onVoicesLoaded: (list) =>
         updateSettings((prev) => reconcileVoiceSettings(prev, list)),
     });
-  const playerRef = useRef<ReaderPlayer | null>(null);
-  const {
-    unlocked, setUnlocked, unlockError, handleUnlock: unlockWithPasscode,
-    handleLock: lockApp, getStoredPasscode, clearStoredPasscode,
-  } = useUnlock({ onLockSideEffects: () => playerRef.current?.pause() });
-
   const activeDocRef = useRef<DocumentRecord | null>(null);
-  activeDocRef.current = activeDoc;
-  const playerIndexRef = useRef(playerState.currentIndex);
-  playerIndexRef.current = playerState.currentIndex;
+  // ref 紀律（S5）：render 期不寫 ref；commit 入口同步寫入、effect 兜底同步
+  useEffect(() => {
+    activeDocRef.current = activeDoc;
+  }, [activeDoc]);
+  const playerIndexRef = useRef(0);
   const openReqIdRef = useRef(0);
 
   const commitActiveDoc = useCallback((next: DocumentRecord, moveToTop = false) => {
@@ -155,24 +146,39 @@ export function App() {
     return result.ok ? result.value : false;
   }, []);
 
+  /**
+   * 單一 commit 入口（S5，架構書 §8.3）：文件異動一律經此——
+   * 目前文件走 commitActiveDoc（進度同步＋摘要衍生），非目前文件只衍生摘要；
+   * persist 時同批落盤（儲存原文 next，進度同步僅作用於狀態/摘要，與既有行為相同）。
+   * 例外：播放進度只寫摘要層（C-165）、刪除/離開的生命週期清除。
+   */
+  const commitDocument = useCallback(
+    async (
+      next: DocumentRecord,
+      options: { moveToTop?: boolean; persist?: boolean; forceActivate?: boolean } = {},
+    ): Promise<boolean> => {
+      if (options.forceActivate || activeDocRef.current?.id === next.id) {
+        commitActiveDoc(next, options.moveToTop);
+      } else {
+        library.upsertSummary(next, options.moveToTop);
+      }
+      if (options.persist) return saveDocument(next);
+      return true;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commitActiveDoc, saveDocument],
+  );
+
   // S4 背景任務組裝：enrichment／PUA／segment 續載／speech 預跑共用同一 runner
   // （防重入、真取消、tombstone 檢查集中）；App 只注入 ports，不持有編排。
-  const backgroundRef = useRef<{
-    runner: BackgroundTaskRunner;
-    enrichment: EnrichmentOrchestrator;
-    segmentLoader: SegmentLoader;
-  } | null>(null);
-  if (!backgroundRef.current) {
+  const [{ runner: backgroundRunner, enrichment, segmentLoader }] = useState(() => {
     const runner = new BackgroundTaskRunner({ isTombstoned });
     const enrichment = new EnrichmentOrchestrator(
       {
         getActiveDoc: () => activeDocRef.current,
         getSettings: () => settingsRef.current,
         getPlayerIndex: () => playerIndexRef.current,
-        commitDoc: async (doc) => {
-          commitActiveDoc(doc);
-          return saveDocument(doc);
-        },
+        commitDoc: (doc) => commitDocument(doc, { persist: true }),
         onAiBusyChange: setAiBusy,
         onAiNotice: setAiNotice,
         onPuaBusyChange: setPuaAiBusyDocId,
@@ -187,7 +193,7 @@ export function App() {
         getActiveDoc: () => activeDocRef.current,
         getSettings: () => settingsRef.current,
         saveDoc: saveDocument,
-        commitDoc: (doc) => commitActiveDoc(doc),
+        commitDoc: (doc) => void commitDocument(doc),
         onBusyChange: setChunkBusy,
         onMissingSource: setMissingSourceDocId,
         onError: setChunkError,
@@ -196,9 +202,52 @@ export function App() {
       },
       runner,
     );
-    backgroundRef.current = { runner, enrichment, segmentLoader };
-  }
-  const { runner: backgroundRunner, enrichment, segmentLoader } = backgroundRef.current;
+    return { runner, enrichment, segmentLoader };
+  });
+
+  // S5 播放狀態下放 usePlayer；App 只注入 ports 並轉發意圖
+  const player = usePlayer({
+    onProgress: (docId, index) => {
+      const nowIso = new Date().toISOString();
+      const active = activeDocRef.current?.id === docId ? activeDocRef.current : null;
+      const anchor = active ? deriveProgressAnchor(active, index) : undefined;
+      if (active) {
+        activeDocRef.current = {
+          ...active,
+          lastSentenceIndex: index,
+          ...(anchor ? { progressAnchor: anchor } : {}),
+          updatedAt: nowIso,
+        };
+      }
+      setDocs((prev) =>
+        prev.map((d) =>
+          d.id === docId
+            ? {
+                ...d,
+                lastSentenceIndex: index,
+                ...(anchor ? { progressAnchor: anchor } : {}),
+                updatedAt: nowIso,
+              }
+            : d,
+        ),
+      );
+      // 進度只寫摘要層（語意錨點 C-165），不觸碰完整文件
+      void updateDocumentProgress(docId, anchor, index);
+    },
+    onCacheChange: () => {
+      void refreshCacheStats();
+      void refreshQuota();
+    },
+    backgroundTasks: backgroundRunner,
+  });
+  useEffect(() => {
+    playerIndexRef.current = player.playerState.currentIndex;
+  }, [player.playerState.currentIndex]);
+
+  const {
+    unlocked, setUnlocked, unlockError, handleUnlock: unlockWithPasscode,
+    handleLock: lockApp, getStoredPasscode, clearStoredPasscode,
+  } = useUnlock({ onLockSideEffects: () => player.pause() });
 
   // PUA 背景辨識觸發（時機與移出前 effect 相同：開啟/文件變化/開關變化）
   useEffect(() => {
@@ -267,62 +316,19 @@ export function App() {
     };
   }, [refreshCacheStats, refreshVoices, initRetryCount, hydrateSettings, getStoredPasscode, clearStoredPasscode, setQuota, setQuotaError, setUnlocked, setDocs, setTemplates, setLexicon]);
 
-  // Create player instance once
   useEffect(() => {
-    const player = new ReaderPlayer(
-      settings,
-      (nextState) => setPlayerState(nextState),
-      (docId, index) => {
-        const nowIso = new Date().toISOString();
-        const active = activeDocRef.current?.id === docId ? activeDocRef.current : null;
-        const anchor = active ? deriveProgressAnchor(active, index) : undefined;
-        if (active) {
-          activeDocRef.current = {
-            ...active,
-            lastSentenceIndex: index,
-            ...(anchor ? { progressAnchor: anchor } : {}),
-            updatedAt: nowIso,
-          };
-        }
-        setDocs((prev) =>
-          prev.map((d) =>
-            d.id === docId
-              ? {
-                  ...d,
-                  lastSentenceIndex: index,
-                  ...(anchor ? { progressAnchor: anchor } : {}),
-                  updatedAt: nowIso,
-                }
-              : d,
-          ),
-        );
-        // 進度只寫摘要層（語意錨點 C-165），不觸碰完整文件
-        void updateDocumentProgress(docId, anchor, index);
-      },
-      () => {
-        void refreshCacheStats();
-        void refreshQuota();
-      },
-      { backgroundTasks: backgroundRunner },
-    );
-    playerRef.current = player;
-    return () => {
-      player.destroy();
-      playerRef.current = null;
-    };
+    player.updateSettings(settings);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    playerRef.current?.updateSettings(settings);
   }, [settings]);
 
   useEffect(() => {
-    playerRef.current?.updateLexicon(lexicon);
+    player.updateLexicon(lexicon);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lexicon]);
 
   useEffect(() => {
-    playerRef.current?.setDocument(activeDoc);
+    player.setDocument(activeDoc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeDoc]);
 
   const handleUnlock = async (passcode: string) => {
@@ -344,10 +350,56 @@ export function App() {
         next.readingOptions,
         next.mixedLangMode,
       );
-      commitActiveDoc(updated);
-      void saveDocument(updated);
+      void commitDocument(updated, { persist: true });
     }
   };
+
+  /** settings patch 入口（S5）：組件只傳變更欄位，App 以最新設定合併 */
+  const handleSettingsPatch = (patch: SettingsPatch) => {
+    handleSettingsChange({ ...settingsRef.current, ...patch });
+  };
+
+  // settings 切片（S5）：identity 僅隨切片欄位變化，無關設定變更不觸發朗讀稿重算
+  const readerSettings = useMemo<ReaderSettingsSlice>(
+    () => ({
+      readingOptions: settings.readingOptions,
+      skipBibleCitations: settings.skipBibleCitations,
+      ssmlEnabled: settings.ssmlEnabled,
+      zhVoiceName: settings.zhVoiceName,
+      enVoiceName: settings.enVoiceName,
+      zhDialogueVoiceName: settings.zhDialogueVoiceName,
+      enDialogueVoiceName: settings.enDialogueVoiceName,
+      defaultTier: settings.defaultTier,
+    }),
+    [
+      settings.readingOptions,
+      settings.skipBibleCitations,
+      settings.ssmlEnabled,
+      settings.zhVoiceName,
+      settings.enVoiceName,
+      settings.zhDialogueVoiceName,
+      settings.enDialogueVoiceName,
+      settings.defaultTier,
+    ],
+  );
+  const librarySettings = useMemo<LibrarySettingsSlice>(
+    () => ({
+      theme: settings.theme,
+      aiAssistEnabled: settings.aiAssistEnabled,
+      perPageClassify: settings.perPageClassify,
+      saveSourceLocally: settings.saveSourceLocally,
+      templateFingerprintEnabled: settings.templateFingerprintEnabled,
+      mixedLangMode: settings.mixedLangMode,
+    }),
+    [
+      settings.theme,
+      settings.aiAssistEnabled,
+      settings.perPageClassify,
+      settings.saveSourceLocally,
+      settings.templateFingerprintEnabled,
+      settings.mixedLangMode,
+    ],
+  );
 
 
   const handleImportComplete = async (
@@ -369,8 +421,7 @@ export function App() {
         docToSave = { ...doc, sourceId: source.id };
       }
     }
-    await saveDocument(docToSave);
-    library.upsertSummary(docToSave, true);
+    await commitDocument(docToSave, { persist: true, moveToTop: true });
     if (
       settings.templateFingerprintEnabled &&
       docToSave.fingerprintSignature &&
@@ -402,10 +453,17 @@ export function App() {
     await refreshCacheStats();
   };
 
-  const handleUpdateBlocks = async (blocks: TextBlock[], overrides?: BlockOverride[]) => {
-    if (!activeDoc) return;
+  const handleUpdateBlocks = async (
+    docId: string,
+    blocks: TextBlock[],
+    overrides?: BlockOverride[],
+  ) => {
+    // docId 守衛（以 ref 為準）：編輯 debounce 的卸載 flush 可能在離開/切換
+    // 文件後抵達，過期 commit 丟棄，避免已離開文件被 commit 復活
+    const currentDoc = activeDocRef.current;
+    if (!currentDoc || currentDoc.id !== docId) return;
     const updated = updateDocumentBlocks(
-      activeDoc,
+      currentDoc,
       blocks,
       settings.mixedLangMode,
       settings.readingOptions,
@@ -413,15 +471,15 @@ export function App() {
     // 使用者手動改判角色時移除對應短區塊快取，避免後續同開頭區塊沿用舊 AI 決策
     let nextCache = updated.aiPreviewCache;
     if (nextCache) {
-      const prevById = new Map(activeDoc.blocks.map((b) => [b.id, b]));
+      const prevById = new Map(currentDoc.blocks.map((b) => [b.id, b]));
       let cacheChanged = false;
       const copy = { ...nextCache };
       for (const b of blocks) {
         const prev = prevById.get(b.id);
         if (prev && prev.role !== b.role) {
           const pageCat =
-            (b.pageNumber !== undefined ? activeDoc.pageCategories?.[b.pageNumber] : undefined) ??
-            activeDoc.category ??
+            (b.pageNumber !== undefined ? currentDoc.pageCategories?.[b.pageNumber] : undefined) ??
+            currentDoc.category ??
             'prose';
           const oldKey = buildAiPreviewKey(prev, pageCat);
           const newKey = buildAiPreviewKey(b, pageCat);
@@ -445,8 +503,7 @@ export function App() {
     };
     if (nextCache) nextDoc.aiPreviewCache = nextCache;
     else delete nextDoc.aiPreviewCache;
-    commitActiveDoc(nextDoc);
-    await saveDocument(nextDoc);
+    await commitDocument(nextDoc, { persist: true });
   };
 
   const handleApplyGlyphMap = async (glyphMap: Record<string, string>) => {
@@ -468,8 +525,7 @@ export function App() {
       const hasUnmapped = allGlyphs.some((g) => !nextDoc.glyphMap?.[g.char]?.trim());
       if (!hasUnmapped) delete nextDoc.puaBannerDismissedKey;
     }
-    commitActiveDoc(nextDoc);
-    await saveDocument(nextDoc);
+    await commitDocument(nextDoc, { persist: true });
   };
 
   const handleDismissPuaBanner = async (dismissedKey: string) => {
@@ -478,8 +534,7 @@ export function App() {
       ...activeDoc,
       puaBannerDismissedKey: dismissedKey,
     };
-    commitActiveDoc(nextDoc);
-    await saveDocument(nextDoc);
+    await commitDocument(nextDoc, { persist: true });
   };
 
   const handleReanalyzeDoc = async (
@@ -491,26 +546,49 @@ export function App() {
         ? activeDocRef.current
         : await getDocument(targetDoc.id);
     if (!fullTarget) return;
-    const source = await getSourceByDocumentId(fullTarget.id);
-    const { doc: updated, mode } = await reanalyzeDocument(fullTarget, source, {
-      category: categoryOverride,
-      mixedLangMode: settings.mixedLangMode,
-      readingOptions: settings.readingOptions,
-      onNotice: setAppNotice,
-    });
+    // S6：先完整計算、最後單一交易寫入（commitDocument→saveDocument 同交易）；
+    // 計算失敗原文件不動，僅顯示錯誤提示。
+    let updated: DocumentRecord;
+    let mode: 'full' | 'rules_only';
+    let assets: { aiCarriedCount: number; aiDroppedCount: number; unmatchedCount: number };
+    try {
+      const source = await getSourceByDocumentId(fullTarget.id);
+      ({ doc: updated, mode, assets } = await reanalyzeDocument(fullTarget, source, {
+        category: categoryOverride,
+        mixedLangMode: settings.mixedLangMode,
+        readingOptions: settings.readingOptions,
+        onNotice: setAppNotice,
+      }));
+    } catch (err) {
+      setAiNotice({
+        type: 'error',
+        message: err instanceof Error ? `重新分析失敗，原文件未更動：${err.message}` : '重新分析失敗，原文件未更動。',
+      });
+      return;
+    }
     if (await isTombstoned(fullTarget.id)) return;
-    await saveDocument(updated);
-    library.upsertSummary(updated);
-    if (activeDocRef.current?.id === fullTarget.id) {
-      activeDocRef.current = updated;
-      setActiveDoc(updated);
+    const wasActive = activeDocRef.current?.id === fullTarget.id;
+    await commitDocument(updated, { persist: true });
+    if (wasActive) {
+      const assetNotes = [
+        assets.aiCarriedCount > 0 ? `保留 ${assets.aiCarriedCount} 筆完全一致的 AI 整理結果` : '',
+        assets.unmatchedCount > 0
+          ? `${assets.unmatchedCount} 筆手動修正未能自動對應，已列入提示清單`
+          : '',
+      ].filter(Boolean);
       setAiNotice({
         type: 'info',
         message:
-          mode === 'rules_only'
+          (mode === 'rules_only'
             ? '此文件未保留原始檔，僅重套規則（無法重切版面）。'
-            : '已以原始檔完成重新分析。',
+            : '已以原始檔完成重新分析。') +
+          (assetNotes.length > 0 ? `（${assetNotes.join('；')}）` : ''),
       });
+      // C-169：不一致區段背景漸進補跑（完全一致者已攜帶不重打，省額度）；
+      // aiAutoPaused／冷卻／無工作由 enrichment 內部守門。
+      if (settings.aiAssistEnabled && !updated.aiAutoPaused) {
+        enrichment.triggerAi({ trigger: 'near-playback' });
+      }
     }
   };
 
@@ -544,8 +622,7 @@ export function App() {
       mixedLangMode: settings.mixedLangMode,
       readingOptions: settings.readingOptions,
     });
-    commitActiveDoc(restored);
-    await saveDocument(restored);
+    await commitDocument(restored, { persist: true });
     const unmatchedCount = restored.unmatchedOverrides?.length ?? 0;
     setAiNotice({
       type: 'info',
@@ -569,8 +646,7 @@ export function App() {
     if (!activeDoc) return;
     const nextDoc = { ...activeDoc };
     delete nextDoc.unmatchedOverrides;
-    await saveDocument(nextDoc);
-    commitActiveDoc(nextDoc);
+    await commitDocument(nextDoc, { persist: true });
   };
 
   // AI/續載編排在 app/enrichment 與 app/segment-loading，App 只轉發意圖
@@ -612,8 +688,7 @@ export function App() {
     if (activeDocRef.current?.sourceId) {
       const nextActive = { ...activeDocRef.current };
       delete nextActive.sourceId;
-      activeDocRef.current = nextActive;
-      setActiveDoc(nextActive);
+      await commitDocument(nextActive);
     }
     await refreshCacheStats();
   };
@@ -646,12 +721,28 @@ export function App() {
   };
 
   const handleRateChange = (rate: number) => {
-    playerRef.current?.setPlaybackRate(rate);
-    changeSettings({ ...settings, playbackRate: rate });
+    player.setPlaybackRate(rate);
+    handleSettingsPatch({ playbackRate: rate });
   };
 
-  const handleSleepTimerChange = (mode: SleepTimerMode) => {
-    playerRef.current?.setSleepTimer(mode);
+  /** 匯入意圖組裝（S5）：LibraryView 轉發意圖，use case 執行＋存檔在此 */
+  const handleImportIntent = async (
+    intent: ImportIntent,
+    onProgress: (progress: ImportProgress) => void,
+    signal: AbortSignal,
+  ): Promise<DocumentRecord> => {
+    const { doc, rawSource } = await executeImport(intent, {
+      aiAssistEnabled: settings.aiAssistEnabled,
+      perPageClassify: settings.perPageClassify,
+      templateFingerprintEnabled: settings.templateFingerprintEnabled,
+      templates,
+      mixedLangMode: settings.mixedLangMode,
+      onNotice: setAppNotice,
+      onProgress,
+      signal,
+    });
+    if (signal.aborted) throw new DOMException('匯入已取消', 'AbortError');
+    return handleImportComplete(doc, rawSource);
   };
 
   if (initState === 'loading') {
@@ -713,35 +804,58 @@ export function App() {
       {activeDoc ? (
         <ReaderView
           doc={activeDoc}
-          playerState={playerState}
-          settings={settings}
+          settings={readerSettings}
           userLexicon={lexicon}
-          onSaveLexiconEntry={(entry) => void handleSaveLexiconEntry(entry)}
           quota={quota}
-          aiAssistEnabled={settings.aiAssistEnabled}
-          saveSourceLocally={settings.saveSourceLocally}
-          chunkBusy={chunkBusy}
-          missingSource={missingSourceDocId === activeDoc.id}
-          chunkError={chunkError}
-          onLoadNextChunk={handleLoadNextChunk}
-          onReuploadSource={(file) => void handleReuploadSource(file)}
-          onDismissChunkError={() => setChunkError(null)}
-          onChangeReadingOption={(id, value) => {
-            const nextReadingOptions = {
-              ...settings.readingOptions,
-              [id]: value,
-            };
-            handleSettingsChange({
-              ...settings,
-              readingOptions: nextReadingOptions,
-              ...(id === 'bible.skipCitations' ? { skipBibleCitations: Boolean(value) } : {}),
-            });
+          playback={{
+            state: player.playerState,
+            onPlaySentence: player.playFrom,
+            onTogglePlay: player.togglePlay,
+            onPrev: player.prev,
+            onNext: player.next,
+            onRateChange: handleRateChange,
+            onSleepTimerChange: player.setSleepTimer,
+            onDismissError: player.clearError,
           }}
-          aiBusy={aiBusy}
-          aiNotice={aiNotice}
-          onDismissAiNotice={() => setAiNotice(null)}
+          ai={{
+            enabled: settings.aiAssistEnabled,
+            busy: aiBusy,
+            notice: aiNotice,
+            onDismissNotice: () => setAiNotice(null),
+            onClean: handleAiClean,
+            onRestoreRules: () => requestRestore('rules'),
+            onRestorePreviousSnapshot: () => requestRestore('snapshot'),
+            onDismissUnmatchedOverrides: () => void handleDismissUnmatchedOverrides(),
+            puaBusy: puaAiBusyDocId === activeDoc.id,
+            puaError: puaAiError?.docId === activeDoc.id ? puaAiError.message : null,
+          }}
+          segments={{
+            busy: chunkBusy,
+            missingSource: missingSourceDocId === activeDoc.id,
+            error: chunkError,
+            saveSourceLocally: settings.saveSourceLocally,
+            onLoadNext: handleLoadNextChunk,
+            onReuploadSource: (file) => void handleReuploadSource(file),
+            onDismissError: () => setChunkError(null),
+          }}
+          editing={{
+            onUpdateBlocks: (docId, blocks, overrides) =>
+              void handleUpdateBlocks(docId, blocks, overrides),
+            onApplyGlyphMap: (glyphMap) => void handleApplyGlyphMap(glyphMap),
+            onDismissPuaBanner: (key) => void handleDismissPuaBanner(key),
+            onChangeCategory: (category) => void handleChangeCategory(category),
+            onChangeReadingOption: (id, value) => {
+              handleSettingsPatch({
+                readingOptions: { ...settingsRef.current.readingOptions, [id]: value },
+                ...(id === 'bible.skipCitations'
+                  ? { skipBibleCitations: Boolean(value) }
+                  : {}),
+              });
+            },
+            onSaveLexiconEntry: (entry) => void handleSaveLexiconEntry(entry),
+          }}
           onBack={() => {
-            playerRef.current?.pause();
+            player.pause();
             // 離開文件：enrichment/PUA/續載排隊批次真取消（已 commit 保留，省額度）
             backgroundRunner.cancelExceptDocument(null);
             setAiNotice(null);
@@ -755,47 +869,23 @@ export function App() {
             void refreshQuota();
             void refreshCacheStats();
           }}
-          onAiClean={handleAiClean}
-          onRestoreRules={() => requestRestore('rules')}
-          onRestorePreviousSnapshot={() => requestRestore('snapshot')}
-          onDismissUnmatchedOverrides={() => void handleDismissUnmatchedOverrides()}
-          onUpdateBlocks={(blocks, overrides) => void handleUpdateBlocks(blocks, overrides)}
-          onApplyGlyphMap={(glyphMap) => void handleApplyGlyphMap(glyphMap)}
-          onDismissPuaBanner={(key) => void handleDismissPuaBanner(key)}
-          puaAiBusy={puaAiBusyDocId === activeDoc.id}
-          puaAiError={puaAiError?.docId === activeDoc.id ? puaAiError.message : null}
-          onChangeCategory={(category) => void handleChangeCategory(category)}
-          onPlaySentence={(idx) => void playerRef.current?.playFrom(idx)}
-          onTogglePlay={() => playerRef.current?.togglePlay()}
-          onPrev={() => playerRef.current?.prev()}
-          onNext={() => playerRef.current?.next()}
-          onRateChange={handleRateChange}
-          onSleepTimerChange={handleSleepTimerChange}
-          onDismissPlayerError={() => playerRef.current?.clearError()}
         />
       ) : (
         <LibraryView
           docs={docs}
-          templates={templates}
           cachedDocIds={cachedDocIds}
-          theme={settings.theme}
-          aiAssistEnabled={settings.aiAssistEnabled}
-          perPageClassify={settings.perPageClassify}
-          saveSourceLocally={settings.saveSourceLocally}
-          templateFingerprintEnabled={settings.templateFingerprintEnabled}
-          mixedLangMode={settings.mixedLangMode}
-          onToggleTheme={() =>
-            handleSettingsChange({
-              ...settings,
-              theme: settings.theme === 'dark' ? 'paper' : 'dark',
-            })
-          }
-          onOpenSettings={() => {
-            setSettingsOpen(true);
-            void refreshQuota();
-            void refreshCacheStats();
-          }}
-          onOpenDoc={async (doc) => {
+          settings={librarySettings}
+          actions={{
+            onToggleTheme: () =>
+              handleSettingsPatch({
+                theme: settingsRef.current.theme === 'dark' ? 'paper' : 'dark',
+              }),
+            onOpenSettings: () => {
+              setSettingsOpen(true);
+              void refreshQuota();
+              void refreshCacheStats();
+            },
+            onOpenDoc: async (doc) => {
             const reqId = ++openReqIdRef.current;
             setAiNotice(null);
             // 書架只讀摘要層，開書才載完整文件（兩層模型 Q-07）
@@ -820,23 +910,23 @@ export function App() {
             if (!reduceMotion && typeof document.startViewTransition === 'function') {
               document.startViewTransition(() => {
                 flushSync(() => {
-                  commitActiveDoc(targetDoc);
+                  void commitDocument(targetDoc, { forceActivate: true });
                 });
                 if (targetDoc.lastSentenceIndex === 0) {
                   window.scrollTo({ top: 0, behavior: 'instant' });
                 }
               });
             } else {
-              commitActiveDoc(targetDoc);
+              void commitDocument(targetDoc, { forceActivate: true });
               if (targetDoc.lastSentenceIndex === 0) {
                 requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'instant' }));
               }
             }
+            },
+            onImport: handleImportIntent,
+            onReanalyzeDoc: (doc) => handleReanalyzeDoc(doc),
+            onDeleteDoc: handleDeleteDoc,
           }}
-          onImportComplete={handleImportComplete}
-          onReanalyzeDoc={(doc) => handleReanalyzeDoc(doc)}
-          onDeleteDoc={handleDeleteDoc}
-          onNotice={setAppNotice}
         />
       )}
 
@@ -890,22 +980,30 @@ export function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         settings={settings}
-        onChange={handleSettingsChange}
+        onPatch={handleSettingsPatch}
         voices={voices}
-        quota={quota}
-        quotaError={quotaError}
-        onRefreshQuota={() => void refreshQuota()}
-        cacheUsage={cacheUsage}
-        onClearCache={() => void handleClearCache()}
-        sourcesUsage={sourcesUsage}
-        onClearSources={() => void handleClearSources()}
-        templates={templates}
-        onDeleteTemplate={(id) => void handleDeleteTemplate(id)}
-        onClearTemplates={() => void handleClearTemplates()}
-        lexicon={lexicon}
-        onSaveLexiconEntry={(entry) => void handleSaveLexiconEntry(entry)}
-        onDeleteLexiconEntry={(id) => void handleDeleteLexiconEntry(id)}
-        onClearLexicon={() => void handleClearLexicon()}
+        quota={{
+          status: quota,
+          error: quotaError,
+          onRefresh: () => void refreshQuota(),
+        }}
+        storage={{
+          cacheUsage,
+          onClearCache: () => void handleClearCache(),
+          sourcesUsage,
+          onClearSources: () => void handleClearSources(),
+        }}
+        templates={{
+          items: templates,
+          onDelete: (id) => void handleDeleteTemplate(id),
+          onClear: () => void handleClearTemplates(),
+        }}
+        lexicon={{
+          items: lexicon,
+          onSave: (entry) => void handleSaveLexiconEntry(entry),
+          onDelete: (id) => void handleDeleteLexiconEntry(id),
+          onClear: () => void handleClearLexicon(),
+        }}
         onLock={handleLock}
       />
     </>

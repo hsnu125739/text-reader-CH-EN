@@ -863,10 +863,22 @@ progress.app-progress::-moz-progress-bar {
 }
 
 .reader-sentence {
+  /* S5 a11y：句子為 button 語意，重置 button 預設樣式保持原文排版 */
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  text-align: inherit;
   border-radius: 4px;
   padding: 1px 2px;
   cursor: pointer;
   transition: background-color 140ms ease;
+}
+
+.reader-sentence:focus-visible,
+.script-diff:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .reader-sentence:hover {
@@ -1387,6 +1399,12 @@ progress.app-progress::-moz-progress-bar {
 }
 
 .script-diff {
+  /* S5 a11y：差異標記為 button 語意，重置預設樣式 */
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
   border-radius: 4px;
   cursor: pointer;
 }

@@ -7,11 +7,13 @@ import type {
 import type { Degradation } from '../domain/types';
 
 /**
- * ClassificationService（S1 凍結，架構書 v2 §5.1）：分類決策邏輯唯一實作。
- * 決策鏈：指定（specified）＞範本命中＞整份 AI＞降級 prose。
+ * ClassificationService（S1 凍結、S7 PDF 接軌，架構書 v2 §5.1）：分類決策邏輯唯一實作。
+ * 決策鏈：指定（specified）＞範本命中＞直接逐單位＞整份 AI＞低信心自適應升級＞降級 prose。
  * 時機由 adapter capabilities 宣告（Q-01：PDF 解析前、非 PDF 解析後），樣本來源不變。
- * PDF 逐頁/自適應升級仍在 pdf.ts 封裝內部（方案 A，S7 以 callback 接入本服務）；
- * 長 PDF 首段範本比對介面已預留（policy.allowTemplateOnStagedFirstSegment，S7 啟用，Q-03）。
+ * PDF 以方案 A callback 反轉接入（Q-13）：pdf.ts 內部在既有分類點呼叫封裝層綁定的
+ * matchTemplate／classify／classifyPages，三者分別委派 decideHead／decide／decidePages，
+ * 時機與樣本（glyph 原文＋首頁縮圖）不變；長 PDF 首段可比對範本（Q-03）由封裝層
+ * 僅在首段傳入 matchTemplate、pdf.ts 閘門放行 rangeStart===1 共同執行。
  * specified/user 不計入範本學習證據（Q-09）：以 learnable 旗標明示。
  */
 
@@ -25,6 +27,13 @@ export type ClassifyFn = (
   sample: ClassifySample,
 ) => Promise<{ category: DocCategory; confidence: number }>;
 
+export type ClassifyPagesFn = (
+  pages: { pageNumber: number; sampleText: string }[],
+) => Promise<{
+  categories: Record<number, DocCategory>;
+  confidences: Record<number, number>;
+}>;
+
 export type MatchTemplateFn = (
   candidate: FingerprintSignature,
 ) => TemplateFingerprintRecord | null;
@@ -32,7 +41,7 @@ export type MatchTemplateFn = (
 export interface ClassifyPolicy {
   /** 非 PDF 現況：AI 信心不設門檻（具名旗標複刻現況分支） */
   confidenceThreshold: number | null;
-  /** Q-03：長 PDF 首段可比對範本（S7 啟用，S1 僅介面預留） */
+  /** Q-03：長 PDF 首段可比對範本（S7 啟用；封裝層綁定時執行，見檔頭） */
   allowTemplateOnStagedFirstSegment: boolean;
 }
 
@@ -62,36 +71,98 @@ export interface ClassifyInput {
   policy?: ClassifyPolicy;
 }
 
+/** 決策鏈同步段（指定＞範本）：PDF matchTemplate callback 為同步介面，故獨立成段 */
+export interface ClassifyHeadInput {
+  specifiedCategory?: DocCategory;
+  fingerprint?: FingerprintSignature;
+  matchTemplate?: MatchTemplateFn;
+}
+
+export interface ClassifyHeadDecision {
+  decision: CategoryDecision;
+  /** 範本命中時的紀錄本體（封裝層轉換回 pdf.ts callback 形狀用） */
+  template?: TemplateFingerprintRecord;
+}
+
+export interface ClassifyPagesInput {
+  pages: { pageNumber: number; sampleText: string }[];
+  classifyPages: ClassifyPagesFn;
+}
+
+export interface PagesDecision {
+  categories: Record<number, DocCategory>;
+  confidences: Record<number, number>;
+  degradations: Degradation[];
+}
+
 export interface ClassificationService {
   decide(input: ClassifyInput): Promise<CategoryDecision>;
+  /** 指定＞範本（同步）；皆未命中回 null，交由後段（逐單位／整份 AI） */
+  decideHead(input: ClassifyHeadInput): ClassifyHeadDecision | null;
+  /** 直接逐單位分類；失敗不 throw，回空結果＋degradation 事實（Q-04 可見化來源） */
+  decidePages(input: ClassifyPagesInput): Promise<PagesDecision>;
 }
 
 export function createClassificationService(): ClassificationService {
-  return {
-    async decide(input) {
-      const policy = input.policy ?? DEFAULT_CLASSIFY_POLICY;
-
-      if (input.specifiedCategory) {
-        return {
+  const decideHead = (input: ClassifyHeadInput): ClassifyHeadDecision | null => {
+    if (input.specifiedCategory) {
+      return {
+        decision: {
           category: input.specifiedCategory,
           source: 'specified',
           learnable: false,
           degradations: [],
-        };
-      }
+        },
+      };
+    }
 
-      if (input.fingerprint && input.matchTemplate) {
-        const matched = input.matchTemplate(input.fingerprint);
-        if (matched) {
-          return {
+    if (input.fingerprint && input.matchTemplate) {
+      const matched = input.matchTemplate(input.fingerprint);
+      if (matched) {
+        return {
+          decision: {
             category: matched.category,
             source: 'fingerprint',
             templateId: matched.id,
             learnable: true,
             degradations: [],
-          };
-        }
+          },
+          template: matched,
+        };
       }
+    }
+
+    return null;
+  };
+
+  return {
+    decideHead,
+
+    async decidePages(input) {
+      try {
+        const res = await input.classifyPages(input.pages);
+        return { categories: res.categories, confidences: res.confidences, degradations: [] };
+      } catch (err) {
+        console.warn('逐頁分類失敗，改用整份文件分類規則：', err);
+        return {
+          categories: {},
+          confidences: {},
+          degradations: [
+            {
+              stage: 'classify',
+              code: 'CLASSIFY_PAGES_FAILED',
+              message: '逐頁分類失敗，已改用整份文件分類規則',
+            },
+          ],
+        };
+      }
+    },
+
+    async decide(input) {
+      const policy = input.policy ?? DEFAULT_CLASSIFY_POLICY;
+
+      const head = decideHead(input);
+      if (head) return head.decision;
 
       if (!input.classify || !input.sample.sampleText.trim()) {
         return {

@@ -1,4 +1,10 @@
-import type { PlayerState, SleepTimerMode } from '../core/player';
+import {
+  playerErrorMessage,
+  playerIsLoading,
+  playerIsPlaying,
+  type PlayerState,
+  type SleepTimerMode,
+} from '../core/player';
 import { IconClose, IconNext, IconPause, IconPlay, IconPrev } from './icons';
 
 const RATES = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -34,14 +40,17 @@ export function MiniPlayer({
   onDismissError,
 }: MiniPlayerProps) {
   const hasSentences = totalSentences > 0;
+  const isPlaying = playerIsPlaying(state);
+  const isLoading = playerIsLoading(state);
+  const errorMessage = playerErrorMessage(state);
   const posText = hasSentences ? `${state.currentIndex + 1} / ${totalSentences} 句` : '無可朗讀句子';
 
   return (
     <section className="mini-player" aria-label="朗讀播放器">
       <div className="mini-player-inner">
-        {state.errorMessage && (
+        {errorMessage && (
           <div className="mini-player-error" role="alert">
-            <span>{state.errorMessage}</span>
+            <span>{errorMessage}</span>
             <button
               type="button"
               className="btn btn-ghost btn-icon btn-sm"
@@ -86,11 +95,11 @@ export function MiniPlayer({
               className="btn btn-primary mini-player-play"
               onClick={onTogglePlay}
               disabled={!hasSentences}
-              aria-label={state.isPlaying ? '暫停' : '播放'}
+              aria-label={isPlaying ? '暫停' : '播放'}
             >
-              {state.isLoading ? (
+              {isLoading ? (
                 <span className="spinner" aria-label="載入中" />
-              ) : state.isPlaying ? (
+              ) : isPlaying ? (
                 <IconPause width={22} height={22} />
               ) : (
                 <IconPlay width={22} height={22} />
@@ -127,11 +136,11 @@ export function MiniPlayer({
         </div>
 
         <div className="mini-player-status">
-          <span>{state.isLoading ? '語音合成中…' : posText}</span>
+          <span>{isLoading ? '語音合成中…' : posText}</span>
           <span>
             {state.sleepTimer !== 'off'
               ? `睡眠：${formatSleepLabel(state.sleepTimer, state.sleepRemainingSec)}`
-              : posText !== '無可朗讀句子' && state.isLoading
+              : posText !== '無可朗讀句子' && isLoading
                 ? posText
                 : ''}
           </span>

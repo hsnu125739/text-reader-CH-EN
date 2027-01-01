@@ -72,7 +72,7 @@ export function assertBlocksNonEmpty(
 
 /**
  * 軟警告介面（PDF/EPUB，D-05）：超過門檻回傳非阻斷 notice，不 throw。
- * PDF 僅編排層呼叫本函數，不觸碰 pdf.ts 解析（S3 紀律）。
+ * S7 起 PDF 由封裝 adapter probe 呼叫（與 EPUB 一致），不觸碰 pdf.ts 解析。
  */
 export function softSizeWarning(
   format: SourceFormat,

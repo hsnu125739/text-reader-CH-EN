@@ -185,7 +185,7 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
 
     expect(h.ttsCalls.map((c) => c.req.content)).toEqual(['第一句。', '第二句。', '第三句。']);
     expect(h.lastState().currentIndex).toBe(0);
-    expect(h.lastState().isPlaying).toBe(true);
+    expect(h.lastState().status.kind).toBe('playing');
 
     // 重聽已快取的第 0 句 → TTS 呼叫次數不增加
     await h.player.playFrom(0);
@@ -237,8 +237,8 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     await p1;
 
     expect(h.lastState().currentIndex).toBe(1);
-    expect(h.lastState().isPlaying).toBe(true);
-    expect(h.lastState().errorMessage).toBeNull();
+    expect(h.lastState().status.kind).toBe('playing');
+    expect(h.lastState().status.kind).not.toBe('error');
 
     // 切換另一文件會撤銷 blob URL 並重設狀態
     h.player.setDocument(null);
@@ -356,7 +356,7 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     h.player.setSleepTimer('15');
     expect(h.lastState().sleepRemainingSec).toBe(900);
     h.tickMs(900_000);
-    expect(h.lastState().isPlaying).toBe(false);
+    expect(h.lastState().status.kind).not.toBe('playing');
     expect(h.lastState().sleepTimer).toBe('off');
     expect(h.lastState().sleepRemainingSec).toBeNull();
 
@@ -368,7 +368,7 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     await h.flush();
 
     expect(h.lastState().currentIndex).toBe(1);
-    expect(h.lastState().isPlaying).toBe(false);
+    expect(h.lastState().status.kind).not.toBe('playing');
     expect(h.lastState().sleepTimer).toBe('off');
     h.player.destroy();
   });
@@ -413,8 +413,8 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     await p;
     expect(h.audio.src.startsWith('blob:')).toBe(true);
     expect(h.lastState().currentIndex).toBe(0);
-    expect(h.lastState().isPlaying).toBe(true);
-    expect(h.lastState().errorMessage).toBeNull();
+    expect(h.lastState().status.kind).toBe('playing');
+    expect(h.lastState().status.kind).not.toBe('error');
     h.player.destroy();
   });
 
@@ -451,9 +451,9 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
     // 1. 保留 blob URL、不撤銷、錯誤訊息同時帶出真實 NotAllowedError 與 unlock 原因
     expect(h.audio.src.startsWith('blob:')).toBe(true);
     expect(h.revoked).toEqual([]);
-    expect(h.lastState().isPlaying).toBe(false);
-    expect(h.lastState().errorMessage).toContain('play() failed because user gesture expired');
-    expect(h.lastState().errorMessage).toContain('unlock: NotAllowedError: unlock blocked');
+    expect(h.lastState().status.kind).not.toBe('playing');
+    expect(h.lastState().status).toMatchObject({ kind: 'error', message: expect.stringContaining('play() failed because user gesture expired') });
+    expect(h.lastState().status).toMatchObject({ kind: 'error', message: expect.stringContaining('unlock: NotAllowedError: unlock blocked') });
     const firstBlobSrc = h.audio.src;
 
     // 2. 重按 play() 應直接在同一個 blob URL 上同步呼叫 audio.play()，不重新切回靜音 WAV 也不重抓 TTS
@@ -463,8 +463,8 @@ describe('ReaderPlayer（透過外部 adapter seam 測試）', () => {
 
     expect(playSrcs.filter((s) => s.startsWith('data:audio/wav')).length).toBe(1);
     expect(h.ttsCalls.length).toBe(1);
-    expect(h.lastState().isPlaying).toBe(true);
-    expect(h.lastState().errorMessage).toBeNull();
+    expect(h.lastState().status.kind).toBe('playing');
+    expect(h.lastState().status.kind).not.toBe('error');
     h.player.destroy();
   });
 });
