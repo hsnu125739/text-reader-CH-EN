@@ -79,9 +79,12 @@ export interface ClassifyHeadInput {
 }
 
 export interface ClassifyHeadDecision {
-  decision: CategoryDecision;
+  /** 指定／範本命中時的決策；皆未命中（含範本比對失敗降級）為 null，交由後段 */
+  decision: CategoryDecision | null;
   /** 範本命中時的紀錄本體（封裝層轉換回 pdf.ts callback 形狀用） */
   template?: TemplateFingerprintRecord;
+  /** 同步段降級事實（D-P4：範本比對拋錯跳過範本，呼叫端併入 notice 通道） */
+  degradations: Degradation[];
 }
 
 export interface ClassifyPagesInput {
@@ -97,14 +100,14 @@ export interface PagesDecision {
 
 export interface ClassificationService {
   decide(input: ClassifyInput): Promise<CategoryDecision>;
-  /** 指定＞範本（同步）；皆未命中回 null，交由後段（逐單位／整份 AI） */
-  decideHead(input: ClassifyHeadInput): ClassifyHeadDecision | null;
+  /** 指定＞範本（同步）；皆未命中 decision 為 null，交由後段（逐單位／整份 AI） */
+  decideHead(input: ClassifyHeadInput): ClassifyHeadDecision;
   /** 直接逐單位分類；失敗不 throw，回空結果＋degradation 事實（Q-04 可見化來源） */
   decidePages(input: ClassifyPagesInput): Promise<PagesDecision>;
 }
 
 export function createClassificationService(): ClassificationService {
-  const decideHead = (input: ClassifyHeadInput): ClassifyHeadDecision | null => {
+  const decideHead = (input: ClassifyHeadInput): ClassifyHeadDecision => {
     if (input.specifiedCategory) {
       return {
         decision: {
@@ -113,11 +116,29 @@ export function createClassificationService(): ClassificationService {
           learnable: false,
           degradations: [],
         },
+        degradations: [],
       };
     }
 
     if (input.fingerprint && input.matchTemplate) {
-      const matched = input.matchTemplate(input.fingerprint);
+      // D-P4：範本比對拋錯不 fatal——跳過範本走後段（AI 分類），
+      // 降級事實隨回傳供呼叫端發非阻斷 notice；原始錯誤留 console。
+      let matched: TemplateFingerprintRecord | null;
+      try {
+        matched = input.matchTemplate(input.fingerprint);
+      } catch (err) {
+        console.warn('範本比對失敗，跳過範本改走後續分類：', err);
+        return {
+          decision: null,
+          degradations: [
+            {
+              stage: 'classify',
+              code: 'TEMPLATE_MATCH_FAILED',
+              message: '範本比對失敗，已跳過範本比對',
+            },
+          ],
+        };
+      }
       if (matched) {
         return {
           decision: {
@@ -128,11 +149,12 @@ export function createClassificationService(): ClassificationService {
             degradations: [],
           },
           template: matched,
+          degradations: [],
         };
       }
     }
 
-    return null;
+    return { decision: null, degradations: [] };
   };
 
   return {
@@ -162,14 +184,16 @@ export function createClassificationService(): ClassificationService {
       const policy = input.policy ?? DEFAULT_CLASSIFY_POLICY;
 
       const head = decideHead(input);
-      if (head) return head.decision;
+      if (head.decision) return head.decision;
+      // D-P4：同步段降級事實（範本比對失敗）併入後段決策，一併發 notice
+      const headDegradations = head.degradations;
 
       if (!input.classify || !input.sample.sampleText.trim()) {
         return {
           category: 'prose',
           source: 'default',
           learnable: false,
-          degradations: [],
+          degradations: headDegradations,
         };
       }
 
@@ -185,6 +209,7 @@ export function createClassificationService(): ClassificationService {
             confidence: res.confidence,
             learnable: false,
             degradations: [
+              ...headDegradations,
               {
                 stage: 'classify',
                 code: 'LOW_CONFIDENCE',
@@ -199,8 +224,9 @@ export function createClassificationService(): ClassificationService {
           confidence: res.confidence,
           learnable: true,
           // D-01：附圖分類遇 429 改純文字，降級事實可見化（Q-04 notice）
-          degradations:
-            res.degraded === 'text-only'
+          degradations: [
+            ...headDegradations,
+            ...(res.degraded === 'text-only'
               ? [
                   {
                     stage: 'classify' as const,
@@ -208,7 +234,8 @@ export function createClassificationService(): ClassificationService {
                     message: 'AI 視覺額度達速率限制，已改以純文字分類',
                   },
                 ]
-              : [],
+              : []),
+          ],
         };
       } catch (err) {
         console.warn('文件分類失敗，降級為一般文章規則：', err);
@@ -217,6 +244,7 @@ export function createClassificationService(): ClassificationService {
           source: 'default',
           learnable: false,
           degradations: [
+            ...headDegradations,
             {
               stage: 'classify',
               code: 'CLASSIFY_FAILED',

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { cleanTextForSpeech, isTocLeaderLine } from '../src/core/cleaner';
 import { parseLocalFile } from '../src/core/pipeline';
 import { selectCrossPageMergePairs } from '../src/domain/ai-decisions';
+import { PipelineError } from '../src/domain/errors';
 import { parsePdfFile } from '../src/parsers/pdf';
 import { buildPdfBytes, type PdfPageSpec, type PdfTextDrawOp } from './pdf-builder';
 
@@ -12,7 +13,11 @@ function makeFile(buffer: ArrayBuffer, name: string, type = 'application/pdf'): 
 describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測試）', () => {
   it('阻擋純圖片／空白掃描版 PDF 並提示不支援 OCR', async () => {
     const emptyPdf = buildPdfBytes([{ ops: [] }, { ops: [] }]);
-    await expect(parsePdfFile(emptyPdf, 'scanned.pdf')).rejects.toThrow(/OCR|掃描/);
+    // D-P4：掃描偵測拋 PipelineError（友善訊息＋錯誤碼），不再是裸 Error
+    const err = await parsePdfFile(emptyPdf, 'scanned.pdf').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PipelineError);
+    expect(err).toMatchObject({ code: 'EMPTY_CONTENT', stage: 'extract' });
+    expect((err as Error).message).toMatch(/OCR|掃描/);
 
     // 總字數 < 30（僅少量雜訊字元）亦應阻擋
     const sparsePdf = buildPdfBytes([
