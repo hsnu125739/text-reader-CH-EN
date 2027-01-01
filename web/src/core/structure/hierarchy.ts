@@ -25,7 +25,11 @@ import {
   toPersistedStyle,
 } from './style';
 
-export type WebParseResult = ParseResult & { layoutHints?: (BlockLayoutHint | undefined)[] };
+export type WebParseResult = ParseResult & {
+  layoutHints?: (BlockLayoutHint | undefined)[];
+  /** 解析期降級事實（D-P4：範本比對／分類失敗），編排層轉非阻斷 notice（Q-04） */
+  degradations?: Degradation[];
+};
 
 export interface HeadingInputItem {
   index: number;

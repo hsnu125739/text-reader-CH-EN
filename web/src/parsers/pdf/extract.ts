@@ -7,8 +7,9 @@
 // 明示不做：分類／範本／逐頁決策段與縮圖觸發點留在 pdf/index.ts
 // 編排層原地，決策順序與樣本不變；開檔（getDocument）與 destroy
 // 亦留編排層，因 metadata／縮圖／書籤提示後續共用同一 pdfDoc。
-// 已知內部問題不順手修：掃描版仍拋裸 Error（訊息常數隨搬移原樣保留）。
+// D-P4：掃描版偵測拋 PipelineError（EMPTY_CONTENT＋友善訊息），不再是裸 Error。
 import type { ImportProgress } from '@reader/shared';
+import { PipelineError } from '../../domain/errors';
 import type * as PdfjsType from 'pdfjs-dist';
 import type { PdfjsModule } from '../../core/pdfjs-loader';
 import { pickModeKey } from '../../core/structure/style';
@@ -37,7 +38,7 @@ export interface ExtractPagesResult {
 
 /**
  * 逐頁擷取 glyph（range 為編排層正規化後之 1-based 含端點頁碼），
- * 並於擷取後執行掃描版偵測（命中即拋裸 Error，行為與搬移前相同）。
+ * 並於擷取後執行掃描版偵測（命中即拋 PipelineError EMPTY_CONTENT，D-P4）。
  */
 export async function extractPages(
   pdfDoc: PdfjsType.PDFDocumentProxy,
@@ -171,7 +172,7 @@ export async function extractPages(
   const scannedPageCount = Math.max(1, rangeEnd - rangeStart + 1);
   const avgCharsPerPage = totalEffectiveChars / scannedPageCount;
   if ((!isRanged || rangeStart === 1) && (totalEffectiveChars < 30 || avgCharsPerPage < 15)) {
-    throw new Error(SCANNED_PDF_ERROR);
+    throw new PipelineError('EMPTY_CONTENT', 'extract', SCANNED_PDF_ERROR);
   }
 
   return { pages, structHints, largeImagePageSet, scannedPageCount };

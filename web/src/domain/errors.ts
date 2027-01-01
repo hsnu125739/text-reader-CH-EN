@@ -2,7 +2,8 @@
  * PipelineError（S3，架構書 v2 §10／P15）：匯入管線統一錯誤契約。
  * 取代非 PDF parser／編排層的裸 Error；message 即友善使用者訊息（C-171），
  * 原始錯誤保留於 cause 並由 wrapUnknownPipelineError 寫入 console，不外洩給 UI。
- * PDF 內部（parsers/pdf/）舊錯誤形狀於 S7 封裝 adapter 邊界轉換（toPdfPipelineError）。
+ * PDF 內部（parsers/pdf/）掃描偵測自 D-P4 起直接拋 PipelineError；
+ * pdfjs 等第三方例外於封裝 adapter 邊界轉換（toPdfPipelineError）。
  */
 
 export type PipelineStage =

@@ -88,17 +88,45 @@ describe('S7 PDF 封裝：registry 與編排層', () => {
     } as const;
 
     expect(
-      svc.decideHead({ specifiedCategory: 'slides', fingerprint, matchTemplate })?.decision,
+      svc.decideHead({ specifiedCategory: 'slides', fingerprint, matchTemplate }).decision,
     ).toMatchObject({ category: 'slides', source: 'specified', learnable: false });
     const hit = svc.decideHead({ fingerprint, matchTemplate });
-    expect(hit?.decision).toMatchObject({
+    expect(hit.decision).toMatchObject({
       category: 'academic',
       source: 'fingerprint',
       templateId: 'tpl-long-pdf',
     });
-    expect(hit?.template).toBe(fakeTemplate);
-    expect(svc.decideHead({ fingerprint, matchTemplate: () => null })).toBeNull();
-    expect(svc.decideHead({})).toBeNull();
+    expect(hit.template).toBe(fakeTemplate);
+    expect(svc.decideHead({ fingerprint, matchTemplate: () => null }).decision).toBeNull();
+    expect(svc.decideHead({}).decision).toBeNull();
+
+    // D-P4：範本比對拋錯降級——decision null＋degradation，不 throw
+    const warn2 = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const degradedHead = svc.decideHead({
+      fingerprint,
+      matchTemplate: () => {
+        throw new Error('template store exploded');
+      },
+    });
+    expect(degradedHead.decision).toBeNull();
+    expect(degradedHead.degradations[0]).toMatchObject({
+      stage: 'classify',
+      code: 'TEMPLATE_MATCH_FAILED',
+    });
+    // decide() 後段走 AI，降級事實併入決策
+    const degradedDecision = await svc.decide({
+      fingerprint,
+      matchTemplate: () => {
+        throw new Error('template store exploded');
+      },
+      sample: { sampleText: 'hello' },
+      classify: async () => ({ category: 'academic' as const, confidence: 0.9 }),
+    });
+    expect(degradedDecision).toMatchObject({ category: 'academic', source: 'ai' });
+    expect(degradedDecision.degradations.map((d) => d.code)).toEqual([
+      'TEMPLATE_MATCH_FAILED',
+    ]);
+    warn2.mockRestore();
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const failed = await svc.decidePages({

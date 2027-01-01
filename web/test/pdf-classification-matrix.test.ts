@@ -2,13 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TemplateFingerprintRecord } from '@reader/shared';
 import { pdfAdapter } from '../src/adapters/formats/pdf';
 import { LOW_CONFIDENCE_THRESHOLD } from '../src/core/confidence';
-import { PipelineError } from '../src/domain/errors';
 import { parsePdfFile } from '../src/parsers/pdf';
 import { buildPdfBytes } from './pdf-builder';
 
 /**
- * pdf.ts 解構階段 0 T5：分類決策矩陣 characterization（鎖現況、不修行為）。
- * 涵蓋規劃 §3 T5：matchTemplate 拋錯 fatal、逐頁升級低信心門檻邊界、
+ * pdf.ts 解構階段 0 T5：分類決策矩陣 characterization。
+ * 涵蓋規劃 §3 T5：matchTemplate 拋錯（D-P4 後改降級：跳過範本走 AI＋
+ * degradation notice，不再 fatal）、逐頁升級低信心門檻邊界、
  * range 範本閘門（首段 rangeStart=1 比對、rangeStart≠1 不比對）。
  * 全部使用 fake 分類，永不真打 AI。
  */
@@ -50,43 +50,77 @@ function perPageResult(pages: number) {
   };
 }
 
-describe('T5 分類決策矩陣：matchTemplate 拋錯現況（fatal characterization）', () => {
-  it('parsePdfFile：matchTemplate 拋錯直接 reject 原始錯誤，不降級、不呼叫 AI', async () => {
-    const boom = new Error('template store exploded');
-    const classify = vi.fn(async () => ({ category: 'prose' as const, confidence: 0.99 }));
+describe('T5 分類決策矩陣：matchTemplate 拋錯降級（D-P4）', () => {
+  it('parsePdfFile：matchTemplate 拋錯跳過範本走 AI 分類＋degradation，不 reject', async () => {
+    const classify = vi.fn(async () => ({ category: 'academic' as const, confidence: 0.99 }));
     const classifyPages = vi.fn(async () => perPageResult(2));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await expect(
-      parsePdfFile(textPdf(2), 'fatal.pdf', undefined, {
-        matchTemplate: () => {
-          throw boom;
-        },
-        classify,
-        classifyPages,
-      })
-    ).rejects.toBe(boom);
-    expect(classify).not.toHaveBeenCalled();
+    const result = await parsePdfFile(textPdf(2), 'template-fail.pdf', undefined, {
+      matchTemplate: () => {
+        throw new Error('template store exploded');
+      },
+      classify,
+      classifyPages,
+    });
+    warn.mockRestore();
+
+    expect(classify).toHaveBeenCalledTimes(1);
     expect(classifyPages).not.toHaveBeenCalled();
+    expect(result.category).toBe('academic');
+    expect(result.categorySource).toBe('ai');
+    expect(result.templateId).toBeUndefined();
+    expect(result.degradations).toHaveLength(1);
+    expect(result.degradations?.[0]).toMatchObject({
+      stage: 'classify',
+      code: 'TEMPLATE_MATCH_FAILED',
+    });
+    expect(result.blocks.length).toBeGreaterThan(0);
   });
 
-  it('封裝層：matchTemplate 拋錯轉 PipelineError EXTRACT_FAILED（fatal，非 degradation）', async () => {
-    const classify = vi.fn(async () => ({ category: 'prose' as const, confidence: 0.99 }));
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const err = await pdfAdapter
-      .extract({
-        buffer: textPdf(2),
-        fileName: 'fatal-adapter.pdf',
-        matchTemplate: () => {
-          throw new Error('template store exploded');
-        },
-        classify,
-      })
-      .catch((e: unknown) => e);
-    errorSpy.mockRestore();
+  it('封裝層：matchTemplate 拋錯降級走 AI，degradation 隨結果回傳供 notice', async () => {
+    const classify = vi.fn(async () => ({ category: 'academic' as const, confidence: 0.99 }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outcome = await pdfAdapter.extract({
+      buffer: textPdf(2),
+      fileName: 'template-fail-adapter.pdf',
+      matchTemplate: () => {
+        throw new Error('template store exploded');
+      },
+      classify,
+    });
+    warn.mockRestore();
 
-    expect(err).toBeInstanceOf(PipelineError);
-    expect(err).toMatchObject({ code: 'EXTRACT_FAILED', stage: 'extract' });
-    expect(classify).not.toHaveBeenCalled();
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(outcome.category).toBe('academic');
+    expect(outcome.categorySource).toBe('ai');
+    expect(outcome.degradations).toHaveLength(1);
+    expect(outcome.degradations?.[0]).toMatchObject({
+      stage: 'classify',
+      code: 'TEMPLATE_MATCH_FAILED',
+    });
+  });
+
+  it('範本與 AI 皆失敗：兩筆 degradation 依序記錄，降級 prose 不阻斷', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outcome = await pdfAdapter.extract({
+      buffer: textPdf(2),
+      fileName: 'both-fail.pdf',
+      matchTemplate: () => {
+        throw new Error('template store exploded');
+      },
+      classify: async () => {
+        throw new Error('ai down');
+      },
+    });
+    warn.mockRestore();
+
+    expect(outcome.category).toBe('prose');
+    expect(outcome.categorySource).toBe('default');
+    expect(outcome.degradations?.map((d) => d.code)).toEqual([
+      'TEMPLATE_MATCH_FAILED',
+      'CLASSIFY_FAILED',
+    ]);
   });
 
   it('範本命中：跳過 AI、categorySource=fingerprint、templateId 帶出', async () => {
@@ -111,6 +145,8 @@ describe('T5 分類決策矩陣：matchTemplate 拋錯現況（fatal characteriz
       classify,
     });
     expect(specified.category).toBe('slides');
+    // D-P4：PDF 路徑直接標記 specified（型別補齊，不靠封裝層補正）
+    expect(specified.categorySource).toBe('specified');
 
     const perPage = await parsePdfFile(textPdf(2), 'specified-pages.pdf', undefined, {
       pageCategories: { 1: 'slides', 2: 'slides' },
@@ -225,5 +261,6 @@ describe('T5 分類決策矩陣：range 範本閘門', () => {
     expect(matchTemplate).not.toHaveBeenCalled();
     expect(classify).not.toHaveBeenCalled();
     expect(result.category).toBe('academic');
+    expect(result.categorySource).toBe('specified');
   });
 });

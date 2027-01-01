@@ -13,6 +13,7 @@
 // 分類／範本／逐頁決策段維持在此編排（Q-13 方案 A 不變，方案 B 另案）。
 /// <reference types="vite/client" />
 import type {
+  CategorySource,
   DocCategory,
   DocStyleState,
   FingerprintSignature,
@@ -21,6 +22,7 @@ import type {
   TemplateFingerprintRecord,
 } from '@reader/shared';
 import { LOW_CONFIDENCE_THRESHOLD } from '../../core/confidence';
+import type { Degradation } from '../../domain/types';
 import { loadPdfjs } from '../../core/pdfjs-loader';
 import { getPdfLayoutPolicy } from '../../core/rule-registry';
 import { structureBlocks, type WebParseResult } from '../../core/structure/hierarchy';
@@ -201,7 +203,10 @@ export async function parsePdfFile(
 
     // 單次解碼後直接自已提取的 PageData[] 產出摘要，先比對已確認範本，再按需呼叫 AI 分類
     let category: DocCategory = options?.category ?? 'prose';
-    let categorySource: 'ai' | 'fingerprint' | 'default' = 'default';
+    // D-P4：categorySource 型別補 specified，指定類別於 PDF 路徑直接標記一致
+    // （不再靠封裝層事後補正）；降級事實隨結果回傳供編排層發 notice（Q-04）。
+    let categorySource: CategorySource = options?.category ? 'specified' : 'default';
+    const degradations: Degradation[] = [];
     let categoryConfidence: number | undefined;
     let templateId: string | undefined;
     let pageCategories: Record<number, DocCategory> | undefined = options?.pageCategories;
@@ -220,22 +225,43 @@ export async function parsePdfFile(
         pageCategoryConfidences = res.confidences;
         categorySource = 'ai';
       } catch (err) {
+        // D-P4：分類失敗不再靜默 warn——降級事實隨結果回傳，編排層發 notice
         console.warn('PDF 逐頁分類失敗，降級為一般文章規則：', err);
+        degradations.push({
+          stage: 'classify',
+          code: 'CLASSIFY_PAGES_FAILED',
+          message: '逐頁分類失敗，已改用整份文件分類規則',
+        });
         pageCategories = undefined;
         pageCategoryConfidences = undefined;
       }
     };
 
     // Q-03（S7 唯一觸碰行）：長 PDF 首段（rangeStart===1）亦可比對範本；續載段不比對
-    const matchedTemplate =
-      (!isRanged || rangeStart === 1) && !options?.category && !pageCategories && options?.matchTemplate
-        ? options.matchTemplate(fingerprintSignature)
-        : null;
+    // D-P4：範本比對拋錯不 fatal——跳過範本走 AI 分類，降級事實發非阻斷 notice
+    let matchedTemplate: TemplateFingerprintRecord | null = null;
+    if (
+      (!isRanged || rangeStart === 1) &&
+      !options?.category &&
+      !pageCategories &&
+      options?.matchTemplate
+    ) {
+      try {
+        matchedTemplate = options.matchTemplate(fingerprintSignature);
+      } catch (err) {
+        console.warn('PDF 範本比對失敗，跳過範本改走 AI 分類：', err);
+        degradations.push({
+          stage: 'classify',
+          code: 'TEMPLATE_MATCH_FAILED',
+          message: '範本比對失敗，已跳過範本比對',
+        });
+      }
+    }
 
     if (isRanged && options?.category) {
-      // 後續分段沿用骨架階段判定之分類，不重複消耗 AI 額度
+      // 後續分段沿用骨架階段判定之分類，不重複消耗 AI 額度；
+      // categorySource 維持 specified（呼叫端直接指定，D-P4 標記一致）
       category = options.category;
-      categorySource = 'default';
     } else if (matchedTemplate) {
       category = matchedTemplate.category;
       categorySource = 'fingerprint';
@@ -269,7 +295,13 @@ export async function parsePdfFile(
             await runPerPageClassify();
           }
         } catch (err) {
+          // D-P4：分類失敗不再靜默 warn——降級事實隨結果回傳，編排層發 notice
           console.warn('PDF 文件分類失敗，降級為一般文章規則：', err);
+          degradations.push({
+            stage: 'classify',
+            code: 'CLASSIFY_FAILED',
+            message: 'AI 分類失敗，已降級為一般文章規則',
+          });
           category = 'prose';
           categoryConfidence = undefined;
           categorySource = 'default';
@@ -461,6 +493,7 @@ export async function parsePdfFile(
       ...(largeImagePages.length > 0 ? { largeImagePages } : {}),
       fingerprintSignature,
       ...(templateId ? { templateId } : {}),
+      ...(degradations.length > 0 ? { degradations } : {}),
       blocks,
       layoutHints: alignedHints,
     };
