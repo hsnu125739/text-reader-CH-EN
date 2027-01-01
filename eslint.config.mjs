@@ -5,25 +5,110 @@
 //   - web/src/parsers/**    must not import components / db
 //   - web/src/components/** must not import parsers directly
 //     (components go through core/pipeline instead)
+//   - web/src/parsers/pdf/** internal direction (pdf.ts 解構階段 6):
+//     types/constants are leaves, index.ts is the root, and imports only
+//     flow from higher layers to lower ones (no cycles, no same-layer
+//     imports). Layers, low to high:
+//       L0 types, constants
+//       L1 text-join, band, font-style, structure-hints
+//       L2 layout, noise, restore, heading
+//       L3 extract, sample, assemble
+//       root index (orchestration; the only module others must not import)
 //
 // Deliberate exclusions:
-//   - web/src/parsers/pdf.ts is excluded from lint entirely. It is a
-//     long-debugged parser that must not be touched for style fixes;
-//     it remains covered by typecheck and tests.
 //   - corpus/ holds fixture data (no code to lint).
+//   (The former web/src/parsers/pdf.ts lint exclusion ended with the
+//   stage-6 wrap-up: the file is deleted and parsers/pdf/** is linted
+//   like everything else; the moved code needed one unused type-only
+//   import removed, nothing else.)
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 
+// Shared parsers/ boundary (components/db), reused by the pdf/** blocks
+// below because flat-config rule entries replace rather than merge.
+const parsersImportPatterns = [
+  {
+    group: ['**/components/**', '../components/*', '../../components/*'],
+    message: 'parsers/ must not import components/.',
+  },
+  {
+    group: ['**/db/**', '../db/*', '../../db/*'],
+    message:
+      'parsers/ must not import db/ (persistence belongs to core/pipeline and db/).',
+  },
+];
+const parsersSyntaxSelectors = [
+  {
+    selector: 'ImportExpression[source.value=/[/]components[/]/]',
+    message: 'parsers/ must not import components/.',
+  },
+  {
+    selector: 'ImportExpression[source.value=/[/]db[/]/]',
+    message:
+      'parsers/ must not import db/ (persistence belongs to core/pipeline and db/).',
+  },
+];
+
+// pdf/** internal layers (see header). A module may import only from
+// strictly lower layers; same-layer, higher-layer and root (index)
+// imports are banned, which also makes cycles impossible.
+const pdfLayers = [
+  ['types', 'constants'],
+  ['text-join', 'band', 'font-style', 'structure-hints'],
+  ['layout', 'noise', 'restore', 'heading'],
+  ['extract', 'sample', 'assemble'],
+];
+const pdfLayerBlocks = pdfLayers.map((layer, level) => {
+  // Same-layer siblings and every higher layer are banned. Including a
+  // module's own name in its ban group is harmless (it never imports
+  // itself), so one block per layer suffices.
+  const banned = [...pdfLayers.slice(level).flat(), 'index'];
+  const group = banned.flatMap((name) => [`./${name}`, `./${name}.ts`]);
+  return {
+    files: layer.map((name) => `web/src/parsers/pdf/${name}.ts`),
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            ...parsersImportPatterns,
+            ...(level === 0
+              ? [
+                  {
+                    group: ['./*', '../*'],
+                    message:
+                      'pdf/types and pdf/constants are leaves: no relative imports (only @reader/shared types / nothing).',
+                  },
+                ]
+              : [
+                  {
+                    group,
+                    message: `pdf/ internal direction: L${level} modules (${layer.join(', ')}) may import only lower layers; same/higher layers and index (root) are banned to keep the graph acyclic.`,
+                  },
+                ]),
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...parsersSyntaxSelectors,
+        {
+          selector:
+            level === 0
+              ? 'ImportExpression[source.value=/^\\./]'
+              : `ImportExpression[source.value=/^\\.\\/(${banned.join('|')})(\\.ts)?$/]`,
+          message:
+            'pdf/ internal direction: dynamic import must follow the same layer rules as static import.',
+        },
+      ],
+    },
+  };
+});
+
 export default tseslint.config(
   {
-    ignores: [
-      '**/node_modules/**',
-      '**/dist/**',
-      'corpus/**',
-      // See header: do not lint (and do not edit) the PDF parser for lint.
-      'web/src/parsers/pdf.ts',
-    ],
+    ignores: ['**/node_modules/**', '**/dist/**', 'corpus/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -87,34 +172,33 @@ export default tseslint.config(
   {
     files: ['web/src/parsers/**/*.{ts,tsx}'],
     rules: {
+      'no-restricted-imports': ['error', { patterns: parsersImportPatterns }],
+      'no-restricted-syntax': ['error', ...parsersSyntaxSelectors],
+    },
+  },
+  // pdf/** internal direction (stage 6); must come after the parsers/**
+  // block because these entries replace its same-named rules wholesale
+  // (hence the shared parsers patterns/selectors folded in above).
+  ...pdfLayerBlocks,
+  {
+    // Root: index may import every pdf/ submodule, but never the deleted
+    // transitional shim path ('../pdf' would now resolve to itself).
+    files: ['web/src/parsers/pdf/index.ts'],
+    rules: {
       'no-restricted-imports': [
         'error',
         {
           patterns: [
+            ...parsersImportPatterns,
             {
-              group: ['**/components/**', '../components/*', '../../components/*'],
-              message: 'parsers/ must not import components/.',
-            },
-            {
-              group: ['**/db/**', '../db/*', '../../db/*'],
+              group: ['../pdf', '../pdf.ts', './index', './index.ts'],
               message:
-                'parsers/ must not import db/ (persistence belongs to core/pipeline and db/).',
+                'pdf/index.ts is the root: do not import itself or the deleted parsers/pdf.ts shim.',
             },
           ],
         },
       ],
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'ImportExpression[source.value=/[/]components[/]/]',
-          message: 'parsers/ must not import components/.',
-        },
-        {
-          selector: 'ImportExpression[source.value=/[/]db[/]/]',
-          message:
-            'parsers/ must not import db/ (persistence belongs to core/pipeline and db/).',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...parsersSyntaxSelectors],
     },
   },
   {

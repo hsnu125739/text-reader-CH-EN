@@ -14,6 +14,18 @@ export interface PdfTextDrawOp {
   fakeBold?: boolean;
   /** 選用旋轉矩陣 [a, b, c, d]，預設為水平 [1, 0, 0, 1] */
   matrix?: [number, number, number, number];
+  /**
+   * 選用 tagged PDF 結構角色（如 'H1'／'H2'／'Caption'／'Note'／
+   * 'Artifact'）：此 op 以 marked content（MCID）包裹，並在
+   * StructTreeRoot 產生對應 StructElem，供結構樹提示路徑測試。
+   */
+  structRole?: string;
+  /**
+   * 選用文字填色 RGB（各 0–1）：以 `r g b rg` 設定非描邊填色，
+   * 供 operator list 填色擷取（setFillRGBColor）路徑測試。
+   * 同頁任一 op 有填色時，其餘 op 明確設回黑色，避免狀態洩漏。
+   */
+  fillRgb?: [number, number, number];
 }
 
 export interface PdfPageSpec {
@@ -24,6 +36,12 @@ export interface PdfPageSpec {
   lines?: { x1: number; y1: number; x2: number; y2: number }[];
   /** 選用不可見 eoClip 裁切矩形（供確認裁切框不被誤判為分隔線） */
   clipRects?: { x: number; y: number; w: number; h: number }[];
+  /**
+   * 選用頁面內容變換矩陣 [a, b, c, d, e, f]：內容串流開頭以
+   * `a b c d e f cm` 套用，供 operator list transform／矩陣運算路徑測試。
+   * ops／lines 座標皆在變換後空間撰寫。
+   */
+  transform?: [number, number, number, number, number, number];
 }
 
 function escapePdfLiteral(str: string): string {
@@ -116,6 +134,9 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
   // 預留 obj 1 (Catalog) 與 obj 2 (Pages)
   const catalogId = addObj('');
   const pagesId = addObj('');
+  const hasStructTree = pages.some((page) => page.ops.some((op) => op.structRole));
+  // StructTreeRoot 先預留物件編號（StructElem 需引用它為 /P），內容最後填入
+  const structRootId = hasStructTree ? addObj('') : 0;
 
   // 字型物件
   const f1Id = addObj(
@@ -151,11 +172,15 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
 
   const pageIds: number[] = [];
 
-  for (const page of pages) {
+  const structElemsByPage: { role: string; mcid: number }[][] = [];
+  for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
+    const page = pages[pageIdx];
     const w = page.width ?? 612;
     const h = page.height ?? 792;
     const cmds: string[] = [];
 
+    const pageStructElems: { role: string; mcid: number }[] = [];
+    const pageHasFill = page.ops.some((op) => op.fillRgb);
     for (const op of page.ops) {
       const [a, b, c, d] = op.matrix ?? [1, 0, 0, 1];
       const fontKey =
@@ -170,18 +195,25 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
                 : '/F1';
       const trPrefix = op.fakeBold ? '2 Tr ' : '0 Tr ';
 
+      let drawCmd: string;
       if (isCjkFont(op.font)) {
         const hex = Array.from(op.text)
           .map((ch) => toHex2(charToCid.get(ch)!))
           .join('');
-        cmds.push(
-          `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm <${hex}> Tj ET`
-        );
+        drawCmd = `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm <${hex}> Tj ET`;
       } else {
-        cmds.push(
-          `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm (${escapePdfLiteral(op.text)}) Tj ET`
-        );
+        drawCmd = `BT ${trPrefix}${fontKey} ${op.fontSize} Tf ${a} ${b} ${c} ${d} ${op.x} ${op.y} Tm (${escapePdfLiteral(op.text)}) Tj ET`;
       }
+      if (pageHasFill) {
+        const [fr, fg, fb] = op.fillRgb ?? [0, 0, 0];
+        drawCmd = `${fr} ${fg} ${fb} rg ${drawCmd}`;
+      }
+      if (op.structRole) {
+        const mcid = pageStructElems.length;
+        pageStructElems.push({ role: op.structRole, mcid });
+        drawCmd = `/${op.structRole} <</MCID ${mcid}>> BDC ${drawCmd} EMC`;
+      }
+      cmds.push(drawCmd);
     }
 
     for (const r of page.clipRects ?? []) {
@@ -192,14 +224,19 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
       cmds.push(`${ln.x1} ${ln.y1} m ${ln.x2} ${ln.y2} l S`);
     }
 
+    if (page.transform) {
+      cmds.unshift(`${page.transform.join(' ')} cm`);
+    }
     const stream = cmds.join('\n');
     const contentId = addObj(
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`
     );
+    const structParents = hasStructTree ? ` /StructParents ${pageIdx}` : '';
     const pageId = addObj(
-      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [ 0 0 ${w} ${h} ] /Resources << /Font ${fontDict} >> /Contents ${contentId} 0 R >>`
+      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [ 0 0 ${w} ${h} ] /Resources << /Font ${fontDict} >> /Contents ${contentId} 0 R${structParents} >>`
     );
     pageIds.push(pageId);
+    structElemsByPage.push(pageStructElems);
   }
 
   let outlinesId = 0;
@@ -232,9 +269,32 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
       `<< /Type /Outlines /First ${rootInfo.first} 0 R /Last ${rootInfo.last} 0 R /Count ${rootInfo.count} >>`;
   }
 
-  objects[catalogId - 1] = outlinesId
-    ? `<< /Type /Catalog /Pages ${pagesId} 0 R /Outlines ${outlinesId} 0 R >>`
-    : `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  if (hasStructTree) {
+    const allElemIds: number[] = [];
+    const parentTreeNums: string[] = [];
+    structElemsByPage.forEach((elems, pageIdx) => {
+      const elemIds = elems.map((elem) => {
+        const id = addObj(
+          `<< /Type /StructElem /S /${elem.role} /P ${structRootId} 0 R /Pg ${pageIds[pageIdx]} 0 R /K ${elem.mcid} >>`
+        );
+        allElemIds.push(id);
+        return id;
+      });
+      parentTreeNums.push(`${pageIdx} [ ${elemIds.map((id) => `${id} 0 R`).join(' ')} ]`);
+    });
+    objects[structRootId - 1] =
+      `<< /Type /StructTreeRoot /K [ ${allElemIds.map((id) => `${id} 0 R`).join(' ')} ] ` +
+      `/ParentTree << /Nums [ ${parentTreeNums.join(' ')} ] >> /ParentTreeNextKey ${pages.length} >>`;
+  }
+
+  const catalogExtras = [
+    outlinesId ? `/Outlines ${outlinesId} 0 R` : '',
+    hasStructTree ? `/MarkInfo << /Marked true >> /StructTreeRoot ${structRootId} 0 R` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  objects[catalogId - 1] =
+    `<< /Type /Catalog /Pages ${pagesId} 0 R${catalogExtras ? ` ${catalogExtras}` : ''} >>`;
   objects[pagesId - 1] =
     `<< /Type /Pages /Kids [ ${pageIds.map((id) => `${id} 0 R`).join(' ')} ] /Count ${pageIds.length} >>`;
 

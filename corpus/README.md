@@ -24,6 +24,8 @@
 PDF 案例另有 `pdf-snapshot.json`（pdf.ts 解構階段 0 T3/T4）：中間層 PageLine 序列
 （band/colId/layout/isNoise/文字摘要）＋ FingerprintSignature 黃金快照，
 由 `web/test/corpus/pdf-golden.test.ts` 驗證；更新指令與人審紀律見該檔檔頭。
+pdf.ts 解構階段 1–6（`parsers/pdf.ts` 分解為 `parsers/pdf/` 目錄）全程以
+本 corpus baseline＋上述快照零差異為 DoD，baseline 未曾更新。
 
 ## 覆蓋矩陣（格式 × 類別）
 
