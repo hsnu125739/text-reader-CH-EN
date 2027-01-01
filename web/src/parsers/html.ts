@@ -390,10 +390,6 @@ export function extractBlocksWithHintsFromElement(
   return { blocks, layoutHints };
 }
 
-export function extractBlocksFromElement(root: Element, pageNumber?: number): TextBlock[] {
-  return extractBlocksWithHintsFromElement(root, pageNumber).blocks;
-}
-
 function cleanGdocTitle(rawTitle: string, sourceRef: string): string {
   const cleaned = rawTitle
     .replace(/\s*-\s*Google\s*(?:文件|Docs)\s*$/i, '')

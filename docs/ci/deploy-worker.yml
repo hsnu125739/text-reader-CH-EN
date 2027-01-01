@@ -1,0 +1,56 @@
+# Worker CI 部署（D-03）：GitHub App 無 workflows 寫入權限，本檔先備於 docs/ci/。
+# 啟用：手動複製到 .github/workflows/deploy-worker.yml，並在 repo Secrets 新增
+# CLOUDFLARE_API_TOKEN（Workers Scripts: Edit + D1: Edit，僅本帳戶）與
+# CLOUDFLARE_ACCOUNT_ID。詳見 docs/DEPLOYMENT.md。切勿把真 token 寫入本檔。
+name: Deploy Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'shared/**'
+      - '.github/workflows/deploy-worker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and server tests
+        run: npm run typecheck && npm run test -w server
+
+      - name: Apply D1 migrations
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: server
+          command: d1 migrations apply text-reader-quota --remote
+
+      - name: Deploy Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: server
+          command: deploy

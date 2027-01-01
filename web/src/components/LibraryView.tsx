@@ -20,6 +20,10 @@ import { useTabListKeyboard } from '../hooks/useTabListKeyboard';
 import type { LibrarySettingsSlice } from '../types/settings';
 import { Dialog } from './Dialog';
 import { IconMoon, IconPlus, IconSettings, IconSun, IconTrash } from './icons';
+import {
+  LibraryTransferDialog,
+  type LibraryTransferActions,
+} from './LibraryTransfer';
 
 export type { RawSourceInput };
 
@@ -60,6 +64,8 @@ export interface LibraryActions {
   ) => Promise<DocumentRecord>;
   onReanalyzeDoc: (doc: DocumentSummary) => Promise<void>;
   onDeleteDoc: (id: string) => Promise<void>;
+  /** S8 書架匯出/匯入（C-163/C-164） */
+  transfer: LibraryTransferActions;
 }
 
 interface LibraryViewProps {
@@ -87,6 +93,7 @@ export function LibraryView({ docs, cachedDocIds, settings, actions }: LibraryVi
   const { theme, saveSourceLocally } = settings;
   const { onToggleTheme, onOpenSettings, onOpenDoc, onReanalyzeDoc, onDeleteDoc } = actions;
   const [importOpen, setImportOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
   const [tab, setTab] = useState<ImportTab>('paste');
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteText, setPasteText] = useState('');
@@ -193,6 +200,13 @@ export function LibraryView({ docs, cachedDocIds, settings, actions }: LibraryVi
           >
             <IconSettings />
           </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setTransferOpen(true)}
+          >
+            書架備份
+          </button>
           <button type="button" className="btn btn-primary btn-sm" onClick={openImport}>
             <IconPlus width={16} height={16} />
             匯入
@@ -288,6 +302,12 @@ export function LibraryView({ docs, cachedDocIds, settings, actions }: LibraryVi
           </div>
         )}
       </main>
+
+      <LibraryTransferDialog
+        open={transferOpen}
+        onClose={() => setTransferOpen(false)}
+        actions={actions.transfer}
+      />
 
       <Dialog
         open={importOpen}

@@ -22,6 +22,8 @@ export class FileQuotaStore extends MemoryQuotaStore {
       this.data = {
         months: parsed.months ?? {},
         aiDaily: parsed.aiDaily ?? {},
+        authFailures: parsed.authFailures ?? {},
+        anomalies: parsed.anomalies ?? [],
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {

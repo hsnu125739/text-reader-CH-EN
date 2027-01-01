@@ -14,7 +14,6 @@ import { PipelineError } from '../domain/errors';
 export const PDF_STAGED_PAGE_THRESHOLD = 100;
 export const PDF_STAGED_CHUNK_PAGES = 100;
 export const EPUB_STAGED_CHAR_BUDGET = 150_000;
-export const EPUB_STAGED_CHAPTER_THRESHOLD = 10;
 
 const rawBufferCache = new Map<string, ArrayBuffer>();
 

@@ -56,6 +56,18 @@ export function QuotaSection({ status: quota, error: quotaError, onRefresh }: Se
       {quota && (
         <p className="field-hint">今日 AI 智慧整理呼叫：{quota.aiRequestsToday} 次</p>
       )}
+
+      {quota?.anomalies && quota.anomalies.length > 0 && (
+        <div className="alert alert-warn">
+          配額異常記錄（最近 {quota.anomalies.length} 筆）：
+          {quota.anomalies.map((a, i) => (
+            <div key={`${a.at}-${a.kind}-${a.chars}-${i}`}>
+              {a.monthKey} {a.tier} {a.chars} 字元：
+              {a.kind === 'refund-failed' ? '合成失敗退款未成（可能多扣）' : '重試補扣未成'}
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

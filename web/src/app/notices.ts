@@ -6,7 +6,7 @@ import type { Degradation } from '../domain/types';
  * 不阻斷匯入／閱讀）；其他次要降級維持靜默。degradations[] 為資料來源。
  */
 export interface PipelineNotice {
-  kind: 'classify' | 'storage' | 'rule' | 'input';
+  kind: 'classify' | 'storage' | 'rule' | 'input' | 'contract';
   code: string;
   message: string;
 }

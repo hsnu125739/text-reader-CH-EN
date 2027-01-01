@@ -402,8 +402,13 @@ export const HAS_CITATION_CUE_RE = new RegExp(
 );
 
 export const TRAILING_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!]?)$/;
-export const INLINE_DASH_CITATION_RE = /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!])/g;
-export const PAREN_CITATION_RE = /[（(]([^（）()]+?)[）)]([，,。；;：:？?！!]?)/g;
+/** /g regex 以 factory 回傳新實例（P33：避免 lastIndex 共享陷阱） */
+export function inlineDashCitationRe(): RegExp {
+  return /[—─━－]{1,2}\s*([^—─━－。：？！?!]+?)([。：？！?!])/g;
+}
+export function parenCitationRe(): RegExp {
+  return /[（(]([^（）()]+?)[）)]([，,。；;：:？?！!]?)/g;
+}
 const SPEAKABLE_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFFA-Za-z0-9]/;
 
 const REF_LEFT_BOUNDARY = '[\\s（(「『—─━－，,、；;：:參参見见]';
@@ -469,7 +474,7 @@ export function hasSpeakableContent(text: string): boolean {
 export function stripBibleCitationsForSpeech(text: string): string {
   // 1. 移除括號內純出處，保留未重複的句讀
   let result = text.replace(
-    PAREN_CITATION_RE,
+    parenCitationRe(),
     (full, inner: string, afterPunct: string, offset: number, source: string) => {
       if (!isPureCitationList(inner)) return full;
       const prevChar = source.slice(0, offset).trimEnd().slice(-1);
@@ -481,7 +486,7 @@ export function stripBibleCitationsForSpeech(text: string): string {
 
   // 2. 移除破折號引出的純出處串（含後面接著紅字短筆記的情況，保留句末標點）
   result = result.replace(
-    INLINE_DASH_CITATION_RE,
+    inlineDashCitationRe(),
     (full, candidate: string, trailingPunct: string) =>
       HAS_CITATION_CUE_RE.test(candidate) && isPureCitationList(candidate)
         ? trailingPunct

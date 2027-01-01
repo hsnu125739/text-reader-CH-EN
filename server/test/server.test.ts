@@ -88,7 +88,8 @@ describe('AC-02: passcode gate & SSRF protection', () => {
 
     const health = await app.request('/api/health');
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { ok: true });
+    assert.deepEqual(await health.json(), { ok: true, contractVersion: 2 });
+    assert.equal(health.headers.get('X-Contract-Version'), '2');
 
     const missing = await app.request('/api/quota');
     assert.equal(missing.status, 401);
@@ -105,7 +106,7 @@ describe('AC-02: passcode gate & SSRF protection', () => {
       headers: AUTH_HEADERS,
     });
     assert.equal(ok.status, 200);
-    assert.deepEqual(await ok.json(), { ok: true });
+    assert.deepEqual(await ok.json(), { ok: true, contractVersion: 2 });
 
     assert.equal(verifyPasscode(PASSCODE, PASSCODE), true);
     assert.equal(verifyPasscode(PASSCODE, undefined), false);
@@ -1034,7 +1035,7 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
     );
   });
 
-  it('retries once with inserted break tags on HTTP 400 sentences too long and preserves full error message', async () => {
+  it('retries once with inserted break tags on HTTP 400 sentences too long and sanitizes upstream errors', async () => {
     const sentInputs: Array<Record<string, unknown>> = [];
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
@@ -1064,7 +1065,7 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
     const client = new GcpTtsClient(TEST_SA_KEY, mockFetch);
     const content =
       '<speak>本篇讀經：創世記二章九至十二節，約翰福音十四章六節上，約翰一書五章十二節，歌羅西書三章四節上，加拉太書二章二十節上，啟示錄二十一章二節，十八至十九節上，二十一節，二十二章一至二節上。<break time="320ms"/></speak>';
-    const audio = await client.synthesize({
+    const { audio, retryExtraChars } = await client.synthesize({
       inputType: 'ssml',
       content,
       voiceName: 'cmn-CN-Chirp3-HD-Achernar',
@@ -1073,11 +1074,12 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
     });
 
     assert.equal(Buffer.from(audio).toString(), 'FAKE-MP3-BYTES');
+    assert.ok(retryExtraChars > 0, 'retry break tags must report extra chars for top-up charge');
     assert.equal(sentInputs.length, 2);
     assert.equal(sentInputs[0].ssml, content);
     assert.ok(String(sentInputs[1].ssml).includes('<break time="1ms"/>'));
 
-    // 若重試仍失敗（或非句長錯誤），回傳完整 error.message 不被 JSON 截斷
+    // 若重試仍失敗（或非句長錯誤），上游錯誤消毒（S9）：不外洩 error.message 片段
     const failFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes('oauth2.googleapis.com')) {
@@ -1104,7 +1106,12 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
           languageCode: 'cmn-CN',
           tier: 'chirp3_hd',
         }),
-      /Sentence starting with: 測試起頭文字/
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /GCP Cloud TTS 合成失敗（HTTP 400）/);
+        assert.doesNotMatch(err.message, /Sentence starting with/);
+        return true;
+      }
     );
   });
 });
@@ -1144,7 +1151,12 @@ function createSqliteD1(sqlSchema: string): Promise<{ db: D1DatabaseLike; close:
 
 describe('Cloudflare Workers & D1QuotaStore', () => {
   it('enforces atomic quota updates, refund, aiRequestsToday, and handles worker.fetch', async () => {
-    const schema = await readFile(new URL('../migrations/0001_quota.sql', import.meta.url), 'utf-8');
+    const schema =
+      (await readFile(new URL('../migrations/0001_quota.sql', import.meta.url), 'utf-8')) +
+      (await readFile(
+        new URL('../migrations/0002_auth_throttle_anomalies.sql', import.meta.url),
+        'utf-8'
+      ));
     const { db, close } = await createSqliteD1(schema);
     try {
       const store = new D1QuotaStore(db, { wavenet: 10, neural2: 10, chirp3_hd: 10 });
@@ -1175,7 +1187,7 @@ describe('Cloudflare Workers & D1QuotaStore', () => {
 
       const healthRes = await worker.fetch(new Request('https://api.example/api/health'), env);
       assert.equal(healthRes.status, 200);
-      assert.deepEqual(await healthRes.json(), { ok: true });
+      assert.deepEqual(await healthRes.json(), { ok: true, contractVersion: 2 });
 
       const quotaRes = await worker.fetch(
         new Request('https://api.example/api/quota', { headers: AUTH_HEADERS }),

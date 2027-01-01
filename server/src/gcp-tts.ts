@@ -1,4 +1,5 @@
 import type { TtsLanguageCode, VoiceTier } from '@reader/shared';
+import { resolveVoiceTier } from '@reader/shared/contract';
 import { HttpError } from './errors.js';
 
 export interface ServiceAccountKey {
@@ -56,6 +57,15 @@ function extractGcpErrorMessage(detail: string): string {
     // 非 JSON 回應時直接回傳原始片段
   }
   return detail.trim().slice(0, 300);
+}
+
+/**
+ * 上游錯誤消毒（S9）：細節只進 server log，對外只回通用訊息＋HTTP 狀態，
+ * 不洩漏 Gemini/GCP 回應片段。
+ */
+function upstreamError(context: string, status: number, detail: string): HttpError {
+  console.error(`[upstream] ${context} HTTP ${status}: ${detail.slice(0, 500)}`);
+  return new HttpError(502, 'UPSTREAM_ERROR', `${context}失敗（HTTP ${status}），請稍後再試。`);
 }
 
 function isSentenceTooLongError(status: number, message: string): boolean {
@@ -278,13 +288,7 @@ export function sanitizeSsmlForTier(content: string, tier: VoiceTier): string {
   return cleaned;
 }
 
-function detectVoiceTier(name: string): VoiceTier | null {
-  const lower = name.toLowerCase();
-  if (lower.includes('chirp3-hd') || lower.includes('chirp3_hd')) return 'chirp3_hd';
-  if (lower.includes('neural2')) return 'neural2';
-  if (lower.includes('wavenet')) return 'wavenet';
-  return null;
-}
+// 聲線→tier 判定與前端共用 shared/contract 的 resolveVoiceTier（S9 單一真相）
 
 export function parseServiceAccountKey(jsonStr: string | undefined): ServiceAccountKey | undefined {
   if (!jsonStr || jsonStr.trim() === '') return undefined;
@@ -368,8 +372,7 @@ export class GcpTtsClient {
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
-        const detail = await res.text();
-        throw new HttpError(502, 'UPSTREAM_ERROR', `GCP OAuth 換發權杖失敗（HTTP ${res.status}）：${detail.slice(0, 200)}`);
+        throw upstreamError('GCP OAuth 換發權杖', res.status, await res.text());
       }
       const data = (await res.json()) as { access_token?: string; expires_in?: number };
       if (!data.access_token) {
@@ -429,7 +432,13 @@ export class GcpTtsClient {
     return { ok: true, audio: base64ToBytes(data.audioContent) };
   }
 
-  async synthesize(req: TtsSynthesizeRequest): Promise<Uint8Array> {
+  /**
+   * 回傳音訊與重試額外字數：句長重試插入的 break 標籤（及 text→SSML 包裝）
+   * 使實際送出內容變長，呼叫端須補扣差額（S9），不得默默吸收。
+   */
+  async synthesize(
+    req: TtsSynthesizeRequest
+  ): Promise<{ audio: Uint8Array; retryExtraChars: number }> {
     const token = await this.getAccessToken();
     const first = await this.callSynthesize(
       token,
@@ -438,7 +447,7 @@ export class GcpTtsClient {
       req.voiceName,
       req.languageCode
     );
-    if (first.ok) return first.audio;
+    if (first.ok) return { audio: first.audio, retryExtraChars: 0 };
 
     if (isSentenceTooLongError(first.status, first.message)) {
       const retrySsml = insertSentenceBreaksForRetry(req);
@@ -450,20 +459,17 @@ export class GcpTtsClient {
           req.voiceName,
           req.languageCode
         );
-        if (retried.ok) return retried.audio;
-        throw new HttpError(
-          502,
-          'UPSTREAM_ERROR',
-          `GCP Cloud TTS 合成失敗（HTTP ${retried.status}）：${retried.message}`
-        );
+        if (retried.ok) {
+          return {
+            audio: retried.audio,
+            retryExtraChars: Math.max(0, [...retrySsml].length - [...req.content].length),
+          };
+        }
+        throw upstreamError('GCP Cloud TTS 合成', retried.status, retried.message);
       }
     }
 
-    throw new HttpError(
-      502,
-      'UPSTREAM_ERROR',
-      `GCP Cloud TTS 合成失敗（HTTP ${first.status}）：${first.message}`
-    );
+    throw upstreamError('GCP Cloud TTS 合成', first.status, first.message);
   }
 
   async listVoices(): Promise<VoicesResponse> {
@@ -482,8 +488,7 @@ export class GcpTtsClient {
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
-      const detail = await res.text();
-      throw new HttpError(502, 'UPSTREAM_ERROR', `取得 GCP 聲線清單失敗（HTTP ${res.status}）：${detail.slice(0, 200)}`);
+      throw upstreamError('取得 GCP 聲線清單', res.status, await res.text());
     }
 
     const data = (await res.json()) as {
@@ -491,7 +496,7 @@ export class GcpTtsClient {
     };
     const filtered: VoiceInfo[] = [];
     for (const v of data.voices ?? []) {
-      const tier = detectVoiceTier(v.name);
+      const tier = resolveVoiceTier(v.name);
       if (!tier) continue;
       const lang = v.languageCodes?.find(
         (l) => l === 'cmn-TW' || l === 'cmn-CN' || l === 'en-US'

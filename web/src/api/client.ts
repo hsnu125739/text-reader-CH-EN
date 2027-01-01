@@ -5,6 +5,8 @@ import {
   type QuotaStatus,
 } from '@reader/shared';
 import {
+  CONTRACT_VERSION,
+  CONTRACT_VERSION_HEADER,
   isAiCleanResponse,
   isAiClassifyPagesResponse,
   isAiClassifyResponse,
@@ -86,6 +88,8 @@ function assertContract<T>(value: unknown, guard: (v: unknown) => v is T, what: 
 }
 
 let unauthorizedHandler: (() => void) | null = null;
+let contractMismatchHandler: ((serverVersion: number) => void) | null = null;
+let notifiedMismatchVersion: number | null = null;
 
 /**
  * 401 handler 注入（S4）：由 useUnlock 組裝時注入，client 不認識 UI 狀態。
@@ -93,17 +97,28 @@ let unauthorizedHandler: (() => void) | null = null;
  */
 export function configureApiClient(options: {
   onUnauthorized?: (() => void) | null;
+  /** 契約版本不符提示（S9 handshake）：僅提示不硬擋，部署窗口容忍 */
+  onContractMismatch?: ((serverVersion: number) => void) | null;
 }): () => void {
   const handler = options.onUnauthorized ?? null;
+  const mismatchHandler = options.onContractMismatch ?? null;
   unauthorizedHandler = handler;
+  contractMismatchHandler = mismatchHandler;
   return () => {
     if (unauthorizedHandler === handler) unauthorizedHandler = null;
+    if (contractMismatchHandler === mismatchHandler) contractMismatchHandler = null;
   };
 }
 
-/** 相容舊呼叫點的薄包裝；新程式碼用 configureApiClient。 */
-export function setUnauthorizedHandler(fn: (() => void) | null): void {
-  unauthorizedHandler = fn;
+/** 回應帶的契約版本與 client 不符時通知一次（同版本不重複吵） */
+function noteContractVersion(res: Response): void {
+  const raw = res.headers.get(CONTRACT_VERSION_HEADER);
+  if (!raw) return; // 舊後端無 handshake header：容忍，不提示
+  const serverVersion = Number(raw);
+  if (!Number.isFinite(serverVersion) || serverVersion === CONTRACT_VERSION) return;
+  if (notifiedMismatchVersion === serverVersion) return;
+  notifiedMismatchVersion = serverVersion;
+  contractMismatchHandler?.(serverVersion);
 }
 
 /** 所有端點共用的請求選項：AbortSignal 真取消（排隊中亦取消，不耗額度）。 */
@@ -165,6 +180,7 @@ async function apiFetch(
   suppressUnauthorizedCallback = false,
 ): Promise<Response> {
   const headers = new Headers(init.headers);
+  headers.set(CONTRACT_VERSION_HEADER, String(CONTRACT_VERSION));
   const passcode = passcodeOverride ?? getStoredPasscode();
   if (passcode) {
     headers.set('X-App-Passcode', passcode);
@@ -175,6 +191,7 @@ async function apiFetch(
 
   throwIfAborted(init.signal ?? undefined);
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  noteContractVersion(res);
   if (!res.ok) {
     const err = await parseErrorResponse(res);
     if (res.status === 401 && err.code === 'UNAUTHORIZED' && !suppressUnauthorizedCallback) {

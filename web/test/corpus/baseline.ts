@@ -5,7 +5,7 @@ import {
 import {
   DEFAULT_SETTINGS,
 } from '../../src/types/settings';
-import { prepareSentenceSpeech } from '../../src/core/ssml';
+import { prepareSentenceSpeech } from '../../src/core/speech';
 
 /**
  * Golden corpus baseline v2：保留 v1 彙總欄位（相容），另加可讀明細，

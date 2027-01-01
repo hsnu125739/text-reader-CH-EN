@@ -1,5 +1,14 @@
 # 文字朗讀器（中英文 PWA）— 完整系統規格書
 
+> **文件地位（S10 同步，2027-01-01）**：本檔為演進中的歷史規格（Milestone 1–4、P0–P8），
+> **不是現行架構的權威來源**。現行架構以《text-reader-CH-EN-架構書-v2.md》為準，
+> 契約與數字以程式碼為準（`shared/contract.ts`、`shared/types.ts`），
+> 部署以 `docs/DEPLOYMENT.md` 為準，發布檢查與已知落差銷案見 `docs/RELEASE-NOTES.md`，
+> 能力證據見 `docs/CAPABILITY-EVIDENCE.md`。
+> 最後同步基準：commit `551bc6a`（S9）＋ S10 清理分支；S10 僅修正下列可查證的事實落差
+> （端點表、preview 長度、環境變數名、章節編號、樣式方案、AI 觸發時機），
+> 內文其餘歷史敘述（舊版號、舊角色集、verses_only 等演進紀錄）**未逐字同步、不得引用為現況**。
+
 > 版本：v1.4.0（已完成 Milestone 1–4、架構演進 P0–P8 與介面／AI 信心整併）  
 > 狀態：P0–P8 與介面整併完成  
 > 語言：繁體中文（產品支援繁/簡中文與英文）
@@ -81,7 +90,7 @@ flowchart TD
 | --- | --- | --- |
 | 前端框架 | `React 19` + `Vite` + `TypeScript` | 生態成熟、開發快速、靜態輸出可放任意託管 |
 | PWA | `vite-plugin-pwa`（App Shell 快取） | 支援安裝到手機主畫面、離線閱讀已快取文章 |
-| 樣式系統 | CSS Variables + 輕量 CSS Modules（或 Tailwind） | 易於維護米白紙質感／深色雙主題與閱讀排版 |
+| 樣式系統 | CSS Variables + 單一全域 `web/src/styles/theme.css`（S10 更正：未採 CSS Modules/Tailwind） | 易於維護米白紙質感／深色雙主題與閱讀排版 |
 | 本地解析 | `pdfjs-dist`、`mammoth`（docx）、`jszip`（epub）、`@mozilla/readability`（網頁 HTML 正文抽取） | 檔案完全在瀏覽器端解析，後端零記憶體與上傳流量成本 |
 | 本機儲存 | `IndexedDB`（搭配輕量封裝如 `idb`） | 支援儲存大體積音訊 Blob、文章結構與閱讀進度 |
 | 後端框架 | `Hono` + `TypeScript` | 極輕量且跨執行環境：本機用 `@hono/node-server`，未來可原封不動部署至 Cloudflare Workers 或 Cloud Run |
@@ -328,12 +337,12 @@ export interface ApiError {
 4. **註腳編號**：句中上標式 `[1]`、`[註1]` 等標記於送往 TTS 前可濾除（閱讀介面保留原樣或淡化顯示）。
 5. **手動編修與跳過模式**：閱讀頁提供「編輯／跳過」切換，使用者可點擊任意區塊一鍵切換 `skipped`、修改文字內容或調整角色（`h1 / h2 / h3 / body / quote / noise`）。
 
-### 5.2 手動觸發「AI 智慧整理」（Google AI Studio 免費版）
-- **觸發時機**：一律由使用者在閱讀頁手動點擊「AI 智慧整理」按鈕才呼叫，不於匯入時自動執行（最省額度、不影響匯入速度）。
+### 5.3 「AI 智慧整理」觸發（Google AI Studio 免費版）
+- **觸發時機（S10 更正）**：`aiAssistEnabled` 預設開啟；匯入時自動分類、首次開啟文件後背景漸進整理（只整理讀到的區段，省額度），亦可手動觸發。舊敘述「一律手動」已不符現況。
 - **金鑰策略**：使用 **Google AI Studio 免費版 API Key**（不綁 GCP 帳單帳戶，超額只會回傳 HTTP 429 限速，絕不扣款）。
 - **嚴禁改寫原文**：後端 Prompt 要求模型**僅輸出區塊編號與角色分類**，前端依回傳的 `id -> role` 更新 `TextBlock.role` 與 `skipped`（`noise` 自動設 `skipped: true`），**文字內容 100% 保留原文不變**。
 - **節省 Token 策略**：
-  - 單次送出僅傳 `{ id, currentRole, preview }`（每段截斷前 160 字元 + 總字數）。
+  - 單次送出僅傳 `{ id, currentRole, preview }`（每段截斷前 50 字元 `MAX_PREVIEW_CHARS` + 總字數；S10 更正舊值 160）。
   - 長文件依每批最多 80 個區塊分段送出。
   - 呼叫 **Gemini Decisions API**（`POST https://generativelanguage.googleapis.com/v1beta/decisions`，預設模型 `gemini-decision-2`，**0 output tokens**）：將區塊列表組成共享 `input`，對每個區塊發起 `type: "choice"` 分類問題（選項 `h1 / h2 / h3 / body / quote / noise`），單次前向傳播回傳各區塊的 `choice` 與 `confidence`，完全不生成文字。
 - **一鍵還原與錯誤處理**：
@@ -413,7 +422,7 @@ export interface ApiError {
 | `chirp3_hd` | 1,000,000 字元 | **900,000 字元** | 由 `/api/voices` 動態列出 |
 
 - **併發安全**：`QuotaStore.consumeOrReject(monthKey, tier, charCount)` 須採序列化／交易式更新（本機單行程使用記憶體 Mutex + 原子寫入檔案；未來 Cloudflare D1 使用單條條件 `UPDATE ... WHERE used_chars + ? <= hard_limit_chars`），防止連點或預載競態突破上限。
-- **帳單帳戶共用提醒**：GCP 免費額度以**整個帳單帳戶（Billing Account）**合併計算；若其他 GCP 專案也有使用 Cloud TTS，需相應調降環境變數中的 `HARD_LIMIT_*` 數值。
+- **帳單帳戶共用提醒**：GCP 免費額度以**整個帳單帳戶（Billing Account）**合併計算；若其他 GCP 專案也有使用 Cloud TTS，需相應調降環境變數中的 `TTS_LIMIT_*` 數值（S10 更正舊名 `HARD_LIMIT_*`；且程式夾限只能調低）。
 - **GCP Console 必設防線（文件化指引）**：
   1. 在 GCP Console → IAM → Quotas 將 Cloud TTS 每日請求字元數設為安全上限（例如每日 150,000 字元）。
   2. 在 Billing → Budgets & alerts 建立 `$1 USD` 預算警示通知。
@@ -455,6 +464,12 @@ export interface ApiError {
 | `POST /api/ai-classify` | 需通行碼 | 呼叫 Gemini Decision 2 判定文件互斥類別（`prose / academic / sheet_music / slides / bible_outline`，支援首頁縮圖） |
 | `POST /api/ai-classify-pages` | 需通行碼 | 批次逐頁呼叫 Gemini Decision 2（每批最多 40 頁），供「每一頁獨立判定類別」使用 |
 | `POST /api/ai-clean` | 需通行碼 | 呼叫 Gemini 免費層回傳段落分類決策 JSON |
+| `POST /api/ai-merge-pairs` | 需通行碼 | 跨頁合併候選對判定（S10 補列） |
+| `POST /api/ai-hierarchy` | 需通行碼 | 標題/編號層級判定（S10 補列） |
+| `POST /api/ai-ocr-glyphs` | 需通行碼 | PUA 造字字形辨識（S10 補列） |
+
+> S10 同步註記：現行共 12 個端點，契約定義於 `shared/contract.ts`（含錯誤格式
+> `{error:{code,message}}` 與契約版本 handshake，S9）；上表用途為摘要，欄位以 contract 為準。
 
 ### 8.2 關鍵端點請求／回應規格
 

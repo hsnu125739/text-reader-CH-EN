@@ -59,3 +59,10 @@ export {
   type SsmlNode,
   type TierSsmlCapabilities,
 } from './ssml-builder';
+export {
+  buildSpeakingPayload,
+  prepareSentenceSpeech,
+  type PreparedSentenceSpeech,
+  type SpeakingPayload,
+  type SpeakingPayloadOptions,
+} from './prepare';

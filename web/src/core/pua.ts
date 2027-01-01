@@ -3,8 +3,10 @@ import { loadPdfjs } from './pdfjs-loader';
 
 /** Unicode 私用區（BMP Private Use Area） */
 export const PUA_CHAR_RE = /[\uE000-\uF8FF]/;
-export const PUA_GLOBAL_RE = /[\uE000-\uF8FF]/g;
-export const PUA_RUN_RE = /[\uE000-\uF8FF]+/g;
+/** 全域 regex 每次回傳新實例（P33：export 的 /g regex 有 lastIndex 共享陷阱） */
+export function puaRunRe(): RegExp {
+  return /[\uE000-\uF8FF]+/g;
+}
 
 export interface PuaGlyphInfo {
   /** 單一 PUA 字元（如 "\uE5E3"） */
@@ -22,12 +24,6 @@ export interface PuaGlyphInfo {
 export function formatCodePoint(ch: string): string {
   const cp = ch.codePointAt(0) ?? 0;
   return `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
-}
-
-/** 移除尚未對映的 PUA 字元，避免雲端 TTS 唸出怪聲或異常 */
-export function stripPuaChars(text: string): string {
-  if (!PUA_CHAR_RE.test(text)) return text;
-  return text.replace(PUA_GLOBAL_RE, '');
 }
 
 /**

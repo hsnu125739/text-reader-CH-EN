@@ -267,14 +267,6 @@ export async function saveSource(record: SourceBlobRecord): Promise<boolean> {
   });
 }
 
-export async function getSource(id: string): Promise<SourceBlobRecord | undefined> {
-  return guard(async () => {
-    const db = await getDb();
-    const raw = await db.get('sources', id);
-    return raw ? validateSource(raw) : undefined;
-  });
-}
-
 export async function getSourceByDocumentId(
   documentId: string,
 ): Promise<SourceBlobRecord | undefined> {
@@ -282,20 +274,6 @@ export async function getSourceByDocumentId(
     const db = await getDb();
     const raw = await db.getFromIndex('sources', 'by-documentId', documentId);
     return raw ? validateSource(raw) : undefined;
-  });
-}
-
-export async function deleteSourceByDocumentId(documentId: string): Promise<void> {
-  return guard(async () => {
-    const db = await getDb();
-    const tx = db.transaction('sources', 'readwrite');
-    const index = tx.store.index('by-documentId');
-    let cursor = await index.openCursor(IDBKeyRange.only(documentId));
-    while (cursor) {
-      await cursor.delete();
-      cursor = await cursor.continue();
-    }
-    await tx.done;
   });
 }
 
@@ -521,5 +499,193 @@ export async function saveSettings(settings: UserSettings): Promise<void> {
   return guard(async () => {
     const db = await getDb();
     await db.put('settings', settings, 'user');
+  });
+}
+
+// ── S8 書架匯出/匯入（C-163/C-164）────────────────────────────────────────
+
+export interface LibrarySnapshot {
+  documents: FullDocument[];
+  settings: UserSettings;
+  lexicon: LexiconEntry[];
+  templates: TemplateFingerprintRecord[];
+}
+
+/**
+ * 匯出快照：單一唯讀交易讀全部書架資產（文件/設定/詞典/範本）。
+ * 進度以摘要層語意錨點為權威併入完整文件（同 getDocument）；
+ * 原始檔與音訊快取不讀（匯出不含，Q-16）。已刪除文件不匯出。
+ */
+export async function readLibraryForExport(): Promise<LibrarySnapshot> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(
+      ['summaries', 'documents', 'settings', 'templates', 'lexicon', 'tombstones'],
+      'readonly',
+    );
+    const [rawDocs, rawSummaries, rawSettings, rawTemplates, rawLexicon, tombstones] =
+      await Promise.all([
+        tx.objectStore('documents').getAll(),
+        tx.objectStore('summaries').getAll(),
+        tx.objectStore('settings').get('user'),
+        tx.objectStore('templates').getAll(),
+        tx.objectStore('lexicon').getAll(),
+        tx.objectStore('tombstones').getAllKeys(),
+      ]);
+    await tx.done;
+    const tombstoned = new Set(tombstones);
+    const summaryById = new Map(
+      rawSummaries.map((s) => {
+        const summary = validateSummary(s);
+        return [summary.id, summary] as const;
+      }),
+    );
+    const documents = rawDocs
+      .map((raw) => validateFullDocument(raw))
+      .filter((doc) => !tombstoned.has(doc.id))
+      .map((doc) => {
+        const summary = summaryById.get(doc.id);
+        const anchor = summary?.progressAnchor ?? doc.progressAnchor;
+        const index = resolveProgressAnchor(
+          doc,
+          anchor,
+          summary?.lastSentenceIndex ?? doc.lastSentenceIndex,
+        );
+        return {
+          ...doc,
+          lastSentenceIndex: index,
+          ...(anchor ? { progressAnchor: anchor } : {}),
+        };
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return {
+      documents,
+      settings: fillSettingsDefaults(rawSettings ? validateSettings(rawSettings) : undefined),
+      lexicon: rawLexicon.map((item) => validateLexiconEntry(item)),
+      templates: rawTemplates.map((item) => validateTemplate(item)),
+    };
+  });
+}
+
+export interface LibraryImportInput {
+  /** 已勾選的文件（按書覆蓋：同 id 取代既有文件＋摘要） */
+  documents: FullDocument[];
+  /** null＝未勾選設定，不取代目前設定 */
+  settings: Partial<UserSettings> | null;
+  /** 未勾選時傳空陣列，不動既有詞典 */
+  lexicon: LexiconEntry[];
+  /** 未勾選時傳空陣列，不動既有範本 */
+  templates: TemplateFingerprintRecord[];
+}
+
+export interface LibraryImportResult {
+  documents: FullDocument[];
+  settings: UserSettings;
+  lexicon: LexiconEntry[];
+  templates: TemplateFingerprintRecord[];
+  /** 同 id 覆蓋既有文件的本數（使用者勾選匯入的意圖，取代 D-07 另存新 id） */
+  overwrittenDocumentCount: number;
+  /** tombstone 同 id 被勾選匯入而復活的本數 */
+  revivedDocumentCount: number;
+  overwrittenLexiconCount: number;
+  overwrittenTemplateCount: number;
+}
+
+/** 匯入預覽用：現有書架 id 與 tombstone id（標示覆蓋/復活） */
+export async function getLibraryImportState(): Promise<{
+  existingDocumentIds: string[];
+  tombstonedDocumentIds: string[];
+}> {
+  return guard(async () => {
+    const db = await getDb();
+    const [summaryKeys, tombstoneKeys] = await Promise.all([
+      db.getAllKeys('summaries'),
+      db.getAllKeys('tombstones'),
+    ]);
+    return {
+      existingDocumentIds: summaryKeys.map(String),
+      tombstonedDocumentIds: tombstoneKeys.map(String),
+    };
+  });
+}
+
+/**
+ * 匯入寫入：單一交易全有全無，只寫入勾選項目。
+ * 文件按書覆蓋（同 id 文件＋摘要同交易取代、進度以備份為準）；
+ * tombstone 同 id 被勾選匯入視為使用者意圖復活，清除 tombstone。
+ * 詞典/範本同 id 覆蓋；settings 為 null 時不動目前設定。
+ * （使用者 2027-01-01 新指示取代 D-07 另存新 id。）
+ */
+export async function importLibraryData(
+  input: LibraryImportInput,
+): Promise<LibraryImportResult> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(
+      ['summaries', 'documents', 'sources', 'settings', 'templates', 'lexicon', 'tombstones'],
+      'readwrite',
+    );
+    return withTx(tx, async () => {
+      const [summaryKeys, tombstoneKeys, lexiconKeys, templateKeys] =
+        await Promise.all([
+          tx.objectStore('summaries').getAllKeys(),
+          tx.objectStore('tombstones').getAllKeys(),
+          tx.objectStore('lexicon').getAllKeys(),
+          tx.objectStore('templates').getAllKeys(),
+        ]);
+      const existingDocs = new Set(summaryKeys.map(String));
+      const tombstoned = new Set(tombstoneKeys.map(String));
+      const existingLexicon = new Set(lexiconKeys.map(String));
+      const existingTemplates = new Set(templateKeys.map(String));
+
+      let overwrittenDocumentCount = 0;
+      let revivedDocumentCount = 0;
+      for (const doc of input.documents) {
+        if (existingDocs.has(doc.id)) overwrittenDocumentCount += 1;
+        if (tombstoned.has(doc.id)) {
+          revivedDocumentCount += 1;
+          await tx.objectStore('tombstones').delete(doc.id);
+        }
+        // 備份不含原始檔：覆蓋/復活時清掉舊原始檔，避免與新內容誤配
+        const sourceKeys = await tx
+          .objectStore('sources')
+          .index('by-documentId')
+          .getAllKeys(doc.id);
+        for (const key of sourceKeys) {
+          await tx.objectStore('sources').delete(key);
+        }
+        await tx.objectStore('summaries').put(deriveSummary(doc));
+        await tx.objectStore('documents').put(doc);
+      }
+      let overwrittenLexiconCount = 0;
+      for (const entry of input.lexicon) {
+        if (existingLexicon.has(entry.id)) overwrittenLexiconCount += 1;
+        await tx.objectStore('lexicon').put(entry);
+      }
+      let overwrittenTemplateCount = 0;
+      for (const template of input.templates) {
+        if (existingTemplates.has(template.id)) overwrittenTemplateCount += 1;
+        await tx.objectStore('templates').put(template);
+      }
+      let settings: UserSettings;
+      if (input.settings) {
+        settings = fillSettingsDefaults(validateSettings(input.settings));
+        await tx.objectStore('settings').put(settings, 'user');
+      } else {
+        const raw = await tx.objectStore('settings').get('user');
+        settings = fillSettingsDefaults(raw ? validateSettings(raw) : undefined);
+      }
+
+      return {
+        documents: input.documents,
+        settings,
+        lexicon: input.lexicon,
+        templates: input.templates,
+        overwrittenDocumentCount,
+        revivedDocumentCount,
+        overwrittenLexiconCount,
+        overwrittenTemplateCount,
+      };
+    });
   });
 }

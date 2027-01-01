@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import type { VoiceTier } from '@reader/shared';
+import type { QuotaAnomaly } from '@reader/shared';
+import {
+  CONTRACT_VERSION,
+  CONTRACT_VERSION_HEADER,
+  resolveVoiceTier,
+} from '@reader/shared/contract';
 import { assertPasscode, verifyPasscode } from './auth.js';
 import { HttpError } from './errors.js';
 import { fetchPublicUrl, type HostResolver } from './fetch-url.js';
@@ -51,18 +56,47 @@ const IMAGE_MAX_JSON_BYTES = 512 * 1024;
 const MAX_AI_TEXT_FIELD_CHARS = 500;
 const MAX_AI_META_FIELD_CHARS = 128;
 
-async function parseJsonObject(
-  req: Request,
-  maxBytes = DEFAULT_MAX_JSON_BYTES
-): Promise<Record<string, unknown>> {
+/**
+ * JSON body 串流上限（S9）：逐 chunk 讀取、超過上限立即中斷，
+ * 不在 Content-Length 缺失時先全讀入記憶體才驗大小。
+ */
+async function readBodyWithLimit(req: Request, maxBytes: number): Promise<string> {
   const cl = Number(req.headers.get('content-length'));
   if (Number.isFinite(cl) && cl > maxBytes) {
     throw new HttpError(400, 'INVALID_INPUT', '請求內容超過大小上限。');
   }
-  const raw = await req.text();
-  if (encoder.encode(raw).byteLength > maxBytes) {
-    throw new HttpError(400, 'INVALID_INPUT', '請求內容超過大小上限。');
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new HttpError(400, 'INVALID_INPUT', '請求內容超過大小上限。');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+async function parseJsonObject(
+  req: Request,
+  maxBytes = DEFAULT_MAX_JSON_BYTES
+): Promise<Record<string, unknown>> {
+  const raw = await readBodyWithLimit(req, maxBytes);
   let body: unknown;
   try {
     body = JSON.parse(raw);
@@ -90,9 +124,38 @@ export function createApp(deps: AppDeps): Hono {
     cors({
       origin: origins.length === 1 ? origins[0] : origins,
       allowMethods: ['GET', 'POST', 'OPTIONS'],
-      allowHeaders: ['Content-Type', 'X-App-Passcode'],
-      exposeHeaders: ['X-TTS-Chars-Charged', 'X-TTS-Tier-Remaining', 'Retry-After'],
+      allowHeaders: ['Content-Type', 'X-App-Passcode', CONTRACT_VERSION_HEADER],
+      exposeHeaders: ['X-TTS-Chars-Charged', 'X-TTS-Tier-Remaining', 'Retry-After', CONTRACT_VERSION_HEADER],
     })
+  );
+
+  /** AI 計數 best-effort（S9/D-01）：只統計不硬鎖，計數失敗不使已成功回應變 500 */
+  const noteAiRequest = async (): Promise<void> => {
+    try {
+      await deps.quotaStore.incrementAiRequests(nowFn());
+    } catch (err) {
+      console.error('[ai.count]', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  /** 配額異常記錄 best-effort：記錄失敗只進 log，不影響主回應 */
+  const noteAnomaly = async (anomaly: QuotaAnomaly): Promise<void> => {
+    console.error('[quota.anomaly]', JSON.stringify(anomaly));
+    try {
+      await deps.quotaStore.recordAnomaly(anomaly);
+    } catch (err) {
+      console.error('[quota.anomaly.record]', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // 契約版本 handshake（S9）：所有 /api/* 回應帶版本 header；不符僅由 client 提示，不硬擋
+  app.use('/api/*', async (c, next) => {
+    await next();
+    c.header(CONTRACT_VERSION_HEADER, String(CONTRACT_VERSION));
+  });
+
+  app.notFound((c) =>
+    c.json({ error: { code: 'NOT_FOUND', message: '找不到此端點。' } }, 404)
   );
 
   app.onError((err, c) => {
@@ -109,18 +172,56 @@ export function createApp(deps: AppDeps): Hono {
     );
   });
 
-  app.get('/api/health', (c) => c.json({ ok: true }));
+  app.get('/api/health', (c) => c.json({ ok: true, contractVersion: CONTRACT_VERSION }));
+
+  /**
+   * 通行碼失敗節流（S9）：以來源 IP 為鍵（Worker 的 CF-Connecting-IP 為準；
+   * 本機/反向代理退回 X-Forwarded-For 首段，無則共用 unknown 桶）。
+   * 鎖定期間直接 429 且不延長窗口；成功清除計數。
+   * 節流 store 故障時 fail-open 只進 log（通行碼本身仍把關，見部署手冊）。
+   */
+  const authKey = (c: { req: { header(name: string): string | undefined } }): string =>
+    c.req.header('CF-Connecting-IP')?.trim() ||
+    c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown';
 
   app.use('/api/*', async (c, next) => {
     if (c.req.path === '/api/health') return next();
+    const key = authKey(c);
+    let priorFailures = 0;
+    try {
+      const throttle = await deps.quotaStore.getAuthThrottle(key, nowFn());
+      priorFailures = throttle.failures;
+      if (throttle.locked) {
+        throw new HttpError(
+          429,
+          'RATE_LIMITED',
+          '通行碼失敗次數過多，請稍後再試。',
+          throttle.retryAfterSec
+        );
+      }
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      console.error('[auth.throttle]', err instanceof Error ? err.message : String(err));
+    }
     const provided = c.req.header('X-App-Passcode');
     if (!verifyPasscode(expectedPasscode, provided)) {
+      try {
+        await deps.quotaStore.recordAuthFailure(key, nowFn());
+      } catch (err) {
+        console.error('[auth.record]', err instanceof Error ? err.message : String(err));
+      }
       throw new HttpError(401, 'UNAUTHORIZED', '通行碼錯誤或未提供。');
+    }
+    try {
+      if (priorFailures > 0) await deps.quotaStore.clearAuthFailures(key);
+    } catch (err) {
+      console.error('[auth.clear]', err instanceof Error ? err.message : String(err));
     }
     return next();
   });
 
-  app.post('/api/auth/verify', (c) => c.json({ ok: true }));
+  app.post('/api/auth/verify', (c) => c.json({ ok: true, contractVersion: CONTRACT_VERSION }));
 
   app.get('/api/quota', async (c) => {
     const status = await deps.quotaStore.getStatus(nowFn());
@@ -164,7 +265,24 @@ export function createApp(deps: AppDeps): Hono {
       throw new HttpError(400, 'INVALID_INPUT', 'tier 必須為 wavenet、neural2 或 chirp3_hd。');
     }
 
-    const voiceTier = tier as VoiceTier;
+    // TTS tier 後端權威核對（S9）：聲線→tier 由後端判定，前端宣告僅為提示；
+    // 不符或無法判定（未納入配額等級的聲線）一律拒絕、零扣額零上游。
+    const authoritativeTier = resolveVoiceTier(voiceName.trim());
+    if (authoritativeTier === null) {
+      throw new HttpError(
+        400,
+        'TIER_MISMATCH',
+        '此聲線未納入配額等級，請改選聲線清單中的聲線。'
+      );
+    }
+    if (authoritativeTier !== tier) {
+      throw new HttpError(
+        400,
+        'TIER_MISMATCH',
+        `聲線等級與宣告不符（聲線為 ${authoritativeTier}），請重新選擇聲線後再試。`
+      );
+    }
+    const voiceTier = authoritativeTier;
     const effectiveContent = inputType === 'ssml' ? sanitizeSsmlForTier(content, voiceTier) : content;
     if (encoder.encode(effectiveContent).byteLength > MAX_TTS_BYTES) {
       throw new HttpError(400, 'INVALID_INPUT', `單次 TTS 內容不可超過 ${MAX_TTS_BYTES} bytes。`);
@@ -189,29 +307,70 @@ export function createApp(deps: AppDeps): Hono {
     }
 
     let audio: Uint8Array;
+    let retryExtraChars: number;
     try {
-      audio = await deps.ttsClient.synthesize({
+      const result = await deps.ttsClient.synthesize({
         inputType,
         content: effectiveContent,
         voiceName: voiceName.trim(),
         languageCode: languageCode.trim(),
         tier: voiceTier,
       });
+      audio = result.audio;
+      retryExtraChars = result.retryExtraChars;
     } catch (err) {
       try {
         await deps.quotaStore.refund(reservation.monthKey, voiceTier, charCount);
       } catch (refundErr) {
         console.error('[tts.refund]', refundErr instanceof Error ? refundErr.message : String(refundErr));
+        await noteAnomaly({
+          at: nowFn().toISOString(),
+          kind: 'refund-failed',
+          tier: voiceTier,
+          chars: charCount,
+          monthKey: reservation.monthKey,
+        });
       }
       throw err;
+    }
+
+    // 重試 break 標籤補扣（S9）：音訊已合成，補扣不成不扣留音訊，
+    // 改記錄異常並於配額查詢呈現；補扣成功則反映於回應 header。
+    let chargedChars = charCount;
+    let remainingChars = reservation.remainingChars;
+    if (retryExtraChars > 0) {
+      try {
+        const extra = await deps.quotaStore.consumeOrReject(voiceTier, retryExtraChars, nowFn());
+        if (extra.ok) {
+          chargedChars += retryExtraChars;
+          remainingChars = extra.remainingChars;
+        } else {
+          await noteAnomaly({
+            at: nowFn().toISOString(),
+            kind: 'retry-extra-unpaid',
+            tier: voiceTier,
+            chars: retryExtraChars,
+            monthKey: reservation.monthKey,
+          });
+        }
+      } catch (err) {
+        console.error('[tts.retry-charge]', err instanceof Error ? err.message : String(err));
+        await noteAnomaly({
+          at: nowFn().toISOString(),
+          kind: 'retry-extra-unpaid',
+          tier: voiceTier,
+          chars: retryExtraChars,
+          monthKey: reservation.monthKey,
+        });
+      }
     }
 
     return new Response(audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer, {
       status: 200,
       headers: {
         'Content-Type': 'audio/mpeg',
-        'X-TTS-Chars-Charged': String(charCount),
-        'X-TTS-Tier-Remaining': String(reservation.remainingChars),
+        'X-TTS-Chars-Charged': String(chargedChars),
+        'X-TTS-Tier-Remaining': String(remainingChars),
       },
     });
   });
@@ -262,7 +421,7 @@ export function createApp(deps: AppDeps): Hono {
       model: deps.geminiModel,
       fetchFn: deps.fetchFn,
     });
-    await deps.quotaStore.incrementAiRequests(nowFn());
+    await noteAiRequest();
     return c.json({ decisions });
   });
 
@@ -309,7 +468,7 @@ export function createApp(deps: AppDeps): Hono {
       model: deps.geminiModel,
       fetchFn: deps.fetchFn,
     });
-    await deps.quotaStore.incrementAiRequests(nowFn());
+    await noteAiRequest();
     return c.json({ decisions });
   });
 
@@ -390,7 +549,7 @@ export function createApp(deps: AppDeps): Hono {
       model: deps.geminiModel,
       fetchFn: deps.fetchFn,
     });
-    await deps.quotaStore.incrementAiRequests(nowFn());
+    await noteAiRequest();
     return c.json({ decisions });
   });
 
@@ -428,7 +587,7 @@ export function createApp(deps: AppDeps): Hono {
         fetchFn: deps.fetchFn,
       }
     );
-    await deps.quotaStore.incrementAiRequests(nowFn());
+    await noteAiRequest();
     return c.json(result);
   });
 
@@ -465,7 +624,7 @@ export function createApp(deps: AppDeps): Hono {
       model: deps.geminiModel,
       fetchFn: deps.fetchFn,
     });
-    await deps.quotaStore.incrementAiRequests(nowFn());
+    await noteAiRequest();
     return c.json({ pages: results });
   });
 
@@ -538,7 +697,7 @@ export function createApp(deps: AppDeps): Hono {
         fetchFn: deps.fetchFn,
       }
     );
-    await deps.quotaStore.incrementAiRequests(nowFn());
+    await noteAiRequest();
     return c.json(result);
   });
 

@@ -20,12 +20,36 @@ import type {
 export type ErrorCode = ApiErrorCode;
 export type { ApiError, QuotaStatus };
 
+/**
+ * 契約版本 handshake（S9）：client 帶 X-Contract-Version、server 回同名 header
+ * 與 health/auth body 的 contractVersion。不符僅提示、不硬擋（部署窗口容忍，
+ * 前後端同批發布仍為原則）。v1 為 S1 凍結形狀（無版本欄位），v2 為 S9。
+ */
+export const CONTRACT_VERSION = 2;
+export const CONTRACT_VERSION_HEADER = 'X-Contract-Version';
+
+/**
+ * 聲線名稱 → tier 權威對照（S9 單一真相，前後端共用）。
+ * 以 GCP 聲線命名慣例判定；無法判定回 null（後端拒絕，避免 Studio 等
+ * 未納入配額等級的高價聲線以低 tier 宣告繞過硬鎖）。
+ * chirp 一律歸最高等級 chirp3_hd（零帳單防線從嚴）。
+ */
+export function resolveVoiceTier(voiceName: string): VoiceTier | null {
+  const lower = voiceName.toLowerCase();
+  if (lower.includes('chirp')) return 'chirp3_hd';
+  if (lower.includes('neural2')) return 'neural2';
+  if (lower.includes('wavenet')) return 'wavenet';
+  return null;
+}
+
 export interface HealthResponse {
   ok: true;
+  contractVersion?: number;
 }
 
 export interface AuthVerifyResponse {
   ok: true;
+  contractVersion?: number;
 }
 
 export interface VoiceOption {
@@ -138,6 +162,8 @@ export interface AiClassifyRequest {
 export interface AiClassifyResponse {
   category: DocCategory;
   confidence: number;
+  /** D-01 降級事實：附圖分類遇上游 429 時改純文字分類成功 */
+  degraded?: 'text-only';
 }
 
 export interface AiClassifyPageInput {
@@ -209,6 +235,8 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
   'QUOTA_EXCEEDED',
   'RATE_LIMITED',
   'INVALID_INPUT',
+  'TIER_MISMATCH',
+  'NOT_FOUND',
   'URL_BLOCKED',
   'URL_FETCH_FAILED',
   'UPSTREAM_ERROR',
@@ -225,12 +253,31 @@ export function isApiErrorBody(value: unknown): value is { error: ApiError } {
 }
 
 export function isOkResponse(value: unknown): value is HealthResponse {
-  return isRecord(value) && value.ok === true;
+  return (
+    isRecord(value) &&
+    value.ok === true &&
+    (value.contractVersion === undefined || isFiniteNumber(value.contractVersion))
+  );
 }
 
 export function isQuotaStatus(value: unknown): value is QuotaStatus {
   if (!isRecord(value) || typeof value.monthKey !== 'string') return false;
   if (!isFiniteNumber(value.aiRequestsToday) || !isRecord(value.tiers)) return false;
+  if (
+    value.anomalies !== undefined &&
+    (!Array.isArray(value.anomalies) ||
+      !value.anomalies.every(
+        (a) =>
+          isRecord(a) &&
+          typeof a.at === 'string' &&
+          (a.kind === 'refund-failed' || a.kind === 'retry-extra-unpaid') &&
+          typeof a.tier === 'string' &&
+          isFiniteNumber(a.chars) &&
+          typeof a.monthKey === 'string',
+      ))
+  ) {
+    return false;
+  }
   const tiers = value.tiers;
   return (['wavenet', 'neural2', 'chirp3_hd'] as const).every((tier) => {
     const usage = tiers[tier];
@@ -309,7 +356,8 @@ export function isAiClassifyResponse(value: unknown): value is AiClassifyRespons
     isRecord(value) &&
     typeof value.category === 'string' &&
     DOC_CATEGORIES.has(value.category) &&
-    isFiniteNumber(value.confidence)
+    isFiniteNumber(value.confidence) &&
+    (value.degraded === undefined || value.degraded === 'text-only')
   );
 }
 

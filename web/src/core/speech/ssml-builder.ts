@@ -1,4 +1,5 @@
 import type { VoiceTier } from '@reader/shared';
+import { resolveVoiceTier } from '@reader/shared/contract';
 
 export type SsmlNode =
   | { type: 'text'; text: string }
@@ -51,16 +52,12 @@ export const TIER_SSML_CAPABILITIES: Record<VoiceTier, TierSsmlCapabilities> = {
 };
 
 /**
- * 依聲線名稱推斷語音層級（與 server/src/gcp-tts.ts detectVoiceTier 對齊）。
+ * 依聲線名稱推斷語音層級：判定邏輯與後端共用 shared/contract 的
+ * resolveVoiceTier（S9 單一真相，避免宣告與後端權威判定漂移誤拒）；
+ * 無法判定時前端退回設定值，後端將以 TIER_MISMATCH 拒絕並提示改選聲線。
  */
 export function inferVoiceTier(voiceName: string, fallback: VoiceTier): VoiceTier {
-  const lower = voiceName.toLowerCase();
-  if (lower.includes('chirp3-hd') || lower.includes('chirp3_hd') || lower.includes('chirp')) {
-    return 'chirp3_hd';
-  }
-  if (lower.includes('neural2')) return 'neural2';
-  if (lower.includes('wavenet')) return 'wavenet';
-  return fallback;
+  return resolveVoiceTier(voiceName) ?? fallback;
 }
 
 /**

@@ -27,11 +27,15 @@ const CJK_OR_PUNCT_CLASS =
   '[\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uF900-\\uFAFF，。！？；：、（）「」『』《》【】—…]';
 const CJK_GAP_RE = new RegExp(`(${CJK_OR_PUNCT_CLASS})[ \\t\\u3000]+(${CJK_OR_PUNCT_CLASS})`, 'g');
 
-/** 裸網址（超過 30 字元時於朗讀文字中移除） */
-export const BARE_URL_RE = /https?:\/\/[^\s<>()[\]{}"'「」『』，。！？；：、]+/gi;
+/** 裸網址（超過 30 字元時於朗讀文字中移除）；/g regex 以 factory 回傳新實例（P33） */
+export function bareUrlRe(): RegExp {
+  return /https?:\/\/[^\s<>()[\]{}"'「」『』，。！？；：、]+/gi;
+}
 
-/** 句中註腳標記：[1]、[12]、[註1]、[注 2] */
-export const FOOTNOTE_RE = /\[\s*(?:[註注]\s*)?\d+\s*\]/g;
+/** 句中註腳標記：[1]、[12]、[註1]、[注 2]；/g regex 以 factory 回傳新實例（P33） */
+export function footnoteRe(): RegExp {
+  return /\[\s*(?:[註注]\s*)?\d+\s*\]/g;
+}
 
 /** 常見中文與英文章節標題樣式 */
 export const CHAPTER_HEADING_RE =
@@ -156,22 +160,15 @@ export function collapseCjkSpaces(text: string): string {
  * - 整理多餘空白
  */
 export function cleanTextForSpeech(text: string): string {
-  const withoutLongUrls = text.replace(BARE_URL_RE, (match) =>
+  const withoutLongUrls = text.replace(bareUrlRe(), (match) =>
     match.length > 30 ? '' : match
   );
-  const withoutFootnotes = withoutLongUrls.replace(FOOTNOTE_RE, '');
+  const withoutFootnotes = withoutLongUrls.replace(footnoteRe(), '');
   return withoutFootnotes.replace(/[ \t]+/g, ' ').trim();
 }
 
 /** 簡易 Markdown 標題前綴（# / ## / ###） */
 const MD_HEADING_PREFIX_RE = /^(#{1,3})\s+(.+?)\s*#*\s*$/;
-
-/**
- * 依純文字行內容偵測簡易標題角色與層級（供 txt / paste 與輔助判斷使用）。
- */
-export function detectSimpleHeadingRole(text: string): BlockRole {
-  return parseSimpleHeading(text).role;
-}
 
 /**
  * 解析純文字行的簡易標題角色、層級與淨化文字（若是 `# / ## / ###` 前綴則去除前導 `#` 與空白）。
@@ -232,8 +229,8 @@ export {
   COLON_BOOK_FULL_NAMES,
   FULL_COLON_BIBLE_REF_RE,
   HAS_CITATION_CUE_RE,
-  INLINE_DASH_CITATION_RE,
-  PAREN_CITATION_RE,
+  inlineDashCitationRe,
+  parenCitationRe,
   TRAILING_DASH_CITATION_RE,
   expandBibleReferencesForSpeech,
   formatChVerseRun,

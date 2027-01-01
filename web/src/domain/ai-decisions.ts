@@ -1304,6 +1304,8 @@ export function restoreRuleRoles(
   mixedLangMode: MixedLangMode
 ): DocumentRecord {
   const restoredBlocks: TextBlock[] = doc.blocks.map((block) => {
+    // S8：user-edit 區塊（新增/拆分）無規則判斷可還原，使用者內容原樣保留
+    if (block.origin === 'user-edit') return block;
     const nextFlags = block.flags?.filter(
       (f) => f !== 'none_answer' && f !== 'ai_rule_disagree' && f !== 'low_confidence'
     );

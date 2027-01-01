@@ -24,7 +24,7 @@ import {
   isNavigableHeading,
   type ReadingOptionId,
 } from './speech';
-import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './ssml';
+import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './speech';
 import { resolveProgressAnchor } from '../domain/progress-anchor';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';

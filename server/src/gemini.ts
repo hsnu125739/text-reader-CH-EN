@@ -51,7 +51,16 @@ export function isValidBlockRole(value: unknown): value is AiCleanRole {
 }
 
 function toFiniteConfidence(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  // 夾限 0–1（架構書 §12.1）：上游回傳異常值不外洩至契約
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(1, Math.max(0, value))
+    : 0;
+}
+
+/** 上游錯誤消毒（S9）：細節只進 server log，對外通用訊息 */
+function upstreamError(context: string, status: number, detail: string): HttpError {
+  console.error(`[upstream] ${context} HTTP ${status}: ${detail.slice(0, 500)}`);
+  return new HttpError(502, 'UPSTREAM_ERROR', `${context}失敗（HTTP ${status}），請稍後再試。`);
 }
 
 export function isValidDocCategory(value: unknown): value is DocCategory {
@@ -63,6 +72,7 @@ export type AiClassifyInput = AiClassifyRequest;
 export interface AiClassifyResult {
   category: DocCategory;
   confidence: number;
+  degraded?: 'text-only';
 }
 
 export type AiClassifyPageInput = ContractAiClassifyPageInput;
@@ -92,7 +102,7 @@ function resolveDecisionModel(options: GeminiClientOptions): { apiKey: string; m
     throw new HttpError(
       500,
       'CONFIG_MISSING',
-      `GEMINI_MODEL 必須為 Decisions API 模型（例如 gemini-decision-2），目前為：${model}`
+      'GEMINI_MODEL 必須為 Decisions API 模型（例如 gemini-decision-2）。'
     );
   }
   return { apiKey: options.apiKey, model };
@@ -151,12 +161,7 @@ async function requestDecisions(
     throw new HttpError(429, 'RATE_LIMITED', rateLimitMessage, retryAfterSec);
   }
   if (!res.ok) {
-    const detail = await res.text();
-    throw new HttpError(
-      502,
-      'UPSTREAM_ERROR',
-      `Gemini Decisions API 呼叫失敗（HTTP ${res.status}）：${detail.slice(0, 200)}`
-    );
+    throw upstreamError('Gemini Decisions API 呼叫', res.status, await res.text());
   }
 
   const body = (await res.json()) as { answers?: Record<string, DecisionAnswer> };
@@ -301,26 +306,46 @@ export async function classifyDocumentCategoryWithGemini(
         ]
       : trimmedText;
 
-  const answers = await requestDecisions(
-    {
-      input: multimodalInput,
-      questions: {
-        doc_category: {
-          type: 'choice',
-          instructions: '判斷這份文件屬於哪一個互斥的文件類別。',
-          criteria,
+  const ask = (input: unknown) =>
+    requestDecisions(
+      {
+        input,
+        questions: {
+          doc_category: {
+            type: 'choice',
+            instructions: '判斷這份文件屬於哪一個互斥的文件類別。',
+            criteria,
+          },
         },
       },
-    },
-    options,
-    '免費 AI 額度已達目前速率限制，請稍後再試或改用通用規則。'
-  );
+      options,
+      '免費 AI 額度已達目前速率限制，請稍後再試或改用通用規則。'
+    );
+
+  // D-01：AI 不設每日硬上限，靠上游 429 降級。附圖（Vision）分類遇 429
+  // 改純文字分類一次；純文字仍 429 才回 RATE_LIMITED 供前端降級提示。
+  let answers: Record<string, DecisionAnswer>;
+  let degraded: 'text-only' | undefined;
+  try {
+    answers = await ask(multimodalInput);
+  } catch (err) {
+    const hasImage = Boolean(input.imageBase64 && input.imageMimeType);
+    if (!hasImage || !(err instanceof HttpError) || err.code !== 'RATE_LIMITED') {
+      throw err;
+    }
+    answers = await ask(trimmedText);
+    degraded = 'text-only';
+  }
 
   const answer = answers.doc_category;
   if (!answer || !isValidDocCategory(answer.choice)) {
     throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini Decisions API 回傳了無效的文件類別。');
   }
-  return { category: answer.choice, confidence: toFiniteConfidence(answer.confidence) };
+  return {
+    category: answer.choice,
+    confidence: toFiniteConfidence(answer.confidence),
+    ...(degraded ? { degraded } : {}),
+  };
 }
 
 export type AiHierarchyKind = 'heading' | 'numbered';
@@ -617,7 +642,7 @@ async function requestVisionModel(
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new RetryableVisionError(
-        new HttpError(502, 'UPSTREAM_ERROR', `Gemini 視覺辨識逾時（${model}）。`)
+        new HttpError(502, 'UPSTREAM_ERROR', 'Gemini 視覺辨識逾時。')
       );
     }
     throw err;
@@ -632,12 +657,7 @@ async function requestVisionModel(
     );
   }
   if (!res.ok) {
-    const detail = await res.text();
-    const err = new HttpError(
-      502,
-      'UPSTREAM_ERROR',
-      `Gemini 視覺辨識失敗（${model} HTTP ${res.status}）：${detail.slice(0, 160)}`
-    );
+    const err = upstreamError('Gemini 視覺辨識', res.status, await res.text());
     if (res.status === 503 || res.status === 504) {
       throw new RetryableVisionError(err);
     }

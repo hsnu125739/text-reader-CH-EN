@@ -56,6 +56,7 @@ export interface DocumentSample {
 export interface DocumentClassifyResult {
   category: DocCategory;
   confidence: number;
+  degraded?: 'text-only';
 }
 
 export interface DocumentPagesClassifyResult {
@@ -146,14 +147,21 @@ function sampleFromBlocks(blocks: TextBlock[]): DocumentSample {
  * 同步為每個區塊產生可讀且確定的穩定錨點（`${pageNumber ?? 0}|${正規化前24字}|${同錨重複序號}`），
  * 供後續重新分析時精準與前綴轉移使用者覆寫。
  */
+/**
+ * anchor 基準鍵（`${page}|${正規化前24字}`）：S6 以 rawText（glyphMap 套用前
+ * 原文）為基準，重新分析重套 glyph 後 anchor 不漂移。S8 區塊編輯為新區塊
+ * 產生不衝突 anchor 時共用此鍵（既有區塊 anchor 不重算、不漂移）。
+ */
+export function blockAnchorBaseKey(block: Pick<TextBlock, 'pageNumber' | 'rawText' | 'text'>): string {
+  const page = block.pageNumber ?? 0;
+  const norm = (block.rawText ?? block.text).replace(/[\s\u00A0\u3000|]+/g, '').slice(0, 24);
+  return `${page}|${norm}`;
+}
+
 export function assignBlockAnchors(blocks: TextBlock[]): TextBlock[] {
   const seen = new Map<string, number>();
   return blocks.map((block) => {
-    const page = block.pageNumber ?? 0;
-    // S6：anchor 以 rawText（glyphMap 套用前原文）為基準，重新分析重套 glyph 後
-    // anchor 不漂移，overrides／進度錨點比對基準前後一致。
-    const norm = (block.rawText ?? block.text).replace(/[\s\u00A0\u3000|]+/g, '').slice(0, 24);
-    const baseKey = `${page}|${norm}`;
+    const baseKey = blockAnchorBaseKey(block);
     const occ = seen.get(baseKey) ?? 0;
     seen.set(baseKey, occ + 1);
     const anchor = `${baseKey}|${occ}`;
@@ -656,6 +664,7 @@ export function rebuildDocument(
       | 'sourceTotalUnits'
       | 'fingerprintSignature'
       | 'segments'
+      | 'userBlockEditCount'
     >
   >,
   readingOptions?: Record<string, boolean | string>,
@@ -706,6 +715,7 @@ export function rebuildDocument(
     'previousSnapshot',
     'unmatchedOverrides',
     'segments',
+    'userBlockEditCount',
   ] as const) {
     if (patch && key in patch && patch[key] === undefined) {
       delete next[key];

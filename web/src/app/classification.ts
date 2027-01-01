@@ -25,7 +25,7 @@ export interface ClassifySample {
 
 export type ClassifyFn = (
   sample: ClassifySample,
-) => Promise<{ category: DocCategory; confidence: number }>;
+) => Promise<{ category: DocCategory; confidence: number; degraded?: 'text-only' }>;
 
 export type ClassifyPagesFn = (
   pages: { pageNumber: number; sampleText: string }[],
@@ -198,7 +198,17 @@ export function createClassificationService(): ClassificationService {
           source: 'ai',
           confidence: res.confidence,
           learnable: true,
-          degradations: [],
+          // D-01：附圖分類遇 429 改純文字，降級事實可見化（Q-04 notice）
+          degradations:
+            res.degraded === 'text-only'
+              ? [
+                  {
+                    stage: 'classify' as const,
+                    code: 'CLASSIFY_TEXT_ONLY',
+                    message: 'AI 視覺額度達速率限制，已改以純文字分類',
+                  },
+                ]
+              : [],
         };
       } catch (err) {
         console.warn('文件分類失敗，降級為一般文章規則：', err);

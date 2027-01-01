@@ -1,7 +1,13 @@
 # 文字朗讀器（中英文 PWA）— 驗收標準
 
-> 對應規格：[DESIGN.md](./DESIGN.md)  
-> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-19。
+> 對應規格：[DESIGN.md](./DESIGN.md)（歷史規格，地位見其檔頭 S10 註記）  
+> 適用範圍：本機完整開發與驗證（Local Dev），涵蓋 AC-01 ～ AC-20（S10 更正標頭範圍）。
+>
+> **文件地位（S10 同步，2027-01-01）**：本檔為歷次驗收紀錄，**不是現行驗收權威**。
+> 現行能力驗收以 `docs/CAPABILITY-EVIDENCE.md`（C-01…C-171 證據分類）為準，
+> 發布 smoke test 清單與已知殘餘風險見 `docs/RELEASE-NOTES.md`，部署見 `docs/DEPLOYMENT.md`。
+> 最後同步基準：commit `551bc6a`（S9）＋ S10 清理分支；內文舊版號/舊角色集等
+> 演進敘述未逐字同步、不得引用為現況，數字以程式碼為準。
 
 ---
 

@@ -13,7 +13,6 @@ import type { PipelineNotice } from './notices';
  */
 
 export const HARD_CHAR_LIMIT = 500_000;
-export const SOFT_WARN_BYTES = 100 * 1024 * 1024;
 
 export function assertNonEmptyText(text: string, formatLabel: string): void {
   if (!text.trim()) {

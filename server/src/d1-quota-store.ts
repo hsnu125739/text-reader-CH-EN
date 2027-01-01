@@ -1,12 +1,16 @@
 import {
   TIER_FREE_CHARS,
+  type QuotaAnomaly,
   type QuotaStatus,
   type VoiceTier,
 } from '@reader/shared';
 import {
+  AUTH_FAILURE_WINDOW_MS,
+  authThrottleState,
   getTaipeiDateKey,
   getTaipeiMonthKey,
   resolveHardLimits,
+  type AuthThrottleState,
   type ConsumeResult,
   type QuotaStore,
 } from './quota-store.js';
@@ -80,6 +84,7 @@ export class D1QuotaStore implements QuotaStore {
         },
       },
       aiRequestsToday: aiRow?.request_count ?? 0,
+      anomalies: await this.recentAnomalies(),
     };
   }
 
@@ -138,5 +143,68 @@ export class D1QuotaStore implements QuotaStore {
       .bind(dateKey)
       .first<{ request_count: number }>();
     return row?.request_count ?? 1;
+  }
+  /** 異常表未遷移時不拖垮配額查詢（部署順序仍應先跑 migration，見部署手冊） */
+  private async recentAnomalies(): Promise<QuotaAnomaly[]> {
+    try {
+      const rows = await this.db
+        .prepare(
+          'SELECT at, kind, tier, chars, month_key FROM quota_anomalies ORDER BY id DESC LIMIT 5'
+        )
+        .all<{ at: string; kind: QuotaAnomaly['kind']; tier: VoiceTier; chars: number; month_key: string }>();
+      return rows.results
+        .map((r) => ({ at: r.at, kind: r.kind, tier: r.tier, chars: r.chars, monthKey: r.month_key }))
+        .reverse();
+    } catch (err) {
+      console.error('[quota.anomalies]', err instanceof Error ? err.message : String(err));
+      return [];
+    }
+  }
+
+  async getAuthThrottle(key: string, now: Date = new Date()): Promise<AuthThrottleState> {
+    const row = await this.db
+      .prepare('SELECT count, window_start_ms FROM auth_failures WHERE key = ?')
+      .bind(key)
+      .first<{ count: number; window_start_ms: number }>();
+    return authThrottleState(
+      row ? { count: row.count, windowStartMs: row.window_start_ms } : undefined,
+      now.getTime()
+    );
+  }
+
+  async recordAuthFailure(key: string, now: Date = new Date()): Promise<AuthThrottleState> {
+    const nowMs = now.getTime();
+    // 順手清過期窗口，避免失敗鍵無界累積（僅失敗路徑多一次寫入）
+    await this.db
+      .prepare('DELETE FROM auth_failures WHERE ? - window_start_ms >= ?')
+      .bind(nowMs, AUTH_FAILURE_WINDOW_MS)
+      .run();
+    const row = await this.db
+      .prepare(
+        `INSERT INTO auth_failures (key, count, window_start_ms) VALUES (?, 1, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           count = CASE WHEN ? - window_start_ms >= ? THEN 1 ELSE count + 1 END,
+           window_start_ms = CASE WHEN ? - window_start_ms >= ? THEN ? ELSE window_start_ms END
+         RETURNING count, window_start_ms`
+      )
+      .bind(key, nowMs, nowMs, AUTH_FAILURE_WINDOW_MS, nowMs, AUTH_FAILURE_WINDOW_MS, nowMs)
+      .first<{ count: number; window_start_ms: number }>();
+    return authThrottleState(
+      row ? { count: row.count, windowStartMs: row.window_start_ms } : undefined,
+      nowMs
+    );
+  }
+
+  async clearAuthFailures(key: string): Promise<void> {
+    await this.db.prepare('DELETE FROM auth_failures WHERE key = ?').bind(key).run();
+  }
+
+  async recordAnomaly(anomaly: QuotaAnomaly): Promise<void> {
+    await this.db
+      .prepare(
+        'INSERT INTO quota_anomalies (at, kind, tier, chars, month_key) VALUES (?, ?, ?, ?, ?)'
+      )
+      .bind(anomaly.at, anomaly.kind, anomaly.tier, anomaly.chars, anomaly.monthKey)
+      .run();
   }
 }

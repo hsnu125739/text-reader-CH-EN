@@ -14,7 +14,7 @@ import {
   collapseCjkSpaces,
   HAS_CITATION_CUE_RE,
   hasSpeakableContent,
-  INLINE_DASH_CITATION_RE,
+  inlineDashCitationRe,
   isAcademicMetadataNoise,
   isCaptionLine,
   isCopyrightLineNoise,
@@ -150,7 +150,7 @@ function splitBibleSidenote(block: TextBlock): TextBlock[] {
   }
   const text = block.text;
   let splitIndex = -1;
-  for (const m of text.matchAll(INLINE_DASH_CITATION_RE)) {
+  for (const m of text.matchAll(inlineDashCitationRe())) {
     if (m.index === undefined) continue;
     const [full, candidate, trailingPunct] = m;
     if (trailingPunct !== '。') continue;
@@ -765,10 +765,3 @@ export function getDistinctDocCategories(
   return [doc.category ?? 'prose'];
 }
 
-/** 判斷文件（任一頁）是否屬於指定類別 */
-export function docHasCategory(
-  doc: Pick<DocumentRecord, 'category' | 'pageCategories'>,
-  target: DocCategory
-): boolean {
-  return doc.category === target || getDistinctDocCategories(doc).includes(target);
-}
