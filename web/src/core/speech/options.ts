@@ -1,13 +1,17 @@
 import {
-  DEFAULT_SETTINGS,
   type BlockRole,
   type DocCategory,
   type DocumentRecord,
   type FeatureId,
-  type LexiconEntry,
   type TextBlock,
-  type UserSettings,
 } from '@reader/shared';
+import {
+  DEFAULT_SETTINGS,
+  type UserSettings,
+} from '../../types/settings';
+import {
+  type LexiconEntry,
+} from '../../types/storage';
 import { detectDocumentFeatures } from '../features';
 import { getDistinctDocCategories } from '../rule-registry';
 import { resolveEffectiveLexicon } from './lexicon';

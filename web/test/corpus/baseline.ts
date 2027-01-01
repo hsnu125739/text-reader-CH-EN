@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { DEFAULT_SETTINGS, type DocumentRecord } from '@reader/shared';
+import {
+  type DocumentRecord,
+} from '@reader/shared';
+import {
+  DEFAULT_SETTINGS,
+} from '../../src/types/settings';
 import { prepareSentenceSpeech } from '../../src/core/ssml';
 
 /**

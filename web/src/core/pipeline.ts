@@ -1,23 +1,25 @@
 import {
   CURRENT_PIPELINE_VERSION,
-  DEFAULT_SETTINGS,
   type BlockRole,
   type DocCategory,
-  type DocChunkMeta,
-  type DocChunkRecord,
+  type SegmentMeta,
+  type SegmentPayload,
   type DocumentRecord,
   type FingerprintSignature,
   type ImportProgress,
-  type MixedLangMode,
   type TemplateFingerprintRecord,
   type TextBlock,
 } from '@reader/shared';
+import {
+  DEFAULT_SETTINGS,
+  type MixedLangMode,
+} from '../types/settings';
 import { parseHtmlString } from '../parsers/html';
 import { parseMarkdown } from '../parsers/md';
 import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
 import {
-  buildChunkMetasFromRanges,
-  buildStagedChunkMetas,
+  buildSegmentMetasFromRanges,
+  buildStagedSegmentMetas,
   cacheRawBuffer,
   computeSha256Hex,
   EPUB_STAGED_CHAR_BUDGET,
@@ -412,13 +414,13 @@ export async function parseLocalFile(
       blockCount: record.blocks.length,
       sentenceCount: record.sentences.length,
     };
-    const chunks =
+    const segments =
       stagedFormat === 'epub' && stagedEpubRanges
-        ? buildChunkMetasFromRanges('epub', stagedEpubRanges, stats)
-        : buildStagedChunkMetas(stagedFormat, stagedTotalUnits, stats);
+        ? buildSegmentMetasFromRanges('epub', stagedEpubRanges, stats)
+        : buildStagedSegmentMetas(stagedFormat, stagedTotalUnits, stats);
     record = {
       ...record,
-      chunks,
+      segments,
       totalSentencesCount: record.sentences.length,
       sourceSha256,
       sourceByteLength: buffer.byteLength,
@@ -435,16 +437,16 @@ export async function parseLocalFile(
  * 解析單一 pending Chunk（PDF 頁碼範圍或 EPUB 單章），回傳更新後的文件與新 Chunk 紀錄。
  * 既有已解析區塊、手動覆寫與閱讀進度完全保持不變。
  */
-export async function loadPendingChunk(
+export async function loadPendingSegment(
   doc: DocumentRecord,
   buffer: ArrayBuffer,
   chunkIndex: number,
   mixedLangMode: MixedLangMode,
   readingOptions?: Record<string, boolean | string>
-): Promise<{ doc: DocumentRecord; newChunkRecord: DocChunkRecord; meta: DocChunkMeta }> {
-  const chunks = doc.chunks;
-  const target = chunks?.find((c) => c.index === chunkIndex);
-  if (!chunks || !target || target.parseStatus !== 'pending') {
+): Promise<{ doc: DocumentRecord; segmentPayload: SegmentPayload; meta: SegmentMeta }> {
+  const segments = doc.segments;
+  const target = segments?.find((c) => c.index === chunkIndex);
+  if (!segments || !target || target.parseStatus !== 'pending') {
     throw new Error(`找不到可載入的分段（index=${chunkIndex}）。`);
   }
   const start = target.pageStart ?? 1;
@@ -514,42 +516,40 @@ export async function loadPendingChunk(
       repeatChorus: Boolean(readingOptions?.['sheet.repeatChorus']),
     }
   );
-  const rawChunkRecord: DocChunkRecord = {
-    key: `${doc.id}:${chunkIndex}`,
-    documentId: doc.id,
+  const rawSegment: SegmentPayload = {
     index: chunkIndex,
     blocks: prefixedBlocks,
     sentences: rawSentences,
   };
-  const { doc: nextDoc, mergedChunkRecord, updatedMeta } = mergeChunkIntoDocument(
+  const { doc: nextDoc, mergedSegment, updatedMeta } = mergeSegmentIntoDocument(
     doc,
-    rawChunkRecord,
+    rawSegment,
     target,
     chunkSkippedImagePages,
     chunkLargeImagePages
   );
-  return { doc: nextDoc, newChunkRecord: mergedChunkRecord, meta: updatedMeta };
+  return { doc: nextDoc, segmentPayload: mergedSegment, meta: updatedMeta };
 }
 
 /**
- * 將已解析的單一 Chunk 合併進最新 DocumentRecord 快照（共用函式，確保 loadPendingChunk 與樂觀併發合併同步更新 styleState／skippedImagePages／totalEstimatedSeconds）。
+ * 將已解析的單一 Chunk 合併進最新 DocumentRecord 快照（共用函式，確保 loadPendingSegment 與樂觀併發合併同步更新 styleState／skippedImagePages／totalEstimatedSeconds）。
  */
-export function mergeChunkIntoDocument(
+export function mergeSegmentIntoDocument(
   doc: DocumentRecord,
-  newChunkRecord: DocChunkRecord,
-  targetMeta: DocChunkMeta,
+  segmentPayload: SegmentPayload,
+  targetMeta: SegmentMeta,
   chunkSkippedImagePages?: readonly number[],
   chunkLargeImagePages?: readonly number[]
-): { doc: DocumentRecord; mergedChunkRecord: DocChunkRecord; updatedMeta: DocChunkMeta } {
+): { doc: DocumentRecord; mergedSegment: SegmentPayload; updatedMeta: SegmentMeta } {
   const existingIds = new Set(doc.blocks.map((b) => b.id));
-  const freshNewBlocks = newChunkRecord.blocks.filter((b) => !existingIds.has(b.id));
+  const freshNewBlocks = segmentPayload.blocks.filter((b) => !existingIds.has(b.id));
   const sentenceStart = doc.sentences.length;
-  const reindexedSentences = newChunkRecord.sentences.map((s, i) => ({
+  const reindexedSentences = segmentPayload.sentences.map((s, i) => ({
     ...s,
     index: sentenceStart + i,
   }));
   const chunkSeconds = reindexedSentences.reduce((sum, s) => sum + s.estimatedSeconds, 0);
-  const updatedMeta: DocChunkMeta = {
+  const updatedMeta: SegmentMeta = {
     ...targetMeta,
     parseStatus: 'parsed',
     blockCount: freshNewBlocks.length,
@@ -557,7 +557,7 @@ export function mergeChunkIntoDocument(
     sentenceStart,
   };
   let cursor = 0;
-  const nextChunks = (doc.chunks ?? []).map((c) => {
+  const nextSegments = (doc.segments ?? []).map((c) => {
     const item = c.index === updatedMeta.index ? updatedMeta : { ...c };
     if (item.parseStatus === 'parsed') {
       item.sentenceStart = cursor;
@@ -587,7 +587,7 @@ export function mergeChunkIntoDocument(
     ...doc,
     blocks: nextBlocks,
     sentences: nextSentences,
-    chunks: nextChunks,
+    segments: nextSegments,
     features: nextFeatures,
     styleState: nextStyleState,
     ...(mergedSkippedImagePages ? { skippedImagePages: mergedSkippedImagePages } : {}),
@@ -596,12 +596,12 @@ export function mergeChunkIntoDocument(
     totalEstimatedSeconds: doc.totalEstimatedSeconds + chunkSeconds,
     updatedAt: new Date().toISOString(),
   };
-  const mergedChunkRecord: DocChunkRecord = {
-    ...newChunkRecord,
+  const mergedSegment: SegmentPayload = {
+    ...segmentPayload,
     blocks: freshNewBlocks,
     sentences: reindexedSentences,
   };
-  return { doc: nextDoc, mergedChunkRecord, updatedMeta };
+  return { doc: nextDoc, mergedSegment, updatedMeta };
 }
 
 /**

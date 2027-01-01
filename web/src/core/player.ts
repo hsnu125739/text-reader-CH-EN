@@ -1,18 +1,22 @@
-import type {
-  AudioCacheEntry,
+import {
   DocCategory,
   DocumentRecord,
-  LexiconEntry,
   SentenceItem,
-  UserSettings,
 } from '@reader/shared';
+import {
+  UserSettings,
+} from '../types/settings';
+import {
+  AudioCacheEntry,
+  LexiconEntry,
+} from '../types/storage';
 import {
   ApiClientError,
   synthesizeTts,
   type TtsRequest,
   type TtsResponse,
 } from '../api/client';
-import { getAudio, putAudio } from '../db/storage';
+import { getAudio, putAudio } from '../adapters/db';
 import {
   getDocOptionContext,
   getReadingOption,
@@ -48,7 +52,7 @@ export interface PlayerAudioElement {
 export interface PlayerAdapters {
   synthesizeTts: (req: TtsRequest, signal?: AbortSignal) => Promise<TtsResponse>;
   getAudio: (key: string) => Promise<AudioCacheEntry | undefined>;
-  putAudio: (entry: AudioCacheEntry, limitBytes: number) => Promise<void>;
+  putAudio: (entry: AudioCacheEntry, limitBytes: number) => Promise<boolean | void>;
   createAudio: () => PlayerAudioElement;
   createObjectURL: (blob: Blob) => string;
   revokeObjectURL: (url: string) => void;

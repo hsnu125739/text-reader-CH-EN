@@ -5,10 +5,12 @@ import {
   type DocumentRecord,
   type FingerprintSignature,
   type ImportProgress,
-  type MixedLangMode,
   type SourceFormat,
   type TemplateFingerprintRecord,
 } from '@reader/shared';
+import {
+  type MixedLangMode,
+} from '../types/settings';
 import { classifyDocument, classifyDocumentPages, fetchUrl } from '../api/client';
 import {
   parseFetchedHtmlAsync,
@@ -19,6 +21,7 @@ import {
 } from '../core/pipeline';
 import { getDistinctDocCategories } from '../core/rule-registry';
 import { matchTemplate } from '../core/templates';
+import type { DocumentSummary } from '../domain/types';
 import { Dialog } from './Dialog';
 import { IconMoon, IconPlus, IconSettings, IconSun, IconTrash } from './icons';
 
@@ -50,7 +53,7 @@ export interface RawSourceInput {
 }
 
 interface LibraryViewProps {
-  docs: DocumentRecord[];
+  docs: DocumentSummary[];
   templates: TemplateFingerprintRecord[];
   cachedDocIds: Set<string>;
   theme: 'paper' | 'dark';
@@ -61,28 +64,19 @@ interface LibraryViewProps {
   mixedLangMode: MixedLangMode;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
-  onOpenDoc: (doc: DocumentRecord) => void | Promise<void>;
+  onOpenDoc: (doc: DocumentSummary | DocumentRecord) => void | Promise<void>;
   onImportComplete: (doc: DocumentRecord, rawSource?: RawSourceInput) => Promise<DocumentRecord>;
-  onReanalyzeDoc: (doc: DocumentRecord) => Promise<void>;
+  onReanalyzeDoc: (doc: DocumentSummary) => Promise<void>;
   onDeleteDoc: (id: string) => Promise<void>;
 }
 
-function formatRemaining(doc: DocumentRecord): string {
-  const total = doc.sentences.length > 0 ? doc.sentences.length : (doc.totalSentencesCount ?? 0);
-  if (doc.sentences.length === 0 && total > 0) {
-    if (doc.totalEstimatedSeconds <= 0) return '已完成';
-    const ratio = Math.max(0, 1 - (doc.lastSentenceIndex + 1) / total);
-    const estSec = doc.totalEstimatedSeconds * ratio;
-    if (estSec <= 0) return '剩餘 < 1 分鐘';
-    const estMins = Math.ceil(estSec / 60);
-    if (estMins < 60) return `剩餘約 ${estMins} 分鐘`;
-    return `剩餘約 ${Math.floor(estMins / 60)} 小時 ${estMins % 60} 分`;
-  }
-  const remaining = doc.sentences
+function formatRemaining(doc: DocumentSummary): string {
+  // 摘要層精確計算：sentenceEstimatedSeconds 逐句秒數，不載 sentences
+  const remaining = doc.sentenceEstimatedSeconds
     .slice(doc.lastSentenceIndex)
-    .reduce((sum, s) => sum + s.estimatedSeconds, 0);
-  const mins = Math.max(0, Math.ceil(remaining / 60));
+    .reduce((sum, sec) => sum + sec, 0);
   if (remaining <= 0) return '已完成';
+  const mins = Math.max(0, Math.ceil(remaining / 60));
   if (mins < 1) return '剩餘 < 1 分鐘';
   if (mins < 60) return `剩餘約 ${mins} 分鐘`;
   const h = Math.floor(mins / 60);
@@ -116,7 +110,7 @@ export function LibraryView({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<DocumentRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DocumentSummary | null>(null);
   const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -285,8 +279,7 @@ export function LibraryView({
         ) : (
           <div className="doc-grid">
             {docs.map((doc) => {
-              const total =
-                doc.sentences.length > 0 ? doc.sentences.length : (doc.totalSentencesCount ?? 0);
+              const total = doc.totalSentencesCount;
               const pct = total > 0 ? Math.min(100, ((doc.lastSentenceIndex + 1) / total) * 100) : 0;
               const isCached = cachedDocIds.has(doc.id);
               return (

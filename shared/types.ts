@@ -8,8 +8,8 @@ export type SourceFormat =
   | 'url'
   | 'paste';
 
-/** 目前解析管線版本號（供文件庫偵測舊版文件並提示重新分析） */
-export const CURRENT_PIPELINE_VERSION = 6;
+/** 目前解析管線版本號（供文件庫偵測舊版文件並提示重新分析；S2 三版號從 1 重起 Q-19，編輯 rebuild 不升版 Q-08） */
+export const CURRENT_PIPELINE_VERSION = 1;
 
 export type LayoutDirection = 'horizontal' | 'vertical' | 'mixed';
 
@@ -161,10 +161,6 @@ export type TtsLanguageCode = 'cmn-TW' | 'cmn-CN' | 'en-US';
 
 export type SentenceLang = 'zh' | 'en';
 
-export type MixedLangMode = 'auto_per_sentence' | 'document_primary';
-
-export type ThemeMode = 'paper' | 'dark';
-
 export interface TextBlock {
   id: string;
   order: number;
@@ -232,8 +228,8 @@ export interface DocumentAnalysis {
   templateId?: string;
 }
 
-/** 分塊儲存中繼資料（長篇文件拆入 IndexedDB `docChunks` store） */
-export interface DocChunkMeta {
+/** 分段解析中繼資料（Segment：PDF 100 頁／EPUB 150K 字預算切段，pending 待續載；非儲存分塊，S2 已刪 docChunks） */
+export interface SegmentMeta {
   index: number;
   label: string;
   pageStart?: number;
@@ -244,26 +240,11 @@ export interface DocChunkMeta {
   sentenceStart: number;
 }
 
-/** IndexedDB `docChunks` store 單筆紀錄 */
-export interface DocChunkRecord {
-  key: string;
-  documentId: string;
+/** 一段分段解析的載入結果（記憶體傳遞用，非儲存紀錄） */
+export interface SegmentPayload {
   index: number;
   blocks: TextBlock[];
   sentences: SentenceItem[];
-}
-
-export interface SourceBlobRecord {
-  id: string;
-  documentId: string;
-  format: SourceFormat;
-  fileName?: string;
-  sourceRef?: string;
-  mimeType: string;
-  data: Blob | string;
-  byteLength: number;
-  sha256: string;
-  createdAt: number;
 }
 
 /** PDF 範本幾何簽章（頁尺寸／主體字級／邊距／頁眉頁腳 token／Producer／編號標記） */
@@ -308,16 +289,6 @@ export type TemplateFingerprintRecord =
   | (TemplateRecordBase & { sourceKind: 'pdf'; signature: PdfTemplateSignature })
   | (TemplateRecordBase & { sourceKind: 'url'; signature: UrlTemplateSignature });
 
-export interface LexiconEntry {
-  id: string;
-  match: string;
-  action: 'replace' | 'phoneme' | 'sub';
-  value: string;
-  scope?: 'all' | DocCategory | FeatureId;
-  note?: string;
-  source: 'builtin' | 'user';
-}
-
 export interface SentenceItem {
   id: string;
   blockId: string;
@@ -335,6 +306,13 @@ export interface SentenceItem {
   sceneBreakAfter?: boolean;
   /** 依文字長度估算的朗讀秒數（供剩餘時間顯示） */
   estimatedSeconds: number;
+}
+
+/** 進度語意錨點（C-165）：恢復先錨點找區塊再找句子，index 僅快取 */
+export interface ProgressAnchor {
+  blockAnchor: string;
+  sentenceOrdinal: number;
+  sentenceHash: string;
 }
 
 export interface DocumentRecord {
@@ -389,13 +367,15 @@ export interface DocumentRecord {
   primaryLang: SentenceLang;
   blocks: TextBlock[];
   sentences: SentenceItem[];
-  /** 上次朗讀到的句子索引（從 0 開始） */
+  /** 上次朗讀到的句子索引（從 0 開始；僅快取，權威值為 progressAnchor，C-165） */
   lastSentenceIndex: number;
+  /** 進度語意錨點（C-165/Q-15：block anchor＋區塊內句序＋句子 hash） */
+  progressAnchor?: ProgressAnchor;
   totalEstimatedSeconds: number;
-  /** 輕量書架摘要用總句數（分塊儲存時 blocks/sentences 置空於 documents store） */
+  /** 輕量書架摘要用總句數（摘要層衍生欄位，完整文件可缺省） */
   totalSentencesCount?: number;
-  /** 分塊儲存中繼清單（長篇文件或分段解析文件有值） */
-  chunks?: DocChunkMeta[];
+  /** 分段解析中繼清單（長篇分段文件有值；pending 段待續載） */
+  segments?: SegmentMeta[];
   /** 原始檔 SHA-256（即使關閉保存原始檔仍紀錄供重傳核對） */
   sourceSha256?: string;
   /** 原始檔位元組長度 */
@@ -412,52 +392,6 @@ export interface DocumentRecord {
   aiPreviewCache?: Record<string, { role: BlockRole | 'none'; confidence?: number }>;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface AudioCacheEntry {
-  /** sha256(voiceName + '|' + ssmlEnabled + '|' + speakingContent) */
-  key: string;
-  documentId: string;
-  sentenceId: string;
-  voiceName: string;
-  mimeType: string;
-  blob: Blob;
-  byteLength: number;
-  createdAt: number;
-  lastAccessedAt: number;
-}
-
-export interface UserSettings {
-  /** 設定資料結構版本號（供一次性預設值遷移使用） */
-  settingsVersion?: number;
-  theme: ThemeMode;
-  fontSizePx: number;
-  lineHeight: number;
-  defaultTier: VoiceTier;
-  zhVoiceName: string;
-  enVoiceName: string;
-  /** 中文對話第二聲線名稱（空字串表示無第二聲線） */
-  zhDialogueVoiceName: string;
-  /** 英文對話第二聲線名稱（空字串表示無第二聲線） */
-  enDialogueVoiceName: string;
-  mixedLangMode: MixedLangMode;
-  ssmlEnabled: boolean;
-  /** 統合 AI 智慧整理開關（Gemini Decision 2 自動類別判定 + 載入文章自動區塊分類；關閉後僅套用通用規則） */
-  aiAssistEnabled: boolean;
-  /** 匯入 PDF 時針對每一頁獨立判定互斥類別（適用於多類別合併的複雜文件） */
-  perPageClassify: boolean;
-  /** @deprecated 改由 readingOptions['bible.skipCitations'] 控制，保留相容舊設定與測試 */
-  skipBibleCitations: boolean;
-  /** 通用朗讀選項設定表（鍵值對應 core/speech 註冊之 ReadingOption.id） */
-  readingOptions: Record<string, boolean | string>;
-  /** 匯入時預設於本機 IndexedDB 保存原始檔（供後續切換類別或新版管線完整重跑） */
-  saveSourceLocally: boolean;
-  /** 匯入時自動建立與套用本機範本指紋（連續兩次無人改判分類後生效） */
-  templateFingerprintEnabled: boolean;
-  /** 前端即時播放倍速（0.75 ~ 2.0，不重耗 TTS 額度） */
-  playbackRate: number;
-  prefetchCount: number;
-  cacheLimitBytes: number;
 }
 
 export interface TierQuotaUsage {
@@ -544,34 +478,3 @@ export function parseRetryAfterSec(raw: string | null | undefined): number | und
   return undefined;
 }
 
-/** 目前設定結構版本號 */
-export const CURRENT_SETTINGS_VERSION = 3;
-
-export const DEFAULT_SETTINGS: UserSettings = {
-  settingsVersion: CURRENT_SETTINGS_VERSION,
-  theme: 'paper',
-  fontSizePx: 18,
-  lineHeight: 1.85,
-  defaultTier: 'wavenet',
-  zhVoiceName: 'cmn-TW-Wavenet-A',
-  enVoiceName: 'en-US-Wavenet-D',
-  zhDialogueVoiceName: '',
-  enDialogueVoiceName: '',
-  mixedLangMode: 'auto_per_sentence',
-  ssmlEnabled: true,
-  aiAssistEnabled: true,
-  perPageClassify: false,
-  skipBibleCitations: false,
-  readingOptions: {
-    'reading.preset': 'full',
-    'bible.expandRefs': true,
-    'prose.dialogueProsody': true,
-    'speech.normalize': true,
-    'speech.lexicon': true,
-  },
-  saveSourceLocally: true,
-  templateFingerprintEnabled: true,
-  playbackRate: 1.0,
-  prefetchCount: 2,
-  cacheLimitBytes: 209_715_200,
-};

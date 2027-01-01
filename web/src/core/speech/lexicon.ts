@@ -1,4 +1,10 @@
-import type { DocCategory, FeatureId, LexiconEntry } from '@reader/shared';
+import type {
+  DocCategory,
+  FeatureId,
+} from '@reader/shared';
+import type {
+  LexiconEntry,
+} from '../../types/storage';
 
 export interface LexiconMatch {
   start: number;

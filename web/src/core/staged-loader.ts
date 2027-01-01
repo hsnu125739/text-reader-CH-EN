@@ -1,5 +1,8 @@
-import type { DocChunkMeta, DocumentRecord } from '@reader/shared';
-import { getSourceByDocumentId, saveSource } from '../db/storage';
+import type {
+  SegmentMeta,
+  DocumentRecord,
+} from '@reader/shared';
+import { getSourceByDocumentId, saveSource } from '../adapters/db';
 
 // 依真實 20 本中文 PDF 與 6 本中文 EPUB 實測反推（單段目標 <= ~1 MB JSON）：
 // - PDF：19/20 本在 100 頁內皆 <= 0.95 MB、桌機 <= 1s；4091 PUA 呼叫由 11 次降為 2 次。
@@ -70,11 +73,11 @@ export function planEpubRanges(
 /**
  * 依明確的頁碼／章節區間建立分段解析清單（Chunk 0 為已解析，其餘標為 pending）。
  */
-export function buildChunkMetasFromRanges(
+export function buildSegmentMetasFromRanges(
   format: 'pdf' | 'epub',
   ranges: ReadonlyArray<{ start: number; end: number }>,
   firstChunkStats: { blockCount: number; sentenceCount: number }
-): DocChunkMeta[] {
+): SegmentMeta[] {
   return ranges.map((range, index) => {
     const unit = format === 'epub' ? '章' : '頁';
     const label =
@@ -98,17 +101,17 @@ export function buildChunkMetasFromRanges(
 /**
  * 依總頁數／總章數建立固定尺寸分段解析清單（Chunk 0 為已解析，其餘標為 pending）。
  */
-export function buildStagedChunkMetas(
+export function buildStagedSegmentMetas(
   format: 'pdf' | 'epub',
   totalUnits: number,
   firstChunkStats: { blockCount: number; sentenceCount: number }
-): DocChunkMeta[] {
+): SegmentMeta[] {
   const chunkSize = format === 'epub' ? 1 : PDF_STAGED_CHUNK_PAGES;
   const ranges: Array<{ start: number; end: number }> = [];
   for (let start = 1; start <= totalUnits; start += chunkSize) {
     ranges.push({ start, end: Math.min(totalUnits, start + chunkSize - 1) });
   }
-  return buildChunkMetasFromRanges(format, ranges, firstChunkStats);
+  return buildSegmentMetasFromRanges(format, ranges, firstChunkStats);
 }
 
 function readBlobArrayBuffer(blob: Blob): Promise<ArrayBuffer> {

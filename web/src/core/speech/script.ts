@@ -1,11 +1,15 @@
 import type {
   BlockRole,
   DocumentRecord,
-  LexiconEntry,
   SentenceItem,
-  UserSettings,
   VoiceTier,
 } from '@reader/shared';
+import type {
+  UserSettings,
+} from '../../types/settings';
+import {
+  LexiconEntry,
+} from '../../types/storage';
 import {
   BARE_URL_RE,
   CH_VERSE_RUN_RE,
