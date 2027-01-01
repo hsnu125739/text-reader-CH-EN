@@ -86,6 +86,20 @@ export interface BlockNumberingMeta {
 
 export type DocCategory = 'prose' | 'academic' | 'sheet_music' | 'slides' | 'bible_outline';
 
+/**
+ * 文件類別來源（Q-09：使用者匯入時主動指定標 'specified'，與系統降級 'default' 區分；
+ * 'user' 為匯入後手動改判。specified/user 皆不計入範本學習證據）。
+ */
+export type CategorySource = 'ai' | 'fingerprint' | 'specified' | 'user' | 'default';
+
+/** 區塊審計旗標（low_confidence 為舊版遺留，偵測時清除） */
+export type BlockFlag =
+  | 'none_answer'
+  | 'ai_rule_disagree'
+  | 'outline_sequence_break'
+  | 'heading_too_long'
+  | 'low_confidence';
+
 /** 文件特徵（可並存，由確定性偵測產生，驅動標註器、特徵規則與朗讀選項） */
 export type FeatureId =
   | 'bible_refs'
@@ -181,7 +195,7 @@ export interface TextBlock {
   /** 編號結構中繼資料（僅 numbered 有值） */
   numbering?: BlockNumberingMeta;
   /** 審計旗標（例如 none_answer、ai_rule_disagree） */
-  flags?: string[];
+  flags?: BlockFlag[];
   /** 是否已經過 AI 區塊角色檢查（供長文分階段續跑與去重，還原規則時清除） */
   aiChecked?: boolean;
   /** 段落級樣式指紋（由句／行指紋整併產生，供跨頁合併、分段續載與重開接續判斷） */
@@ -213,7 +227,7 @@ export interface PuaGlyphSuggestion {
 
 export interface DocumentAnalysis {
   pipelineVersion: number;
-  categorySource: 'ai' | 'fingerprint' | 'user' | 'default';
+  categorySource: CategorySource;
   categoryConfidence?: number;
   templateId?: string;
 }
@@ -252,18 +266,34 @@ export interface SourceBlobRecord {
   createdAt: number;
 }
 
-export interface FingerprintSignature {
-  sourceKind: 'pdf' | 'url';
-  name: string;
-  signature: Record<string, unknown>;
+/** PDF 範本幾何簽章（頁尺寸／主體字級／邊距／頁眉頁腳 token／Producer／編號標記） */
+export interface PdfTemplateSignature {
+  pageWidth: number;
+  pageHeight: number;
+  bodyFontSize: number;
+  leftMargin: number;
+  headerFooterTokens: string[];
+  producer?: string;
+  outlineMarkers: string[];
+  [key: string]: unknown;
 }
 
-export interface TemplateFingerprintRecord {
+/** URL 範本簽章（hostname＋路徑第一段） */
+export interface UrlTemplateSignature {
+  hostname: string;
+  pathPrefix: string;
+  [key: string]: unknown;
+}
+
+/** 範本指紋判別聯合：每種來源只帶自己的簽章欄位（Q-02 機制通用、啟用不變） */
+export type FingerprintSignature =
+  | { sourceKind: 'pdf'; name: string; signature: PdfTemplateSignature }
+  | { sourceKind: 'url'; name: string; signature: UrlTemplateSignature };
+
+interface TemplateRecordBase {
   id: string;
   name: string;
-  sourceKind: 'pdf' | 'url';
   category: DocCategory;
-  signature: Record<string, unknown>;
   hitCount: number;
   autoCreated: boolean;
   /** false＝第 1 次觀察候選，true＝連續兩次無人修正自動生效 */
@@ -274,12 +304,16 @@ export interface TemplateFingerprintRecord {
   updatedAt: string;
 }
 
+export type TemplateFingerprintRecord =
+  | (TemplateRecordBase & { sourceKind: 'pdf'; signature: PdfTemplateSignature })
+  | (TemplateRecordBase & { sourceKind: 'url'; signature: UrlTemplateSignature });
+
 export interface LexiconEntry {
   id: string;
   match: string;
   action: 'replace' | 'phoneme' | 'sub';
   value: string;
-  scope?: string;
+  scope?: 'all' | DocCategory | FeatureId;
   note?: string;
   source: 'builtin' | 'user';
 }
@@ -312,7 +346,7 @@ export interface DocumentRecord {
   /** 互斥文件類別（舊資料缺省時視為 'prose'） */
   category?: DocCategory;
   /** 文件類別來源 */
-  categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+  categorySource?: CategorySource;
   /** AI 文件類別信心度（0~1） */
   categoryConfidence?: number;
   /** 開啟「每一頁獨立判定類別」時，各頁碼對應的互斥類別 */
@@ -470,7 +504,7 @@ export interface ParseResult {
   sourceRef?: string;
   detectedLayout: LayoutDirection;
   category?: DocCategory;
-  categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+  categorySource?: CategorySource;
   categoryConfidence?: number;
   pageCategories?: Record<number, DocCategory>;
   pageCategoryConfidences?: Record<number, number>;

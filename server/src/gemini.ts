@@ -1,13 +1,15 @@
 import { DOC_CATEGORIES, parseRetryAfterSec, type BlockRole, type DocCategory } from '@reader/shared';
+import type {
+  AiCleanBlockInput as ContractAiCleanBlockInput,
+  AiClassifyPageInput as ContractAiClassifyPageInput,
+  AiClassifyRequest,
+  AiHierarchyItemInput as ContractAiHierarchyItemInput,
+  AiMergePairInput as ContractAiMergePairInput,
+  AiOcrGlyphsRequest,
+} from '@reader/shared/contract';
 import { HttpError } from './errors.js';
 
-export interface AiCleanBlockInput {
-  id: string;
-  preview: string;
-  charCount: number;
-  pageNumber?: number;
-  prevTail?: string;
-}
+export type AiCleanBlockInput = ContractAiCleanBlockInput;
 
 export interface AiCleanDecision {
   id: string;
@@ -56,21 +58,14 @@ export function isValidDocCategory(value: unknown): value is DocCategory {
   return typeof value === 'string' && VALID_CATEGORIES.has(value as DocCategory);
 }
 
-export interface AiClassifyInput {
-  sampleText: string;
-  imageBase64?: string;
-  imageMimeType?: 'image/jpeg' | 'image/png';
-}
+export type AiClassifyInput = AiClassifyRequest;
 
 export interface AiClassifyResult {
   category: DocCategory;
   confidence: number;
 }
 
-export interface AiClassifyPageInput {
-  pageNumber: number;
-  sampleText: string;
-}
+export type AiClassifyPageInput = ContractAiClassifyPageInput;
 
 export interface AiClassifyPageResult {
   pageNumber: number;
@@ -222,12 +217,7 @@ export async function classifyBlocksWithGemini(
   return decisions;
 }
 
-export interface AiMergePairInput {
-  id: string;
-  prevTail: string;
-  nextHead: string;
-  pageNumber?: number;
-}
+export type AiMergePairInput = ContractAiMergePairInput;
 
 export interface AiMergeDecision {
   id: string;
@@ -335,15 +325,7 @@ export async function classifyDocumentCategoryWithGemini(
 
 export type AiHierarchyKind = 'heading' | 'numbered';
 
-export interface AiHierarchyItemInput {
-  id: string;
-  text: string;
-  prefix?: string;
-  pageNumber?: number;
-  styleHint?: string;
-  groupId?: string;
-  groupCount?: number;
-}
+export type AiHierarchyItemInput = ContractAiHierarchyItemInput;
 
 export interface AiHierarchyDecision {
   id: string;
@@ -496,16 +478,9 @@ export async function classifyPagesWithGemini(
   return results;
 }
 
-export interface PuaOcrItemInput {
-  num: number;
-  samples: string[];
-}
+export type PuaOcrItemInput = AiOcrGlyphsRequest['items'][number];
 
-export interface PuaOcrInput {
-  imageBase64: string;
-  imageMimeType: 'image/png' | 'image/jpeg';
-  items: PuaOcrItemInput[];
-}
+export type PuaOcrInput = AiOcrGlyphsRequest;
 
 export interface PuaOcrSuggestion {
   best: string;

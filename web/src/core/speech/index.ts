@@ -24,6 +24,7 @@ export {
   resolveReadingProfile,
   resolveRolePolicy,
   type ReadingOption,
+  type ReadingOptionId,
   type ReadingOptionChoice,
   type ReadingOptionContext,
   type ReadingOptionPlacement,

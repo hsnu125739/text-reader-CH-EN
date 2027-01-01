@@ -47,6 +47,14 @@ import {
 } from './structure/style';
 import { buildSentencesFromBlocks, detectPrimaryLang } from './sentences';
 import { isPolicyOverridableSkippedRole, resolveRolePolicy } from './speech';
+import { classificationService } from '../app/classification';
+import { capabilitiesOf, EXTENSION_FORMATS } from '../adapters/formats/registry';
+import {
+  defaultStageContext,
+  type CategorySource,
+  type ExtractResult,
+  type StageContext,
+} from '../domain/types';
 
 export interface DocumentSample {
   sampleText: string;
@@ -91,32 +99,44 @@ export interface ParseOptions {
 
 interface ResolvedCategoryMeta {
   category: DocCategory;
-  categorySource: 'ai' | 'fingerprint' | 'default';
+  categorySource: CategorySource;
   categoryConfidence?: number;
   templateId?: string;
 }
 
+/** 分類決策委派 ClassificationService（決策鏈唯一實作，時機與樣本不變） */
 async function resolveCategory(
   sample: DocumentSample,
-  options?: ParseOptions
+  options?: ParseOptions,
+  fingerprint?: FingerprintSignature
 ): Promise<ResolvedCategoryMeta> {
-  if (options?.category) {
-    return { category: options.category, categorySource: 'default' };
-  }
-  if (!options?.classify || !sample.sampleText.trim()) {
-    return { category: 'prose', categorySource: 'default' };
-  }
-  try {
-    const res = await options.classify(sample);
-    return {
-      category: res.category,
-      categorySource: 'ai',
-      categoryConfidence: res.confidence,
-    };
-  } catch (err) {
-    console.warn('文件分類失敗，降級為一般文章規則：', err);
-    return { category: 'prose', categorySource: 'default' };
-  }
+  const decision = await classificationService.decide({
+    specifiedCategory: options?.category,
+    fingerprint,
+    matchTemplate: options?.matchTemplate,
+    sample,
+    classify: options?.classify,
+  });
+  return {
+    category: decision.category,
+    categorySource: decision.source,
+    ...(decision.confidence !== undefined
+      ? { categoryConfidence: decision.confidence }
+      : {}),
+    ...(decision.templateId ? { templateId: decision.templateId } : {}),
+  };
+}
+
+/** WebParseResult → ExtractResult（hints 與 block 配對，kind 依 capabilities 宣告） */
+function toExtractResult(parsed: WebParseResult): ExtractResult {
+  const items = parsed.blocks.map((block, i) => ({
+    block,
+    ...(parsed.layoutHints?.[i] ? { hint: parsed.layoutHints[i] } : {}),
+  }));
+  const { blocks: _blocks, layoutHints: _hints, ...meta } = parsed;
+  return capabilitiesOf(parsed.sourceFormat).structuredOutput
+    ? { kind: 'structured', items, meta }
+    : { kind: 'raw', items, meta };
 }
 
 function sampleFromBlocks(blocks: TextBlock[]): DocumentSample {
@@ -144,13 +164,6 @@ const VALID_ROLES = new Set<BlockRole>([
   'toc',
 ]);
 
-function generateDocumentId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `doc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
 /**
  * 同步為每個區塊產生可讀且確定的穩定錨點（`${pageNumber ?? 0}|${正規化前24字}|${同錨重複序號}`），
  * 供後續重新分析時精準與前綴轉移使用者覆寫。
@@ -172,21 +185,28 @@ function finalizeDocument(
   parsed: WebParseResult,
   meta: {
     category: DocCategory;
-    categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+    categorySource?: CategorySource;
     categoryConfidence?: number;
     templateId?: string;
   } = { category: parsed.category ?? 'prose' },
-  mixedLangMode: MixedLangMode = DEFAULT_SETTINGS.mixedLangMode
+  mixedLangMode: MixedLangMode = DEFAULT_SETTINGS.mixedLangMode,
+  ctx: StageContext = defaultStageContext
 ): DocumentRecord {
   const { category } = meta;
   const categorySource = meta.categorySource ?? parsed.categorySource ?? 'default';
   const categoryConfidence = meta.categoryConfidence ?? parsed.categoryConfidence;
   const templateId = meta.templateId ?? parsed.templateId;
-  // PDF 解析器內部已完成結構化（共用 structureBlocks），避免重複處理
+  // 已結構化格式（capabilities 宣告，現為 PDF）不重複處理；其餘由配對 items 還原 hints
+  const extract = toExtractResult(parsed);
   const structuredBlocks =
-    parsed.sourceFormat === 'pdf'
-      ? parsed.blocks
-      : structureBlocks(parsed.blocks, parsed.layoutHints, category, parsed.pageCategories).blocks;
+    extract.kind === 'structured'
+      ? extract.items.map((item) => item.block)
+      : structureBlocks(
+          extract.items.map((item) => item.block),
+          extract.items.map((item) => item.hint),
+          category,
+          parsed.pageCategories
+        ).blocks;
   const blocks = detectBlockQualityFlags(assignBlockAnchors(structuredBlocks), category);
   const styleState = buildDocStyleState(blocks);
   const features = detectDocumentFeatures(blocks, category);
@@ -196,10 +216,10 @@ function finalizeDocument(
     primaryLang,
     mixedLangMode
   );
-  const now = new Date().toISOString();
+  const now = ctx.now();
 
   return {
-    id: generateDocumentId(),
+    id: ctx.newId(),
     title: parsed.title,
     sourceFormat: parsed.sourceFormat,
     ...(parsed.sourceRef ? { sourceRef: parsed.sourceRef } : {}),
@@ -244,7 +264,10 @@ export function parsePastedText(
   const parsed = parsePlainText(text, title, 'paste');
   return finalizeDocument(
     parsed,
-    { category: options?.category ?? 'prose', categorySource: 'default' },
+    {
+      category: options?.category ?? 'prose',
+      categorySource: options?.category ? 'specified' : 'default',
+    },
     options?.mixedLangMode
   );
 }
@@ -297,7 +320,7 @@ export async function parseLocalFile(
   let parsed: WebParseResult;
   let meta: {
     category: DocCategory;
-    categorySource?: 'ai' | 'fingerprint' | 'user' | 'default';
+    categorySource?: CategorySource;
     categoryConfidence?: number;
     templateId?: string;
   } = { category: options?.category ?? 'prose', categorySource: 'default' };
@@ -307,7 +330,7 @@ export async function parseLocalFile(
   let stagedEpubRanges: Array<{ start: number; end: number }> | null = null;
   const allowStaged = options?.stagedLoading !== false;
 
-  if (ext === 'pdf') {
+  if (EXTENSION_FORMATS[ext] === 'pdf') {
     const { getPdfPageCount, parsePdfFile } = await import('../parsers/pdf');
     const pageCount = allowStaged ? await getPdfPageCount(buffer) : 0;
     if (allowStaged && pageCount > PDF_STAGED_PAGE_THRESHOLD) {
@@ -329,18 +352,21 @@ export async function parseLocalFile(
     }
     meta = {
       category: parsed.category ?? meta.category,
-      categorySource: parsed.categorySource ?? 'default',
+      // Q-09：指定類別標 specified（pdf 封裝內部仍回 default，編排層補正，S7 接服務後移除）
+      categorySource:
+        options?.category && (parsed.categorySource ?? 'default') === 'default'
+          ? 'specified'
+          : (parsed.categorySource ?? 'default'),
       categoryConfidence: parsed.categoryConfidence,
       ...(parsed.templateId ? { templateId: parsed.templateId } : {}),
     };
   } else {
     onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
-    switch (ext) {
+    switch (EXTENSION_FORMATS[ext]) {
       case 'txt':
         parsed = parseTxtFile(buffer, fileName);
         break;
       case 'md':
-      case 'markdown':
         parsed = parseMarkdown(decodeTextBuffer(buffer), fileName, fileName);
         break;
       case 'docx': {
@@ -591,7 +617,10 @@ export async function parseFetchedHtml(
   const parsed = await parseHtmlString(html, sourceFormat, sourceRef);
   return finalizeDocument(
     parsed,
-    { category: options?.category ?? 'prose', categorySource: 'default' },
+    {
+      category: options?.category ?? 'prose',
+      categorySource: options?.category ? 'specified' : 'default',
+    },
     options?.mixedLangMode
   );
 }
@@ -606,17 +635,11 @@ export async function parseFetchedHtmlAsync(
   options?: ParseOptions
 ): Promise<DocumentRecord> {
   const parsed = await parseHtmlString(html, sourceFormat, sourceRef);
-  const matchedTemplate =
-    !options?.category && parsed.fingerprintSignature && options?.matchTemplate
-      ? options.matchTemplate(parsed.fingerprintSignature)
-      : null;
-  const meta: ResolvedCategoryMeta = matchedTemplate
-    ? {
-        category: matchedTemplate.category,
-        categorySource: 'fingerprint',
-        templateId: matchedTemplate.id,
-      }
-    : await resolveCategory(sampleFromBlocks(parsed.blocks), options);
+  const meta = await resolveCategory(
+    sampleFromBlocks(parsed.blocks),
+    options,
+    parsed.fingerprintSignature
+  );
   return finalizeDocument(parsed, meta, options?.mixedLangMode);
 }
 

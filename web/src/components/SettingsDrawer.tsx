@@ -16,6 +16,7 @@ import {
   getDefaultReadingOptionValue,
   getReadingOption,
   getSettingsReadingOptions,
+  type ReadingOptionId,
 } from '../core/speech';
 import { Dialog } from './Dialog';
 import { IconMoon, IconSun } from './icons';
@@ -249,7 +250,7 @@ export function SettingsDrawer({
     });
   };
 
-  const resetOptionGroup = (ids: readonly string[], resetSsml = false) => {
+  const resetOptionGroup = (ids: readonly ReadingOptionId[], resetSsml = false) => {
     const nextReadingOptions = { ...settings.readingOptions };
     for (const id of ids) {
       const def = getDefaultReadingOptionValue(id);

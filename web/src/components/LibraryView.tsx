@@ -3,6 +3,7 @@ import {
   CURRENT_PIPELINE_VERSION,
   DOC_CATEGORY_LABELS,
   type DocumentRecord,
+  type FingerprintSignature,
   type ImportProgress,
   type MixedLangMode,
   type SourceFormat,
@@ -150,7 +151,7 @@ export function LibraryView({
     : undefined;
 
   const templateMatcher = templateFingerprintEnabled
-    ? (cand: { sourceKind: 'pdf' | 'url'; name: string; signature: Record<string, unknown> }) =>
+    ? (cand: FingerprintSignature) =>
         matchTemplate(cand, templates)
     : undefined;
 
