@@ -209,24 +209,45 @@ async function loadEpubZip(buffer: ArrayBuffer): Promise<JSZip> {
   }
 }
 
-/** 快速讀取 EPUB OPF spine 總章數（不解壓章節內容，供決定是否啟用分段解析） */
-export async function getEpubChapterCount(buffer: ArrayBuffer): Promise<number> {
+interface EpubPackage {
+  zip: JSZip;
+  opfDoc: Document;
+  opfDir: string;
+  hasRightsFile: boolean;
+}
+
+/**
+ * EPUB 入口共用載入（P33 抽共用）：解壓 → DRM 偵測 → container.xml → OPF。
+ * 錯誤語意與原 parseEpubFile 一致（含 rights.xml 存在時 OPF 缺失視為 DRM；
+ * getEpubChapterCharCounts 原本此邊界回 INVALID_FILE，S10 統一為 DRM 語意）。
+ */
+async function loadEpubPackage(buffer: ArrayBuffer): Promise<EpubPackage> {
   const zip = await loadEpubZip(buffer);
   if (await detectDrm(zip)) throw new PipelineError('DRM_PROTECTED', 'probe', DRM_ERROR);
+  const hasRightsFile = Boolean(zip.file('META-INF/rights.xml'));
   const containerFile = zip.file('META-INF/container.xml');
   if (!containerFile) {
-    if (zip.file('META-INF/rights.xml')) throw new PipelineError('DRM_PROTECTED', 'probe', DRM_ERROR);
+    if (hasRightsFile) throw new PipelineError('DRM_PROTECTED', 'probe', DRM_ERROR);
     throw new PipelineError('INVALID_FILE', 'probe', '無效的 EPUB 檔案：缺少 META-INF/container.xml。');
   }
   const containerDoc = parseXml(await containerFile.async('string'));
-  const opfPath = getElementsByLocalName(containerDoc, 'rootfile')[0]?.getAttribute('full-path')?.trim();
-  if (!opfPath) throw new PipelineError('INVALID_FILE', 'probe', '無效的 EPUB 檔案：找不到 OPF 目錄定義。');
+  const opfPath = getElementsByLocalName(containerDoc, 'rootfile')[0]
+    ?.getAttribute('full-path')
+    ?.trim();
+  if (!opfPath) {
+    throw new PipelineError('INVALID_FILE', 'probe', '無效的 EPUB 檔案：找不到 OPF 目錄定義。');
+  }
   const opfFile = zip.file(opfPath);
-  if (!opfFile) throw new PipelineError('INVALID_FILE', 'probe', `找不到 EPUB 檔案內容：${opfPath}`);
+  if (!opfFile) {
+    throw new PipelineError(
+      hasRightsFile ? 'DRM_PROTECTED' : 'INVALID_FILE',
+      'probe',
+      hasRightsFile ? DRM_ERROR : `找不到 EPUB 檔案內容：${opfPath}`,
+    );
+  }
   const opfDoc = parseXml(await opfFile.async('string'));
-  return getElementsByLocalName(opfDoc, 'itemref')
-    .map((el) => el.getAttribute('idref'))
-    .filter((id): id is string => Boolean(id)).length;
+  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+  return { zip, opfDoc, opfDir, hasRightsFile };
 }
 
 const STRIP_NON_TEXT_RE = /<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>|<[^>]+>|\s+/gi;
@@ -235,20 +256,7 @@ const STRIP_NON_TEXT_RE = /<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>|<
  * 快速估算 EPUB 每個 spine 章節的純文字字數（不建立 DOM），供動態預算切段使用。
  */
 export async function getEpubChapterCharCounts(buffer: ArrayBuffer): Promise<number[]> {
-  const zip = await loadEpubZip(buffer);
-  if (await detectDrm(zip)) throw new PipelineError('DRM_PROTECTED', 'probe', DRM_ERROR);
-  const containerFile = zip.file('META-INF/container.xml');
-  if (!containerFile) {
-    if (zip.file('META-INF/rights.xml')) throw new PipelineError('DRM_PROTECTED', 'probe', DRM_ERROR);
-    throw new PipelineError('INVALID_FILE', 'probe', '無效的 EPUB 檔案：缺少 META-INF/container.xml。');
-  }
-  const containerDoc = parseXml(await containerFile.async('string'));
-  const opfPath = getElementsByLocalName(containerDoc, 'rootfile')[0]?.getAttribute('full-path')?.trim();
-  if (!opfPath) throw new PipelineError('INVALID_FILE', 'probe', '無效的 EPUB 檔案：找不到 OPF 目錄定義。');
-  const opfFile = zip.file(opfPath);
-  if (!opfFile) throw new PipelineError('INVALID_FILE', 'probe', `找不到 EPUB 檔案內容：${opfPath}`);
-  const opfDoc = parseXml(await opfFile.async('string'));
-  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+  const { zip, opfDoc, opfDir } = await loadEpubPackage(buffer);
 
   const manifest = new Map<string, string>();
   for (const item of getElementsByLocalName(opfDoc, 'item')) {
@@ -290,38 +298,7 @@ export async function parseEpubFile(
   onProgress?: (p: ImportProgress) => void,
   options?: EpubParseOptions
 ): Promise<WebParseResult> {
-  const zip = await loadEpubZip(buffer);
-
-  const hasDrm = await detectDrm(zip);
-  if (hasDrm) {
-    throw new PipelineError('DRM_PROTECTED', 'probe', DRM_ERROR);
-  }
-
-  const hasRightsFile = Boolean(zip.file('META-INF/rights.xml'));
-
-  const containerFile = zip.file('META-INF/container.xml');
-  if (!containerFile) {
-    if (hasRightsFile) throw new PipelineError('DRM_PROTECTED', 'probe', DRM_ERROR);
-    throw new PipelineError('INVALID_FILE', 'probe', '無效的 EPUB 檔案：缺少 META-INF/container.xml。');
-  }
-
-  const containerXml = await containerFile.async('string');
-  const containerDoc = parseXml(containerXml);
-  const rootfileEl = getElementsByLocalName(containerDoc, 'rootfile')[0];
-  const opfPath = rootfileEl?.getAttribute('full-path')?.trim();
-
-  if (!opfPath) {
-    throw new PipelineError('INVALID_FILE', 'probe', '無效的 EPUB 檔案：找不到 OPF 目錄定義。');
-  }
-
-  const opfFile = zip.file(opfPath);
-  if (!opfFile) {
-    throw new PipelineError(hasRightsFile ? 'DRM_PROTECTED' : 'INVALID_FILE', 'probe', hasRightsFile ? DRM_ERROR : `找不到 EPUB 檔案內容：${opfPath}`);
-  }
-
-  const opfXml = await opfFile.async('string');
-  const opfDoc = parseXml(opfXml);
-  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+  const { zip, opfDoc, opfDir, hasRightsFile } = await loadEpubPackage(buffer);
 
   const titleEl = getElementsByLocalName(opfDoc, 'title')[0];
   const bookTitle = titleEl?.textContent?.trim() || stripFileExtension(fileName);

@@ -83,6 +83,9 @@ export function recordUserOverride(
   const existing = doc.overrides ?? [];
   const targetIdx = doc.blocks.findIndex((b) => b.id === blockId);
   if (targetIdx === -1) return existing;
+  // S8/Q-10：user-edit 區塊（新增/拆分）不做 overrides 持久化——重新分析時
+  // 整體消失（分析前二次確認），不留 unmatched 尾巴。
+  if (doc.blocks[targetIdx].origin === 'user-edit') return existing;
 
   const targetBlock = doc.blocks[targetIdx];
   const anchor = targetBlock.anchor ?? assignBlockAnchors(doc.blocks)[targetIdx].anchor!;
@@ -112,6 +115,8 @@ export function recordUserOverride(
 }
 
 function overrideFromUserBlock(block: TextBlock): BlockOverride | null {
+  // S8/Q-10：user-edit 區塊不進 overrides 聯集（重新分析消失、不進 unmatched）
+  if (block.origin === 'user-edit') return null;
   if (block.roleSource !== 'user' && block.levelSource !== 'user') return null;
   if (!block.anchor) return null;
   return {
@@ -405,6 +410,10 @@ export async function reanalyzeDocument(
   const now = new Date().toISOString();
   const previousSnapshot: NonNullable<DocumentRecord['previousSnapshot']> = {
     blocks: doc.blocks,
+    // S8：區塊編輯計數隨快照保留，還原快照後二次確認計數不遺失
+    ...(doc.userBlockEditCount !== undefined
+      ? { userBlockEditCount: doc.userBlockEditCount }
+      : {}),
     category: doc.category,
     ...(doc.categorySource ? { categorySource: doc.categorySource } : {}),
     ...(doc.categoryConfidence !== undefined
@@ -513,6 +522,8 @@ export async function reanalyzeDocument(
         ...(progressAnchor ? { progressAnchor } : {}),
         // full 重解析已解析全文，分段 pending 狀態消滅
         segments: undefined,
+        // S8/Q-10：區塊編輯已隨重新分析消失（分析前已二次確認），計數清除
+        userBlockEditCount: undefined,
         styleState: buildDocStyleState(mergedBlocks),
         previousSnapshot,
       },
@@ -553,7 +564,17 @@ export async function reanalyzeDocument(
   const rawRuled = options.category
     ? restructureBlocksForCategory(baseBlocks, options.category, undefined, options.onNotice)
     : restructureBlocksForCategory(baseBlocks, finalCategory, doc.pageCategories, options.onNotice);
-  const ruled = rawRuled.every((b) => b.anchor) ? rawRuled : assignBlockAnchors(rawRuled);
+  // S8：user-edit 區塊為使用者內容，重套規則不重新分類（角色/層級/跳過/文字原樣保留）
+  const userEditById = new Map(
+    baseBlocks.filter((b) => b.origin === 'user-edit').map((b) => [b.id, b]),
+  );
+  const protectedRuled =
+    userEditById.size === 0
+      ? rawRuled
+      : rawRuled.map((b) => userEditById.get(b.id) ?? b);
+  const ruled = protectedRuled.every((b) => b.anchor)
+    ? protectedRuled
+    : assignBlockAnchors(protectedRuled);
   const { blocks: mergedBlocks, unmatchedOverrides } = applyOverridesToBlocks(ruled, corrections);
   const categorySource = options.category
     ? 'user'
@@ -575,6 +596,8 @@ export async function reanalyzeDocument(
       ...(corrections.length ? { overrides: corrections } : {}),
       unmatchedOverrides: unmatchedOverrides.length > 0 ? unmatchedOverrides : undefined,
       ...(progressAnchor ? { progressAnchor } : {}),
+      // S8/Q-10：rules_only 無原始檔可還原原文，區塊編輯保留（計數不清除）；
+      // 僅 full 重解析使編輯消失，分析前二次確認（見 app/edit-document planReanalyze）。
       analysis: {
         pipelineVersion: CURRENT_PIPELINE_VERSION,
         categorySource,
@@ -635,6 +658,8 @@ export function restorePreviousSnapshot(
       styleState: buildDocStyleState(blocks),
       previousSnapshot: undefined,
       unmatchedOverrides: undefined,
+      // S8：區塊編輯計數隨快照還原（快照無計數＝當時無編輯，清除現值）
+      userBlockEditCount: snap.userBlockEditCount,
     },
     readingOptions
   );

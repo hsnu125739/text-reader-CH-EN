@@ -1,5 +1,13 @@
 import { HttpError } from './errors.js';
 
+/**
+ * SSRF 防護單一實作（S9）：Node 本機入口注入 DNS resolver（解析後驗 IP），
+ * Worker 入口無 resolver、只驗 hostname/literal IP＋每一跳轉址重驗。
+ * 殘餘風險（D-03 明示維持）：Worker 版 DNS rebinding 防護弱於本機版，
+ * DoH 預解析不做（收益小且 TOCTOU 空窗仍存）；本機版亦有解析→fetch 的
+ * TOCTOU 空窗。兩入口共用本檔邏輯，不得各自複製一份。
+ */
+
 export type HostResolver = (hostname: string) => Promise<string[]>;
 
 export interface FetchUrlResult {
@@ -29,7 +37,7 @@ function isBlockedIpv4(ip: string): boolean {
   if (parts.length !== 4) return false;
   const nums = parts.map((p) => Number(p));
   if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = nums;
+  const [a, b, c] = nums;
   return (
     a === 0 ||
     a === 10 ||
@@ -37,9 +45,12 @@ function isBlockedIpv4(ip: string): boolean {
     a === 127 ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) || // 192.0.0.0/24 特殊用途＋192.0.2.0/24 TEST-NET-1
     (a === 192 && b === 168) ||
     (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
+    (a === 198 && b === 51 && c === 100) || // TEST-NET-2
+    (a === 203 && b === 0 && c === 113) || // TEST-NET-3
+    a >= 224 // multicast＋保留（含 240/4、255.255.255.255）
   );
 }
 
@@ -59,12 +70,14 @@ function isBlockedIpv6(raw: string): boolean {
     return isBlockedIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
   }
 
-  if (ip.startsWith('64:ff9b:')) return true; // NAT64 well-known prefix
+  if (ip.startsWith('64:ff9b:')) return true; // NAT64 well-known＋local-use prefix
+  if (ip.startsWith('2001:db8:') || ip === '2001:db8::') return true; // documentation
   const firstHextet = ip.split(':')[0];
   if (firstHextet.length > 0 && /^[0-9a-f]{1,4}$/.test(firstHextet)) {
     const val = parseInt(firstHextet, 16);
     if ((val & 0xfe00) === 0xfc00) return true; // fc00::/7
     if ((val & 0xffc0) === 0xfe80) return true; // fe80::/10
+    if ((val & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local（已棄用）
     if ((val & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   }
   return false;
@@ -88,7 +101,7 @@ export async function assertSafeUrl(url: URL, resolveHostname?: HostResolver): P
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new HttpError(400, 'URL_BLOCKED', '僅允許 http:// 或 https:// 協定。');
   }
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (isBlockedHostOrIp(host)) {
     throw new HttpError(403, 'URL_BLOCKED', '禁止存取本機、內網或雲端中繼資料位址。');
   }
@@ -212,11 +225,9 @@ export async function fetchPublicUrl(
         if (controller.signal.aborted) {
           throw new HttpError(502, 'URL_FETCH_FAILED', '抓取網頁逾時（超過 10 秒）。');
         }
-        throw new HttpError(
-          502,
-          'URL_FETCH_FAILED',
-          `抓取網頁失敗：${err instanceof Error ? err.message : String(err)}`
-        );
+        // 上游錯誤消毒（S9）：細節只進 server log
+        console.error('[fetch-url]', err instanceof Error ? err.message : String(err));
+        throw new HttpError(502, 'URL_FETCH_FAILED', '抓取網頁失敗，請確認網址後重試。');
       }
 
       if (res.status >= 300 && res.status < 400) {

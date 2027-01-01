@@ -33,7 +33,8 @@ import type { LexiconEntry } from '../types/storage';
 import { MiniPlayer } from './MiniPlayer';
 import { PuaGlyphDialog } from './PuaGlyphDialog';
 import { TocDrawer } from './TocDrawer';
-import { EditBlock } from './reader/EditBlock';
+import { AddBlockForm, EditBlock } from './reader/EditBlock';
+import type { BlockEditOp } from '../app/edit-document';
 import { PuaBanner } from './reader/PuaBanner';
 import { ReaderBlock } from './reader/ReaderBlock';
 import { ReaderNotices, ReaderSubToolbar, ReaderTopBar } from './reader/ReaderToolbar';
@@ -78,6 +79,7 @@ export function ReaderView(props: ReaderViewProps) {
     action: 'replace',
     value: '',
   });
+  const [addAtStartOpen, setAddAtStartOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewTab, setReviewTab] = useState<ReviewTab>('all');
   const [reviewIndex, setReviewIndex] = useState(0);
@@ -101,6 +103,11 @@ export function ReaderView(props: ReaderViewProps) {
 
   const editMode = mode.kind === 'edit';
   const scriptMode = mode.kind === 'script';
+
+  // 切換文件收合開頭新增表單（草稿不跨文件）
+  useEffect(() => {
+    setAddAtStartOpen(false);
+  }, [doc.id]);
 
   const tocId = useId();
   const tocBtnRef = useRef<HTMLButtonElement>(null);
@@ -331,6 +338,11 @@ export function ReaderView(props: ReaderViewProps) {
       },
     );
     propsRef.current.editing.onUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides);
+  }, []);
+
+  // S8 區塊編輯意圖轉發（用例在 App/edit-document，穩定回呼保 memo）
+  const handleBlockEdit = useCallback((op: BlockEditOp) => {
+    propsRef.current.editing.onBlockEdit(propsRef.current.doc.id, op);
   }, []);
 
   // 載入文章且設定開啟 AI 時，只要仍有未檢查區塊／配對／層級，延後至首幀繪製後自動觸發一次（保留手動暫停與冷卻防重試）
@@ -858,6 +870,27 @@ export function ReaderView(props: ReaderViewProps) {
             />
           ) : (
             <article className="reader-article" aria-label={doc.title}>
+              {editMode && visibleStart === 0 && (
+                addAtStartOpen ? (
+                  <AddBlockForm
+                    label="在文件開頭新增"
+                    onCancel={() => setAddAtStartOpen(false)}
+                    onSubmit={(input) => {
+                      setAddAtStartOpen(false);
+                      handleBlockEdit({ kind: 'add', afterBlockId: null, ...input });
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ width: '100%', marginBottom: 12 }}
+                    onClick={() => setAddAtStartOpen(true)}
+                  >
+                    ＋ 在文件開頭新增區塊
+                  </button>
+                )
+              )}
               {isWindowed && visibleStart > 0 && (
                 <button
                   type="button"
@@ -882,8 +915,10 @@ export function ReaderView(props: ReaderViewProps) {
                     isCurrentBlock={block.id === currentSentence?.blockId}
                     needsReview={reviewIdSet.has(block.id)}
                     isFocusedReview={reviewBlock?.id === block.id}
+                    canDelete={doc.blocks.length > 1}
                     onUpdateBlock={updateBlock}
                     onConfirmReview={confirmReviewBlock}
+                    onBlockEdit={handleBlockEdit}
                     registerBlockRef={registerBlockRef}
                   />
                 ) : (

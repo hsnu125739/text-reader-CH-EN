@@ -5,26 +5,28 @@ import type {
   TtsLanguageCode,
   VoiceTier,
 } from '@reader/shared';
-import type {
-  UserSettings,
-} from '../types/settings';
+import type { UserSettings } from '../../types/settings';
+import type { LexiconEntry } from '../../types/storage';
 import {
-  LexiconEntry,
-} from '../types/storage';
-import {
-  buildRoleSsmlNodes,
   DEFAULT_PROSODY_BY_ROLE,
-  escapeXml,
   getDocOptionContext,
   getProsodyForSentence,
-  inferVoiceTier,
-  renderSentenceScript,
   resolveReadingProfile,
-  resolveSentenceVoiceName,
-  serializeSsml,
   type ReadingProfile,
   type RolePolicyAction,
-} from './speech';
+} from './options';
+import { renderSentenceScript, resolveSentenceVoiceName } from './script';
+import {
+  buildRoleSsmlNodes,
+  inferVoiceTier,
+  serializeSsml,
+} from './ssml-builder';
+
+/**
+ * 朗讀稿門面（S10 自 core/ssml.ts 併入 speech/，P32 ssml 雙家收斂）：
+ * prepareSentenceSpeech / buildSpeakingPayload 組合政策→標註→渲染→SSML 四段，
+ * 對外經 speech/index.ts 出口；SSML 節點建構在 ssml-builder.ts。
+ */
 
 const ALL_READ_ROLE_POLICY: Record<BlockRole, RolePolicyAction> = {
   heading: 'read',
@@ -41,8 +43,6 @@ const ALL_READ_ROLE_POLICY: Record<BlockRole, RolePolicyAction> = {
   meta: 'read',
   toc: 'read',
 };
-
-export { escapeXml, inferVoiceTier };
 
 export interface SpeakingPayload {
   inputType: 'ssml' | 'text';

@@ -133,6 +133,7 @@ function renderReader(
     },
     editing: {
       onUpdateBlocks: callbacks.onUpdateBlocks,
+      onBlockEdit: vi.fn(),
       onApplyGlyphMap: vi.fn(),
       onDismissPuaBanner: callbacks.onDismissPuaBanner,
       onChangeCategory: vi.fn(),

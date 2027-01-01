@@ -13,6 +13,8 @@ import {
 export interface UnlockPorts {
   /** 401 或主動鎖定時先停播放等副作用（App 注入） */
   onLockSideEffects?: () => void;
+  /** 契約版本不符提示（S9 handshake，App 以 notice 呈現） */
+  onContractMismatch?: (serverVersion: number) => void;
   verify?: (passcode: string) => Promise<void>;
 }
 
@@ -28,6 +30,8 @@ export function useUnlock(ports: UnlockPorts = {}) {
   useEffect(
     () =>
       configureApiClient({
+        onContractMismatch: (serverVersion) =>
+          portsRef.current.onContractMismatch?.(serverVersion),
         onUnauthorized: () => {
           portsRef.current.onLockSideEffects?.();
           clearStoredPasscode();

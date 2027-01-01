@@ -45,8 +45,8 @@
 | --- | --- |
 | fake classifier 決策鏈（AI 命中、失敗降級 prose、指定類別優先，不打真 AI） | `web/test/classifier.test.ts`（`parsePastedTextAsync` / `parseLocalFile` 注入假 `classify`） |
 | 儲存 round-trip（save/get/list、分塊文件 >120 blocks、delete 級聯、settings） | `web/test/storage.test.ts`（fake-indexeddb） |
-| staged 分段解析 | `web/test/core.test.ts`「Phase 3 分段解析：PDF 固定 100 頁、EPUB 動態字數預算切段與 SHA-256 重傳核對」 |
-| 重新分析 reanalyze（完整重跑、覆寫轉移、一鍵還原、rules_only 退回） | `web/test/core.test.ts`「來源保留與重跑（P3）：reanalyzeDocument 有 PDF 原始檔完整重跑＋保留覆寫＋一鍵還原；無原始檔退回 rules_only」 |
+| staged 分段解析 | `web/test/document-lifecycle.test.ts`「Phase 3 分段解析：PDF 固定 100 頁、EPUB 動態字數預算切段與 SHA-256 重傳核對」 |
+| 重新分析 reanalyze（完整重跑、覆寫轉移、一鍵還原、rules_only 退回） | `web/test/document-lifecycle.test.ts`「來源保留與重跑（P3）：reanalyzeDocument 有 PDF 原始檔完整重跑＋保留覆寫＋一鍵還原；無原始檔退回 rules_only」 |
 | baseline v2 / 差異報告函數 | `web/test/corpus/baseline.test.ts` |
 
 ## `case.json` 欄位說明

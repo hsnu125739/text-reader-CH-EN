@@ -45,10 +45,13 @@ import {
   getDocument,
   getSettings,
   getSourceByDocumentId,
+  getLibraryImportState,
+  importLibraryData,
   isTombstoned,
   listLexicon,
   listSummaries,
   listTemplates,
+  readLibraryForExport,
   requestPersistentStorage,
   saveDocument as saveDocumentRaw,
   saveLexiconEntry,
@@ -62,12 +65,23 @@ import { BackgroundTaskRunner } from './app/background-tasks';
 import { EnrichmentOrchestrator, type EnrichmentTrigger } from './app/enrichment';
 import { SegmentLoader } from './app/segment-loading';
 import {
+  applyBlockEdit,
+  planReanalyze,
   planRestore,
   restoreWithChoice,
+  type BlockEditOp,
   type RestoreChoice,
   type RestoreKind,
   type RestorePlan,
 } from './app/edit-document';
+import {
+  buildLibraryExport,
+  buildLibraryImportPreview,
+  libraryExportFileName,
+  parseLibraryExport,
+  prepareLibraryImport,
+  type LibraryImportSelection,
+} from './app/library-transfer';
 import { executeImport, type ImportIntent, type RawSourceInput } from './app/import-document';
 import { useLibrary } from './hooks/useLibrary';
 import { usePlayer } from './hooks/usePlayer';
@@ -94,6 +108,13 @@ export function App() {
   const [puaAiError, setPuaAiError] = useState<{ docId: string; message: string } | null>(null);
   // C-168 還原二選一待確認（有 user 修正時才出現）
   const [pendingRestore, setPendingRestore] = useState<RestorePlan | null>(null);
+  // S8/Q-10 重新分析消失二次確認（full 重解析且有區塊編輯時才出現）
+  const [pendingReanalyze, setPendingReanalyze] = useState<{
+    title: string;
+    userBlockEditCount: number;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [reanalyzeConfirmBusy, setReanalyzeConfirmBusy] = useState(false);
 
   // S4 領域 hooks：設定／書架／配額聲線／解鎖（App 只做組裝）
   const { settings, settingsRef, hydrateSettings, changeSettings, updateSettings } = useSettings();
@@ -247,7 +268,15 @@ export function App() {
   const {
     unlocked, setUnlocked, unlockError, handleUnlock: unlockWithPasscode,
     handleLock: lockApp, getStoredPasscode, clearStoredPasscode,
-  } = useUnlock({ onLockSideEffects: () => player.pause() });
+  } = useUnlock({
+    onLockSideEffects: () => player.pause(),
+    onContractMismatch: () =>
+      setAppNotice({
+        kind: 'contract',
+        code: 'CONTRACT_VERSION_MISMATCH',
+        message: '前後端版本不一致，部分功能可能異常，請重新整理或稍後再試。',
+      }),
+  });
 
   // PUA 背景辨識觸發（時機與移出前 effect 相同：開啟/文件變化/開關變化）
   useEffect(() => {
@@ -506,6 +535,29 @@ export function App() {
     await commitDocument(nextDoc, { persist: true });
   };
 
+  /** S8 區塊新增/刪除/拆分（C-160…C-162）：edit-document 用例＋commit 入口 */
+  const handleBlockEdit = async (docId: string, op: BlockEditOp) => {
+    const currentDoc = activeDocRef.current;
+    if (!currentDoc || currentDoc.id !== docId) return;
+    const next = applyBlockEdit(currentDoc, op, {
+      mixedLangMode: settings.mixedLangMode,
+      readingOptions: settings.readingOptions,
+    });
+    if (!next) {
+      setAiNotice({
+        type: 'error',
+        message:
+          op.kind === 'delete'
+            ? '無法刪除：文件須保留至少一個區塊。'
+            : op.kind === 'split'
+              ? '無法拆分：請先在文字中點選拆分位置（不可在頭尾）。'
+              : '無法新增：新區塊文字不可空白。',
+      });
+      return;
+    }
+    await commitDocument(next, { persist: true });
+  };
+
   const handleApplyGlyphMap = async (glyphMap: Record<string, string>) => {
     if (!activeDoc) return;
     const isRevert = Object.values(glyphMap).every((v) => !v.trim());
@@ -540,19 +592,36 @@ export function App() {
   const handleReanalyzeDoc = async (
     targetDoc: DocumentSummary | DocumentRecord,
     categoryOverride?: DocCategory,
+    options: { confirmedBlockEditLoss?: boolean; onConfirm?: () => Promise<void> } = {},
   ) => {
     const fullTarget =
       activeDocRef.current?.id === targetDoc.id
         ? activeDocRef.current
         : await getDocument(targetDoc.id);
     if (!fullTarget) return;
+    // S8/Q-10：full 重解析（有原始檔）使區塊編輯消失，先二次確認；
+    // rules_only 保留編輯不提示。確認前不做任何異動。
+    const source = await getSourceByDocumentId(fullTarget.id);
+    const plan = planReanalyze(fullTarget, Boolean(source));
+    if (plan.requiresConfirmation && !options.confirmedBlockEditLoss) {
+      setPendingReanalyze({
+        title: fullTarget.title,
+        userBlockEditCount: plan.userBlockEditCount,
+        onConfirm:
+          options.onConfirm ??
+          (() =>
+            handleReanalyzeDoc(targetDoc, categoryOverride, {
+              confirmedBlockEditLoss: true,
+            })),
+      });
+      return;
+    }
     // S6：先完整計算、最後單一交易寫入（commitDocument→saveDocument 同交易）；
     // 計算失敗原文件不動，僅顯示錯誤提示。
     let updated: DocumentRecord;
     let mode: 'full' | 'rules_only';
     let assets: { aiCarriedCount: number; aiDroppedCount: number; unmatchedCount: number };
     try {
-      const source = await getSourceByDocumentId(fullTarget.id);
       ({ doc: updated, mode, assets } = await reanalyzeDocument(fullTarget, source, {
         category: categoryOverride,
         mixedLangMode: settings.mixedLangMode,
@@ -592,8 +661,24 @@ export function App() {
     }
   };
 
-  const handleChangeCategory = async (category: DocCategory) => {
+  const handleChangeCategory = async (
+    category: DocCategory,
+    confirmedBlockEditLoss = false,
+  ) => {
     if (!activeDoc) return;
+    // S8/Q-10：改類別經重新分析，full 重解析前先二次確認（範本失效等異動之前）
+    if (!confirmedBlockEditLoss) {
+      const source = await getSourceByDocumentId(activeDoc.id);
+      const plan = planReanalyze(activeDoc, Boolean(source));
+      if (plan.requiresConfirmation) {
+        setPendingReanalyze({
+          title: activeDoc.title,
+          userBlockEditCount: plan.userBlockEditCount,
+          onConfirm: () => handleChangeCategory(category, true),
+        });
+        return;
+      }
+    }
     try {
       const targetTemplateId =
         activeDoc.analysis?.templateId ??
@@ -605,7 +690,7 @@ export function App() {
         await saveTemplate(invalidated);
         library.upsertTemplate(invalidated);
       }
-      await handleReanalyzeDoc(activeDoc, category);
+      await handleReanalyzeDoc(activeDoc, category, { confirmedBlockEditLoss: true });
     } catch (err) {
       setAiNotice({
         type: 'error',
@@ -745,6 +830,55 @@ export function App() {
     return handleImportComplete(doc, rawSource);
   };
 
+  /** S8 書架匯出（C-163）：快照讀取＋序列化，下載由 LibraryTransfer 組件執行 */
+  const handleExportLibrary = async (): Promise<{ fileName: string; json: string }> => {
+    const now = new Date();
+    const snapshot = await readLibraryForExport();
+    return {
+      fileName: libraryExportFileName(now),
+      json: JSON.stringify(buildLibraryExport(snapshot, now), null, 2),
+    };
+  };
+
+  /**
+   * S8 書架匯入兩段式（使用者 2027-01-01 新指示）：
+   * inspect 全檔驗證＋書目預覽（零寫入）；confirm 只匯入勾選的書，
+   * 同 id 按書覆蓋、tombstone 勾選復活，設定/詞典/範本獨立勾選。
+   */
+  const handleInspectLibraryImport = async (file: File) => {
+    const parsed = parseLibraryExport(await file.text());
+    const state = await getLibraryImportState();
+    return buildLibraryImportPreview(parsed, state);
+  };
+
+  const handleImportLibrary = async (
+    file: File,
+    selection: LibraryImportSelection,
+  ) => {
+    const parsed = parseLibraryExport(await file.text());
+    const prepared = prepareLibraryImport(parsed, selection, settingsRef.current);
+    const result = await importLibraryData(prepared);
+    const [loadedDocs, loadedTemplates, loadedLexicon] = await Promise.all([
+      listSummaries(),
+      listTemplates(),
+      listLexicon(),
+    ]);
+    setDocs(loadedDocs);
+    setTemplates(loadedTemplates);
+    setLexicon(loadedLexicon);
+    if (selection.includeSettings) hydrateSettings(result.settings);
+    await refreshCacheStats();
+    return {
+      documentCount: result.documents.length,
+      overwrittenDocumentCount: result.overwrittenDocumentCount,
+      revivedDocumentCount: result.revivedDocumentCount,
+      lexiconCount: result.lexicon.length,
+      templateCount: result.templates.length,
+      settingsApplied: selection.includeSettings,
+    };
+  };
+
+
   if (initState === 'loading') {
     return (
       <main className="app-status-page">
@@ -841,6 +975,7 @@ export function App() {
           editing={{
             onUpdateBlocks: (docId, blocks, overrides) =>
               void handleUpdateBlocks(docId, blocks, overrides),
+            onBlockEdit: (docId, op) => void handleBlockEdit(docId, op),
             onApplyGlyphMap: (glyphMap) => void handleApplyGlyphMap(glyphMap),
             onDismissPuaBanner: (key) => void handleDismissPuaBanner(key),
             onChangeCategory: (category) => void handleChangeCategory(category),
@@ -926,6 +1061,11 @@ export function App() {
             onImport: handleImportIntent,
             onReanalyzeDoc: (doc) => handleReanalyzeDoc(doc),
             onDeleteDoc: handleDeleteDoc,
+            transfer: {
+              onExportLibrary: handleExportLibrary,
+              onInspectLibraryImport: handleInspectLibraryImport,
+              onImportLibrary: handleImportLibrary,
+            },
           }}
         />
       )}
@@ -970,6 +1110,52 @@ export function App() {
               </button>
               <button type="button" className="btn btn-ghost" onClick={() => setPendingRestore(null)}>
                 取消
+              </button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={pendingReanalyze !== null}
+        onClose={() => {
+          if (!reanalyzeConfirmBusy) setPendingReanalyze(null);
+        }}
+        title="重新分析前確認"
+      >
+        {pendingReanalyze && (
+          <div>
+            <p>
+              「{pendingReanalyze.title}」有 {pendingReanalyze.userBlockEditCount}{' '}
+              處手動區塊編輯（新增／刪除／拆分）。以原始檔重新分析後，這些區塊編輯將消失且無法復原
+              （角色、文字等其他手動修正仍依原機制保留）。確定要重新分析嗎？
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                data-autofocus
+                disabled={reanalyzeConfirmBusy}
+                onClick={() => setPendingReanalyze(null)}
+              >
+                取消，保留區塊編輯
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={reanalyzeConfirmBusy}
+                onClick={async () => {
+                  const { onConfirm } = pendingReanalyze;
+                  setReanalyzeConfirmBusy(true);
+                  try {
+                    await onConfirm();
+                  } finally {
+                    setReanalyzeConfirmBusy(false);
+                    setPendingReanalyze(null);
+                  }
+                }}
+              >
+                {reanalyzeConfirmBusy ? '分析中…' : '確定重新分析'}
               </button>
             </div>
           </div>

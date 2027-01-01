@@ -11,24 +11,24 @@ import {
   LexiconEntry,
 } from '../../types/storage';
 import {
-  BARE_URL_RE,
+  bareUrlRe,
   CH_VERSE_RUN_RE,
   COLON_BIBLE_REF_RE,
-  FOOTNOTE_RE,
+  footnoteRe,
   formatChVerseRun,
   formatColonBibleRef,
   FULL_COLON_BIBLE_REF_RE,
   HAS_CITATION_CUE_RE,
   hasSpeakableContent,
-  INLINE_DASH_CITATION_RE,
+  inlineDashCitationRe,
   isPureCitationList,
   isValidChVerseRun,
   isValidColonBibleRef,
-  PAREN_CITATION_RE,
+  parenCitationRe,
   TRAILING_DASH_CITATION_RE,
 } from '../cleaner';
 import { getEffectiveCategory } from '../rule-registry';
-import { PUA_CHAR_RE, PUA_RUN_RE } from '../pua';
+import { PUA_CHAR_RE, puaRunRe } from '../pua';
 import { applyReplaceLexiconToText, scanLexiconSpans } from './lexicon';
 import { scanNormalizerSpans } from './normalizer';
 import {
@@ -189,7 +189,7 @@ const SPAN_PRIORITY: Record<SpanType, number> = {
 function scanAllSpans(text: string, lexiconEntries?: readonly LexiconEntry[]): Span[] {
   const candidates: Span[] = [];
 
-  for (const m of text.matchAll(BARE_URL_RE)) {
+  for (const m of text.matchAll(bareUrlRe())) {
     if (m.index !== undefined && m[0].length > 30) {
       candidates.push({
         start: m.index,
@@ -201,7 +201,7 @@ function scanAllSpans(text: string, lexiconEntries?: readonly LexiconEntry[]): S
     }
   }
 
-  for (const m of text.matchAll(FOOTNOTE_RE)) {
+  for (const m of text.matchAll(footnoteRe())) {
     if (m.index !== undefined) {
       candidates.push({
         start: m.index,
@@ -213,7 +213,7 @@ function scanAllSpans(text: string, lexiconEntries?: readonly LexiconEntry[]): S
     }
   }
 
-  for (const m of text.matchAll(PAREN_CITATION_RE)) {
+  for (const m of text.matchAll(parenCitationRe())) {
     if (m.index === undefined) continue;
     const [full, inner, afterPunct] = m;
     if (!isPureCitationList(inner)) continue;
@@ -251,7 +251,7 @@ function scanAllSpans(text: string, lexiconEntries?: readonly LexiconEntry[]): S
     }
   }
 
-  for (const m of text.matchAll(INLINE_DASH_CITATION_RE)) {
+  for (const m of text.matchAll(inlineDashCitationRe())) {
     if (m.index === undefined) continue;
     const [full, candidate, trailingPunct] = m;
     if (!HAS_CITATION_CUE_RE.test(candidate) || !isPureCitationList(candidate)) continue;
@@ -391,9 +391,7 @@ function expandPuaToBreaks(nodes: readonly SsmlNode[]): SsmlNode[] {
       continue;
     }
     let lastIndex = 0;
-    PUA_RUN_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = PUA_RUN_RE.exec(node.text)) !== null) {
+    for (const m of node.text.matchAll(puaRunRe())) {
       if (m.index > lastIndex) {
         out.push({ type: 'text', text: node.text.slice(lastIndex, m.index) });
       }
@@ -677,7 +675,7 @@ export function renderSentenceScript(
   let spoken = chunks.join('');
   const hasUnmappedPua = PUA_CHAR_RE.test(spoken);
   if (hasUnmappedPua) {
-    spoken = spoken.replace(PUA_RUN_RE, ' ');
+    spoken = spoken.replace(puaRunRe(), ' ');
   }
   spoken = droppedCitation
     ? spoken.replace(/\s{2,}/g, ' ').trim()

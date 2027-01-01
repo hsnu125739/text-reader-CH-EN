@@ -200,6 +200,12 @@ export interface TextBlock {
   mergeChecked?: boolean;
   /** 區塊穩定錨點（頁碼|正規化前24字|同錨重複序號），供重跑管線轉移使用者覆寫 */
   anchor?: string;
+  /**
+   * S8 區塊編輯標記（C-160…C-162/Q-10）：'user-edit' 為使用者新增或拆分產生
+   * （拆分兩半皆標記）；缺省為解析管線產出。不做 overrides 持久化——
+   * 重新分析時消失，分析前二次確認（見 DocumentRecord.userBlockEditCount）。
+   */
+  origin?: 'user-edit';
 }
 
 export interface BlockOverride {
@@ -360,6 +366,12 @@ export interface DocumentRecord {
   styleState?: DocStyleState;
   /** 文件版面／來源指紋（供自動學習與比對本機範本） */
   fingerprintSignature?: FingerprintSignature;
+  /**
+   * S8 區塊編輯次數（新增/刪除/拆分累計，C-160…C-162）：刪除不留區塊痕跡，
+   * 以此計數供重新分析前「區塊編輯將消失」二次確認（Q-10）；重新分析後清除。
+   * 摘要層保留此欄位，書架觸發重新分析亦可提示。
+   */
+  userBlockEditCount?: number;
   /** 使用者手動覆寫清單（以 anchor 追蹤，重跑解析時自動轉移） */
   overrides?: BlockOverride[];
   /** 重新分析後因區塊邊界變動而未能自動套用的文字編輯清單 */
@@ -367,6 +379,8 @@ export interface DocumentRecord {
   /** 上一版分析快照（單層，供一鍵還原） */
   previousSnapshot?: {
     blocks: TextBlock[];
+    /** S8：快照當下的區塊編輯次數，還原快照時一併還原（二次確認計數不遺失） */
+    userBlockEditCount?: number;
     category?: DocCategory;
     /** S6：還原時類別來源一併還原（user/specified 不被還原動作洗掉） */
     categorySource?: CategorySource;
@@ -414,11 +428,23 @@ export interface TierQuotaUsage {
   freeTierChars: number;
 }
 
+/** 配額異常記錄（S9）：退款失敗／TTS 重試補扣未成等正確性事件，於配額查詢呈現 */
+export interface QuotaAnomaly {
+  /** ISO 時間 */
+  at: string;
+  kind: 'refund-failed' | 'retry-extra-unpaid';
+  tier: VoiceTier;
+  chars: number;
+  monthKey: string;
+}
+
 export interface QuotaStatus {
   /** 台北時間月份鍵，如 "2026-12" */
   monthKey: string;
   tiers: Record<VoiceTier, TierQuotaUsage>;
   aiRequestsToday: number;
+  /** 最近配額異常（S9；舊後端無此欄位） */
+  anomalies?: QuotaAnomaly[];
 }
 
 export type ApiErrorCode =
@@ -426,6 +452,8 @@ export type ApiErrorCode =
   | 'QUOTA_EXCEEDED'
   | 'RATE_LIMITED'
   | 'INVALID_INPUT'
+  | 'TIER_MISMATCH'
+  | 'NOT_FOUND'
   | 'URL_BLOCKED'
   | 'URL_FETCH_FAILED'
   | 'UPSTREAM_ERROR'

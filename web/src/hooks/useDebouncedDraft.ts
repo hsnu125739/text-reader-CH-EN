@@ -9,6 +9,8 @@ export interface DebouncedDraft<T> {
   draft: T;
   setDraft: (value: T) => void;
   flush: () => void;
+  /** 取消待 commit 並以新值重置草稿（S8 拆分/刪除：舊草稿不得再 flush 覆寫） */
+  reset: (value: T) => void;
 }
 
 export function useDebouncedDraft<T>(
@@ -58,8 +60,18 @@ export function useDebouncedDraft<T>(
     [delayMs, flush],
   );
 
+  const reset = useCallback((value: T) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    draftRef.current = value;
+    committedRef.current = value;
+    setDraftState(value);
+  }, []);
+
   // 卸載時 flush 未 commit 草稿，不遺失輸入
   useEffect(() => flush, [flush]);
 
-  return { draft, setDraft, flush };
+  return { draft, setDraft, flush, reset };
 }

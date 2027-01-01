@@ -581,6 +581,8 @@ export class EnrichmentOrchestrator {
       this.ports.refreshQuota?.();
     } catch (err) {
       if (isAbortError(err) || signal.aborted) return;
+      // D-01：Vision 429 延後——設冷卻且已嘗試字元不重打，錯誤可見
+      this.noteRateLimited(err);
       if (this.ports.getActiveDoc()?.id === docId) {
         this.ports.onPuaError?.(
           {

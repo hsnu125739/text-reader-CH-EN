@@ -1,15 +1,54 @@
 import {
   TIER_FREE_CHARS,
   TIER_HARD_LIMITS,
+  type QuotaAnomaly,
   type QuotaStatus,
   type VoiceTier,
 } from '@reader/shared';
 
 export const VOICE_TIERS: readonly VoiceTier[] = ['wavenet', 'neural2', 'chirp3_hd'];
 
+export interface AuthFailureState {
+  count: number;
+  windowStartMs: number;
+}
+
 export interface QuotaData {
   months: Record<string, Partial<Record<VoiceTier, number>>>;
   aiDaily: Record<string, number>;
+  authFailures: Record<string, AuthFailureState>;
+  anomalies: QuotaAnomaly[];
+}
+
+/** 通行碼失敗節流政策（S9）：固定窗口內失敗達上限即鎖至窗口結束，不延長窗口 */
+export const AUTH_FAILURE_LIMIT = 10;
+export const AUTH_FAILURE_WINDOW_MS = 10 * 60 * 1000;
+const MAX_ANOMALIES_KEPT = 20;
+const MAX_ANOMALIES_REPORTED = 5;
+
+export interface AuthThrottleState {
+  locked: boolean;
+  /** 目前窗口內失敗次數（0 表示無需清除計數，避免每請求多一次 store 寫入） */
+  failures: number;
+  retryAfterSec?: number;
+}
+
+export function authThrottleState(
+  state: AuthFailureState | undefined,
+  nowMs: number
+): AuthThrottleState {
+  if (!state || nowMs - state.windowStartMs >= AUTH_FAILURE_WINDOW_MS) {
+    return { locked: false, failures: 0 };
+  }
+  if (state.count < AUTH_FAILURE_LIMIT) return { locked: false, failures: state.count };
+  return {
+    locked: true,
+    failures: state.count,
+    retryAfterSec: Math.max(
+      1,
+      Math.ceil((state.windowStartMs + AUTH_FAILURE_WINDOW_MS - nowMs) / 1000)
+    ),
+  };
 }
 
 export type ConsumeResult =
@@ -21,6 +60,10 @@ export interface QuotaStore {
   consumeOrReject(tier: VoiceTier, chars: number, now?: Date): Promise<ConsumeResult>;
   refund(monthKey: string, tier: VoiceTier, chars: number): Promise<void>;
   incrementAiRequests(now?: Date): Promise<number>;
+  getAuthThrottle(key: string, now?: Date): Promise<AuthThrottleState>;
+  recordAuthFailure(key: string, now?: Date): Promise<AuthThrottleState>;
+  clearAuthFailures(key: string): Promise<void>;
+  recordAnomaly(anomaly: QuotaAnomaly): Promise<void>;
 }
 
 const taipeiMonthFmt = new Intl.DateTimeFormat('en-US', {
@@ -54,14 +97,24 @@ export function getTaipeiDateKey(now: Date = new Date()): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/**
+ * 配額夾限（S9 零帳單防線）：環境變數／覆寫值只能調低、不得高於免費額度
+ * 90% 的硬上限；超限夾回硬上限並警告，絕不放寬。
+ */
 export function resolveHardLimits(
   overrides?: Partial<Record<VoiceTier, number>>
 ): Record<VoiceTier, number> {
-  return {
-    wavenet: overrides?.wavenet ?? TIER_HARD_LIMITS.wavenet,
-    neural2: overrides?.neural2 ?? TIER_HARD_LIMITS.neural2,
-    chirp3_hd: overrides?.chirp3_hd ?? TIER_HARD_LIMITS.chirp3_hd,
+  const resolve = (tier: VoiceTier): number => {
+    const requested = overrides?.[tier] ?? TIER_HARD_LIMITS[tier];
+    if (requested > TIER_HARD_LIMITS[tier]) {
+      console.warn(
+        `[quota] ${tier} 配額 ${requested} 超過免費額度硬上限 ${TIER_HARD_LIMITS[tier]}，已夾限。`
+      );
+      return TIER_HARD_LIMITS[tier];
+    }
+    return Math.max(0, requested);
   };
+  return { wavenet: resolve('wavenet'), neural2: resolve('neural2'), chirp3_hd: resolve('chirp3_hd') };
 }
 
 export function parseQuotaLimitEnv(value: string | undefined, fallback: number, name: string): number {
@@ -74,7 +127,7 @@ export function parseQuotaLimitEnv(value: string | undefined, fallback: number, 
 }
 
 export function emptyQuotaData(): QuotaData {
-  return { months: {}, aiDaily: {} };
+  return { months: {}, aiDaily: {}, authFailures: {}, anomalies: [] };
 }
 
 export class MemoryQuotaStore implements QuotaStore {
@@ -89,6 +142,8 @@ export class MemoryQuotaStore implements QuotaStore {
       ? {
           months: { ...initialData.months },
           aiDaily: { ...initialData.aiDaily },
+          authFailures: { ...(initialData.authFailures ?? {}) },
+          anomalies: [...(initialData.anomalies ?? [])],
         }
       : emptyQuotaData();
   }
@@ -137,6 +192,7 @@ export class MemoryQuotaStore implements QuotaStore {
           },
         },
         aiRequestsToday: this.data.aiDaily[dateKey] ?? 0,
+        anomalies: this.data.anomalies.slice(-MAX_ANOMALIES_REPORTED),
       };
     });
   }
@@ -176,6 +232,44 @@ export class MemoryQuotaStore implements QuotaStore {
       this.data.aiDaily[dateKey] = nextCount;
       await this.persist();
       return nextCount;
+    });
+  }
+  getAuthThrottle(key: string, now: Date = new Date()): Promise<AuthThrottleState> {
+    return this.withLock(async () =>
+      authThrottleState(this.data.authFailures[key], now.getTime())
+    );
+  }
+
+  recordAuthFailure(key: string, now: Date = new Date()): Promise<AuthThrottleState> {
+    return this.withLock(async () => {
+      const nowMs = now.getTime();
+      // 順手清過期窗口，避免失敗鍵無界累積
+      for (const [k, v] of Object.entries(this.data.authFailures)) {
+        if (nowMs - v.windowStartMs >= AUTH_FAILURE_WINDOW_MS) delete this.data.authFailures[k];
+      }
+      const prev = this.data.authFailures[key];
+      const next: AuthFailureState =
+        !prev || nowMs - prev.windowStartMs >= AUTH_FAILURE_WINDOW_MS
+          ? { count: 1, windowStartMs: nowMs }
+          : { count: prev.count + 1, windowStartMs: prev.windowStartMs };
+      this.data.authFailures[key] = next;
+      await this.persist();
+      return authThrottleState(next, nowMs);
+    });
+  }
+
+  clearAuthFailures(key: string): Promise<void> {
+    return this.withLock(async () => {
+      if (!(key in this.data.authFailures)) return;
+      delete this.data.authFailures[key];
+      await this.persist();
+    });
+  }
+
+  recordAnomaly(anomaly: QuotaAnomaly): Promise<void> {
+    return this.withLock(async () => {
+      this.data.anomalies = [...this.data.anomalies, anomaly].slice(-MAX_ANOMALIES_KEPT);
+      await this.persist();
     });
   }
 }

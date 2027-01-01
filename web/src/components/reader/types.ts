@@ -9,6 +9,7 @@ import type {
   QuotaStatus,
   TextBlock,
 } from '@reader/shared';
+import type { BlockEditOp } from '../../app/edit-document';
 import type { PlayerState, SleepTimerMode } from '../../core/player';
 import type { ReaderSettingsSlice } from '../../types/settings';
 import type { LexiconEntry } from '../../types/storage';
@@ -59,6 +60,8 @@ export interface ReaderSegmentsProps {
 export interface ReaderEditingProps {
   /** docId 守衛：debounce flush 可能在文件切換後抵達，App 以 docId 丟棄過期 commit */
   onUpdateBlocks: (docId: string, blocks: TextBlock[], overrides?: BlockOverride[]) => void;
+  /** S8 區塊新增/刪除/拆分意圖（edit-document 用例執行，docId 守衛同上） */
+  onBlockEdit: (docId: string, op: BlockEditOp) => void;
   onApplyGlyphMap: (glyphMap: Record<string, string>) => void;
   onDismissPuaBanner: (dismissedKey: string) => void;
   onChangeCategory: (category: DocCategory) => void;

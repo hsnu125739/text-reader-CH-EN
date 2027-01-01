@@ -36,7 +36,7 @@ import type { AudioCacheEntry } from '../src/types/storage';
  * S2 新儲存層 fake-IDB 整合測試（C 類證據）：兩層 round-trip、交易原子性、
  * 刪除級聯＋tombstone 不復活（C-166）、audioCache cursor metadata LRU、
  * 配額錯誤分類、進度語意錨點恢復（C-165）、設定只補缺省（Q-19）、形狀驗證。
- * staged 分段解析與 reanalyze 由 core.test.ts 覆蓋。
+ * staged 分段解析與 reanalyze 由 document-lifecycle.test.ts 覆蓋（S10 自 core.test.ts 拆分）。
  */
 
 let seq = 0;

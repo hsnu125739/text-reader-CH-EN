@@ -10,7 +10,7 @@ import type { DocumentRecord, TextBlock } from '@reader/shared';
 import { LibraryView } from '../src/components/LibraryView';
 import { ReaderView } from '../src/components/ReaderView';
 import { SettingsDrawer } from '../src/components/SettingsDrawer';
-import { prepareSentenceSpeech } from '../src/core/ssml';
+import { prepareSentenceSpeech } from '../src/core/speech';
 import { useAsyncTask, type AsyncTask } from '../src/hooks/useAsyncTask';
 import { DEFAULT_SETTINGS } from '../src/types/settings';
 
@@ -217,6 +217,7 @@ describe('S5 LibraryView 匯入意圖轉發', () => {
           onImport,
           onReanalyzeDoc: vi.fn(async () => undefined),
           onDeleteDoc: vi.fn(async () => undefined),
+          transfer: { onExportLibrary: vi.fn(), onInspectLibraryImport: vi.fn(), onImportLibrary: vi.fn() },
         }}
       />,
     );
@@ -260,6 +261,7 @@ describe('S5 LibraryView 匯入意圖轉發', () => {
           onImport: vi.fn(async () => ({}) as DocumentRecord),
           onReanalyzeDoc: vi.fn(async () => undefined),
           onDeleteDoc: vi.fn(async () => undefined),
+          transfer: { onExportLibrary: vi.fn(), onInspectLibraryImport: vi.fn(), onImportLibrary: vi.fn() },
         }}
       />,
     );
@@ -321,7 +323,7 @@ describe('S5 ScriptView 渲染視窗', () => {
           onLoadNext: vi.fn(() => false), onReuploadSource: vi.fn(), onDismissError: vi.fn(),
         }}
         editing={{
-          onUpdateBlocks: vi.fn(), onApplyGlyphMap: vi.fn(), onDismissPuaBanner: vi.fn(),
+          onUpdateBlocks: vi.fn(), onBlockEdit: vi.fn(), onApplyGlyphMap: vi.fn(), onDismissPuaBanner: vi.fn(),
           onChangeCategory: vi.fn(), onChangeReadingOption: vi.fn(), onSaveLexiconEntry: vi.fn(),
         }}
         onBack={vi.fn()}

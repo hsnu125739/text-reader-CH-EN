@@ -11,9 +11,17 @@ function normalizeBase(raw: string | undefined): string {
 
 const base = normalizeBase(process.env.VITE_BASE_PATH);
 
+// theme-color 單一來源（P33）：manifest theme_color 與 index.html meta 共用此常數，
+// index.html 以 __THEME_COLOR__ 佔位、由下方 plugin 注入，避免兩處寫死漂移。
+const THEME_COLOR = '#3F6A58';
+
 export default defineConfig({
   base,
   plugins: [
+    {
+      name: 'theme-color-single-source',
+      transformIndexHtml: (html: string) => html.replaceAll('__THEME_COLOR__', THEME_COLOR),
+    },
     react(),
     VitePWA({
       registerType: 'autoUpdate',
@@ -25,7 +33,7 @@ export default defineConfig({
         start_url: base,
         scope: base,
         display: 'standalone',
-        theme_color: '#3F6A58',
+        theme_color: THEME_COLOR,
         background_color: '#FAF6EE',
         icons: [
           {
