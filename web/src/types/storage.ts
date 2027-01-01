@@ -8,8 +8,8 @@ import type {
  * IndexedDB 形狀型別（S2 正式遷入 web，S1 遺留結案）：八個 store 的紀錄形狀
  * 定義於此，repository 實作見 adapters/db。schemaVersion 從 1 重起（Q-14/Q-19），
  * 與 pipelineVersion／settingsVersion 互不干擾。
- * 例外：TemplateFingerprintRecord 定義保留於 @reader/shared——parsers/pdf.ts
- * 直接 import 它且 S7 前一行不碰（見完整開發計畫 §6 紀律 3）。
+ * 例外：TemplateFingerprintRecord 定義保留於 @reader/shared——parsers/pdf/
+ * 直接 import 它（S7 前一行不碰，見完整開發計畫 §6 紀律 3）。
  */
 
 export const CURRENT_SCHEMA_VERSION = 1;

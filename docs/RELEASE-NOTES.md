@@ -141,3 +141,28 @@ role 判別聯合、UI 元件測試全套＋E2E、每人一組通行碼。
 掃描圖片 PDF 無 OCR、舊 `.doc`、DRM epub、需登入/JS 渲染網頁不支援；
 語言僅中英逐句二分、無注音；無帳號/多裝置同步/整本 MP3 匯出；
 離線僅能聽已快取音訊；IndexedDB 清除即遺失書庫（匯出/匯入為緩解手段）。
+
+## 5. pdf.ts 解構（階段 1–6，2027-01-01）
+
+`web/src/parsers/pdf.ts`（3,873 行，階段 0 後）依解構規劃純搬移分解為
+`web/src/parsers/pdf/` 目錄 14 檔（合計 4,462 行，增量為模組檔頭註解、
+import/export 與階段狀態註解）：`index.ts`（編排 470 行，`parsePdfFile`／
+`getPdfPageCount`／對外型別，封裝層契約不變）、`types.ts`、`constants.ts`、
+`text-join.ts`、`band.ts`、`font-style.ts`、`structure-hints.ts`、
+`layout.ts`、`restore.ts`、`noise.ts`、`heading.ts`、`extract.ts`、
+`sample.ts`、`assemble.ts`（`assembleBlocks` 主函式 778→272 行）。
+過渡檔 `parsers/pdf.ts` 已刪除，呼叫者 import 路徑 `parsers/pdf` 不變。
+
+- 行為零改變：演算法、門檻、regex、分支順序、分類時機與樣本皆未動；
+  corpus baseline 與 PageLine／指紋快照（T3/T4）全程零差異、未更新。
+  唯一非搬移改動：pdfjs 載入合併至 `core/pdfjs-loader`（階段 2 E，
+  行為對齊差異見該檔註解）與階段 6 刪除一處未用 type-only import。
+- `parsers/pdf.ts` 的 ESLint 全檔排除已移除；`eslint.config.mjs` 新增
+  pdf/ 內部依賴方向規則（types/constants 為葉、index 為根、僅許
+  高層→低層、同層互 import 亦禁，靜態與動態 import 皆涵蓋）。
+- 已知內部問題維持不修（紀律，另案決策）：`matchTemplate` 拋錯為 fatal、
+  掃描版裸 `Error`、`categorySource` 型別缺 `'specified'`（封裝層補齊）、
+  分類失敗 `console.warn` 降級；Probe/Session 方案 B（D-P2）未做，
+  分類編排維持 `pdf/index.ts` 方案 A。
+- 殘餘驗證缺口：F 類手動驗證（五類真實文件匯入朗讀）未做；
+  prose／直排 corpus 仍為合成案例，待真實檔替換（見 `corpus/README.md`）。

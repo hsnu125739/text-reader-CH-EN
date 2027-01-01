@@ -26,7 +26,7 @@ export type { ExtractOutcome, FormatAdapter, LocalFileInput, ProbeResult, Staged
  * 編排層（core/pipeline）只讀宣告走新編排，不再寫格式分派 switch。
  * 分類時機 post-extract、樣本來源不變（Q-01）；輸入邊界 C-171 於 probe/extract 執行；
  * 第三方例外於 adapter 邊界包裝為 PipelineError（友善訊息＋原始錯誤 console）。
- * PDF 不在此列（S7 封裝見 ./pdf.ts，parsers/pdf.ts 演算法不碰）；
+ * PDF 不在此列（S7 封裝見 ./pdf.ts，parsers/pdf/ 演算法不碰）；
  * 本機檔案 adapter 全集（含 PDF）由 ./index.ts 彙整，編排層只查 registry。
  */
 

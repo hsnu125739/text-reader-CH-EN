@@ -26,13 +26,13 @@ import {
 
 /**
  * PDF 薄封裝 adapter（S7，架構書 v2 §4.3 方案 A／統合規劃 §4.3，Q-13）：
- * parsers/pdf.ts 解析演算法一行不改（唯一觸碰為 Q-03 首段範本閘門一行，
+ * parsers/pdf/ 解析演算法一行不改（唯一觸碰為 Q-03 首段範本閘門一行，
  * 見該檔 matchedTemplate 處註解）；本層只做三件事——
  * 1. 型別轉換：LocalFileInput ⇄ PdfParseOptions、WebParseResult → ExtractOutcome
  *    （specified 來源、degradations 事實在此補齊，編排層補正碼已移除）；
  * 2. callback 綁定：matchTemplate／classify／classifyPages 委派 ClassificationService
  *    （decideHead／decide／decidePages），分類時機（解析前）與樣本
- *    （glyph 原文＋首頁縮圖）由 pdf.ts 既有分類點決定，不變（Q-01）；
+ *    （glyph 原文＋首頁縮圖）由 parsers/pdf/ 既有分類點決定，不變（Q-01）；
  * 3. 邊界契約：軟警告 probe（C-171）、舊錯誤形狀轉 PipelineError、
  *    分類降級事實隨結果回傳供編排層發 notice（Q-04）。
  * 禁止在本層加解析邏輯或「順手修」pdf.ts 內部問題（只記錄，見 S7 回報）。

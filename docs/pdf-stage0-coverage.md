@@ -2,7 +2,10 @@
 
 > 量測日期：2027-01-01（分支 `pdf-stage0-golden`，基於 main `239305e`）。
 > 性質：**僅量測、不設門檻、不擋 CI**。用途是階段 1–5 純搬移的風險地圖：
-> 未覆蓋區段搬移時加倍小心，或先補 characterization 再搬。
+"> 未覆蓋區段搬移時加倍小心，或先補 characterization 再搬。
+> 階段 6 收尾註記：解構已完成，`parsers/pdf.ts` 已刪除、模組移至
+> `parsers/pdf/`；coverage include 已改為 `src/parsers/pdf/**/*.ts`。
+> 本檔為階段 0 量測紀錄，數字不回溯更新。
 
 ## 量測方式
 
