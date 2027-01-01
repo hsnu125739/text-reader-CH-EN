@@ -18,7 +18,8 @@ import {
 import {
   applyGlyphMapToDocument,
 } from '../src/core/rebuild';
-import { planPrefetchIndices, ReaderPlayer, type PlayerAdapters, type PlayerAudioElement, type PlayerState } from '../src/core/player';
+import { ReaderPlayer, type PlayerState } from '../src/core/player';
+import { planPrefetchIndices, type PlayerAdapters, type PlayerAudioElement } from '../src/core/player/synthesis';
 import {
   applyOverridesToBlocks,
   buildSourceBlobRecord,

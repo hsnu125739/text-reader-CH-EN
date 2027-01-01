@@ -2,7 +2,9 @@
  * 書架匯出/匯入用例（S8，C-163/C-164，Q-16/D-07）。
  *
  * 匯出單一 JSON 檔：完整文件（含進度錨點/overrides/glyph/範本關聯等資產）、
- * 設定、詞典、範本，附格式標記與版本號（與 IDB schemaVersion 分開演進）。
+ * 設定、詞典、範本、書籤（F2），附格式標記與版本號（與 IDB schemaVersion 分開演進）。
+ * 書籤為可選欄位（版本號維持 1）：舊備份無此欄位可匯入且不動既有書籤，
+ * 新備份被舊版匯入時書籤欄位被忽略、其餘照常（雙向相容）。
  * 書架摘要為完整文件的衍生資料，匯入時由 deriveSummary 重建，不重複匯出；
  * 進度以摘要層語意錨點為權威，匯出讀取時已併入完整文件（repository）。
  * 原始檔（sources）與音訊快取不含（體積；音訊可重新合成但花 TTS 額度，
@@ -12,6 +14,7 @@
  * 選檔→全檔驗證（損毀/版本不符零寫入）→書目清單勾選（預設全選）→
  * 只匯入勾選的書，同 id 按書覆蓋（進度以備份為準），tombstone 同 id
  * 被勾選視為意圖復活；設定/詞典/範本獨立勾選，未勾選不取代。
+ * 書籤隨書走：勾選書的書籤隨書覆蓋/新增，未勾選書的書籤不動。
  * sentences 由 blocks 重建（不信任檔案內的衍生句子）。
  */
 import {
@@ -25,7 +28,7 @@ import {
   updateDocumentReadingOptions,
 } from '../core/rebuild';
 import type { UserSettings } from '../types/settings';
-import type { LexiconEntry } from '../types/storage';
+import type { BookmarkRecord, LexiconEntry } from '../types/storage';
 
 export const LIBRARY_EXPORT_FORMAT = 'text-reader-library';
 export const LIBRARY_EXPORT_VERSION = 1;
@@ -38,6 +41,8 @@ export interface LibraryExportFile {
   settings: UserSettings;
   lexicon: LexiconEntry[];
   templates: TemplateFingerprintRecord[];
+  /** F2 書籤；舊備份（F2 前匯出）無此欄位，匯入時不動既有書籤 */
+  bookmarks?: BookmarkRecord[];
 }
 
 export type LibraryTransferErrorCode =
@@ -252,6 +257,22 @@ function validateTemplateRecord(value: unknown, path: string): void {
   if (typeof value.autoCreated !== 'boolean') throw invalid(`${path}.autoCreated`);
 }
 
+function validateBookmarkRecord(value: unknown, path: string): void {
+  if (!isRecord(value)) throw invalid(path);
+  requireNonEmptyString(value, 'id', path);
+  requireNonEmptyString(value, 'documentId', path);
+  requireFiniteNumber(value, 'sentenceIndex', path);
+  requireString(value, 'preview', path);
+  requireString(value, 'createdAt', path);
+  if (!isRecord(value.anchor)) throw invalid(`${path}.anchor`);
+  requireNonEmptyString(value.anchor, 'blockAnchor', `${path}.anchor`);
+  requireFiniteNumber(value.anchor, 'sentenceOrdinal', `${path}.anchor`);
+  if ((value.anchor.sentenceOrdinal as number) < 0) {
+    throw invalid(`${path}.anchor.sentenceOrdinal`);
+  }
+  requireString(value.anchor, 'sentenceHash', `${path}.anchor`);
+}
+
 /** 由 repository 快照組裝匯出檔（剝除 sourceId：原始檔不隨匯出） */
 export function buildLibraryExport(
   snapshot: {
@@ -259,6 +280,7 @@ export function buildLibraryExport(
     settings: UserSettings;
     lexicon: LexiconEntry[];
     templates: TemplateFingerprintRecord[];
+    bookmarks: BookmarkRecord[];
   },
   exportedAt: Date,
 ): LibraryExportFile {
@@ -274,6 +296,7 @@ export function buildLibraryExport(
     settings: snapshot.settings,
     lexicon: snapshot.lexicon,
     templates: snapshot.templates,
+    bookmarks: snapshot.bookmarks,
   };
 }
 
@@ -324,6 +347,24 @@ export function parseLibraryExport(text: string): LibraryExportFile {
   validateSettingsShape(raw.settings);
   raw.lexicon.forEach((entry, i) => validateLexiconEntry(entry, `lexicon[${i}]`));
   raw.templates.forEach((tpl, i) => validateTemplateRecord(tpl, `templates[${i}]`));
+  if (raw.bookmarks !== undefined) {
+    if (!Array.isArray(raw.bookmarks)) throw invalid('bookmarks');
+    raw.bookmarks.forEach((bookmark, i) =>
+      validateBookmarkRecord(bookmark, `bookmarks[${i}]`),
+    );
+    const bookmarkIds = new Set<string>();
+    raw.bookmarks.forEach((bookmark, i) => {
+      const record = bookmark as Record<string, unknown>;
+      if (bookmarkIds.has(record.id as string)) {
+        throw invalid(`bookmarks[${i}].id（重複）`);
+      }
+      bookmarkIds.add(record.id as string);
+      // 書籤必須屬於備份內的文件，孤兒書籤視為形狀損毀全檔拒絕
+      if (!docIds.has(record.documentId as string)) {
+        throw invalid(`bookmarks[${i}].documentId（文件不在備份中）`);
+      }
+    });
+  }
   return raw as unknown as LibraryExportFile;
 }
 
@@ -339,6 +380,8 @@ export interface LibraryImportPreviewBook {
   id: string;
   title: string;
   sentenceCount: number;
+  /** F2：備份中此書的書籤數（勾選匯入隨書覆蓋）；舊備份為 null（不動既有書籤） */
+  bookmarkCount: number | null;
   updatedAt: string;
   /** 與現有書架同 id：勾選匯入將按書覆蓋 */
   overwritesExisting: boolean;
@@ -366,6 +409,10 @@ export function buildLibraryImportPreview(
       id: doc.id,
       title: doc.title,
       sentenceCount: doc.sentences.length,
+      bookmarkCount:
+        file.bookmarks === undefined
+          ? null
+          : file.bookmarks.filter((b) => b.documentId === doc.id).length,
       updatedAt: doc.updatedAt,
       overwritesExisting: existing.has(doc.id),
       revivesDeleted: tombstoned.has(doc.id),
@@ -380,6 +427,11 @@ export interface PreparedLibraryImport {
   settings: Partial<UserSettings> | null;
   lexicon: LexiconEntry[];
   templates: TemplateFingerprintRecord[];
+  /**
+   * F2 勾選書的書籤（隨書覆蓋）；null＝舊備份無書籤欄位，
+   * 匯入不動任何既有書籤（與備份明示零書籤區分）。
+   */
+  bookmarks: BookmarkRecord[] | null;
 }
 
 /**
@@ -413,5 +465,9 @@ export function prepareLibraryImport(
     settings: selection.includeSettings ? file.settings : null,
     lexicon: selection.includeLexicon ? file.lexicon : [],
     templates: selection.includeTemplates ? file.templates : [],
+    bookmarks:
+      file.bookmarks === undefined
+        ? null
+        : file.bookmarks.filter((b) => selection.documentIds.has(b.documentId)),
   };
 }

@@ -9,6 +9,7 @@ import type { UserSettings } from '../../types/settings';
 import {
   CURRENT_SCHEMA_VERSION,
   type AudioCacheEntry,
+  type BookmarkRecord,
   type LexiconEntry,
   type SourceBlobRecord,
   type TombstoneRecord,
@@ -18,6 +19,7 @@ import {
   deriveSummary,
   fillSettingsDefaults,
   validateAudioEntry,
+  validateBookmark,
   validateFullDocument,
   validateLexiconEntry,
   validateSettings,
@@ -29,9 +31,10 @@ import {
 
 /**
  * adapters/db repository（S2 新儲存層，架構書 v2 §9）：
- * 八 store 兩層模型——summaries（書架只讀）＋documents（開書載入）同交易寫入，
- * sources／audioCache／settings／templates／lexicon／tombstones。
- * 乾淨重設（Q-14/D-06）：新 DB 名稱＋schemaVersion 1，舊 reader-db 不遷移、不雙讀雙寫。
+ * 九 store 兩層模型——summaries（書架只讀）＋documents（開書載入）同交易寫入，
+ * sources／audioCache／settings／templates／lexicon／tombstones／bookmarks（F2）。
+ * 乾淨重設（Q-14/D-06）：新 DB 名稱＋schemaVersion 1 起，舊 reader-db 不遷移、不雙讀雙寫；
+ * F2 升版 2 只增 bookmarks store，既有書架資料原地保留。
  * 刪除寫 tombstone 長期保留（C-166/D-07）；背景寫入查 tombstone，命中丟棄不復活。
  * audioCache LRU 以複合索引 key cursor 只讀 metadata（lastAccessedAt+byteLength），
  * 不全表載入 Blob（P24）。所有錯誤經 classifyStorageError 分類。
@@ -58,6 +61,11 @@ interface ReaderDB extends DBSchema {
   templates: { key: string; value: TemplateFingerprintRecord };
   lexicon: { key: string; value: LexiconEntry };
   tombstones: { key: string; value: TombstoneRecord };
+  bookmarks: {
+    key: string;
+    value: BookmarkRecord;
+    indexes: { 'by-documentId': string };
+  };
 }
 
 export const DB_NAME = 'text-reader-db';
@@ -67,18 +75,25 @@ let dbPromise: Promise<IDBPDatabase<ReaderDB>> | null = null;
 function getDb(): Promise<IDBPDatabase<ReaderDB>> {
   if (!dbPromise) {
     dbPromise = openDB<ReaderDB>(DB_NAME, CURRENT_SCHEMA_VERSION, {
-      upgrade(db) {
-        db.createObjectStore('summaries', { keyPath: 'id' });
-        db.createObjectStore('documents', { keyPath: 'id' });
-        const sources = db.createObjectStore('sources', { keyPath: 'id' });
-        sources.createIndex('by-documentId', 'documentId');
-        const cache = db.createObjectStore('audioCache', { keyPath: 'key' });
-        cache.createIndex('by-lastAccessedAt', ['lastAccessedAt', 'byteLength']);
-        cache.createIndex('by-documentId', 'documentId');
-        db.createObjectStore('settings');
-        db.createObjectStore('templates', { keyPath: 'id' });
-        db.createObjectStore('lexicon', { keyPath: 'id' });
-        db.createObjectStore('tombstones', { keyPath: 'documentId' });
+      upgrade(db, oldVersion) {
+        if (oldVersion < 1) {
+          db.createObjectStore('summaries', { keyPath: 'id' });
+          db.createObjectStore('documents', { keyPath: 'id' });
+          const sources = db.createObjectStore('sources', { keyPath: 'id' });
+          sources.createIndex('by-documentId', 'documentId');
+          const cache = db.createObjectStore('audioCache', { keyPath: 'key' });
+          cache.createIndex('by-lastAccessedAt', ['lastAccessedAt', 'byteLength']);
+          cache.createIndex('by-documentId', 'documentId');
+          db.createObjectStore('settings');
+          db.createObjectStore('templates', { keyPath: 'id' });
+          db.createObjectStore('lexicon', { keyPath: 'id' });
+          db.createObjectStore('tombstones', { keyPath: 'documentId' });
+        }
+        if (oldVersion < 2) {
+          // F2 書籤：只增 store，既有書架資料原地保留（能力 superset）
+          const bookmarks = db.createObjectStore('bookmarks', { keyPath: 'id' });
+          bookmarks.createIndex('by-documentId', 'documentId');
+        }
       },
     }).catch((err: unknown) => {
       dbPromise = null;
@@ -216,21 +231,21 @@ export async function updateDocumentProgress(
 }
 
 /**
- * 刪除級聯單交易：摘要／完整文件／原始檔／音訊全刪＋寫 tombstone（長期保留 D-07）。
+ * 刪除級聯單交易：摘要／完整文件／原始檔／音訊／書籤全刪＋寫 tombstone（長期保留 D-07）。
  * 不刪 templates／lexicon／settings（既有能力 C-146）。
  */
 export async function deleteDocument(id: string): Promise<void> {
   return guard(async () => {
     const db = await getDb();
     const tx = db.transaction(
-      ['summaries', 'documents', 'sources', 'audioCache', 'tombstones'],
+      ['summaries', 'documents', 'sources', 'audioCache', 'tombstones', 'bookmarks'],
       'readwrite',
     );
     return withTx(tx, async () => {
     await tx.objectStore('tombstones').put({ documentId: id, deletedAt: Date.now() });
     await tx.objectStore('summaries').delete(id);
     await tx.objectStore('documents').delete(id);
-    for (const storeName of ['sources', 'audioCache'] as const) {
+    for (const storeName of ['sources', 'audioCache', 'bookmarks'] as const) {
       const index = tx.objectStore(storeName).index('by-documentId');
       let cursor = await index.openCursor(IDBKeyRange.only(id));
       while (cursor) {
@@ -413,6 +428,18 @@ export async function getAudio(key: string): Promise<AudioCacheEntry | undefined
  * 只讀 [lastAccessedAt, byteLength] metadata 與主鍵，不載入任何 Blob。
  * 已刪除文件丟棄寫入（回傳 false，不復活）。剛寫入者除非為唯一一筆不淘汰（既有語意）。
  */
+/**
+ * 音訊快取存在探測（F3 預載估算）：readonly getKey，不載入 Blob、
+ * 不觸碰 lastAccessedAt（估算本身不應改變 LRU 淘汰順序）。
+ */
+export async function hasAudio(key: string): Promise<boolean> {
+  return guard(async () => {
+    const db = await getDb();
+    const found = await db.getKey('audioCache', key);
+    return found !== undefined;
+  });
+}
+
 export async function putAudio(entry: AudioCacheEntry, limitBytes: number): Promise<boolean> {
   return guard(async () => {
     const db = await getDb();
@@ -480,6 +507,40 @@ export async function getCachedDocumentIds(): Promise<Set<string>> {
   });
 }
 
+// ── 書籤 bookmarks（F2）────────────────────────────────────────────────────
+
+/** 文件內書籤清單（建立時間先後；文件位置排序由 app/bookmarks 衍生） */
+export async function listBookmarks(documentId: string): Promise<BookmarkRecord[]> {
+  return guard(async () => {
+    const db = await getDb();
+    const raw = await db.getAllFromIndex('bookmarks', 'by-documentId', documentId);
+    return raw
+      .map((item) => validateBookmark(item))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  });
+}
+
+/** 已刪除文件不接受書籤寫入（回傳 false，不復活；比照背景寫入紀律 C-166） */
+export async function saveBookmark(record: BookmarkRecord): Promise<boolean> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(['bookmarks', 'tombstones'], 'readwrite');
+    return withTx(tx, async () => {
+      const tombstone = await tx.objectStore('tombstones').get(record.documentId);
+      if (tombstone) return false;
+      await tx.objectStore('bookmarks').put(record);
+      return true;
+    });
+  });
+}
+
+export async function deleteBookmark(id: string): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.delete('bookmarks', id);
+  });
+}
+
 // ── 設定 settings（只補缺省，Q-19） ─────────────────────────────────────────
 
 export async function getSettings(): Promise<UserSettings> {
@@ -509,10 +570,12 @@ export interface LibrarySnapshot {
   settings: UserSettings;
   lexicon: LexiconEntry[];
   templates: TemplateFingerprintRecord[];
+  /** F2：全部書籤（已刪除文件的書籤不匯出） */
+  bookmarks: BookmarkRecord[];
 }
 
 /**
- * 匯出快照：單一唯讀交易讀全部書架資產（文件/設定/詞典/範本）。
+ * 匯出快照：單一唯讀交易讀全部書架資產（文件/設定/詞典/範本/書籤）。
  * 進度以摘要層語意錨點為權威併入完整文件（同 getDocument）；
  * 原始檔與音訊快取不讀（匯出不含，Q-16）。已刪除文件不匯出。
  */
@@ -520,10 +583,10 @@ export async function readLibraryForExport(): Promise<LibrarySnapshot> {
   return guard(async () => {
     const db = await getDb();
     const tx = db.transaction(
-      ['summaries', 'documents', 'settings', 'templates', 'lexicon', 'tombstones'],
+      ['summaries', 'documents', 'settings', 'templates', 'lexicon', 'tombstones', 'bookmarks'],
       'readonly',
     );
-    const [rawDocs, rawSummaries, rawSettings, rawTemplates, rawLexicon, tombstones] =
+    const [rawDocs, rawSummaries, rawSettings, rawTemplates, rawLexicon, tombstones, rawBookmarks] =
       await Promise.all([
         tx.objectStore('documents').getAll(),
         tx.objectStore('summaries').getAll(),
@@ -531,6 +594,7 @@ export async function readLibraryForExport(): Promise<LibrarySnapshot> {
         tx.objectStore('templates').getAll(),
         tx.objectStore('lexicon').getAll(),
         tx.objectStore('tombstones').getAllKeys(),
+        tx.objectStore('bookmarks').getAll(),
       ]);
     await tx.done;
     const tombstoned = new Set(tombstones);
@@ -563,6 +627,10 @@ export async function readLibraryForExport(): Promise<LibrarySnapshot> {
       settings: fillSettingsDefaults(rawSettings ? validateSettings(rawSettings) : undefined),
       lexicon: rawLexicon.map((item) => validateLexiconEntry(item)),
       templates: rawTemplates.map((item) => validateTemplate(item)),
+      bookmarks: rawBookmarks
+        .map((item) => validateBookmark(item))
+        .filter((bookmark) => !tombstoned.has(bookmark.documentId))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     };
   });
 }
@@ -576,6 +644,12 @@ export interface LibraryImportInput {
   lexicon: LexiconEntry[];
   /** 未勾選時傳空陣列，不動既有範本 */
   templates: TemplateFingerprintRecord[];
+  /**
+   * F2 勾選書的書籤（隨書覆蓋：勾選書既有書籤全數取代為此清單中
+   * 該書的書籤，未勾選書不動）；null＝舊備份無書籤欄位，不動任何
+   * 既有書籤（與「備份明示零書籤」區分，能力 superset）。
+   */
+  bookmarks: BookmarkRecord[] | null;
 }
 
 export interface LibraryImportResult {
@@ -589,6 +663,8 @@ export interface LibraryImportResult {
   revivedDocumentCount: number;
   overwrittenLexiconCount: number;
   overwrittenTemplateCount: number;
+  /** 實際寫入的書籤數（舊備份 null 時為 0，既有書籤未動） */
+  bookmarkCount: number;
 }
 
 /** 匯入預覽用：現有書架 id 與 tombstone id（標示覆蓋/復活） */
@@ -612,6 +688,7 @@ export async function getLibraryImportState(): Promise<{
 /**
  * 匯入寫入：單一交易全有全無，只寫入勾選項目。
  * 文件按書覆蓋（同 id 文件＋摘要同交易取代、進度以備份為準）；
+ * 書籤隨書覆蓋（勾選書書籤取代、未勾選不動；舊備份無欄位不動）；
  * tombstone 同 id 被勾選匯入視為使用者意圖復活，清除 tombstone。
  * 詞典/範本同 id 覆蓋；settings 為 null 時不動目前設定。
  * （使用者 2027-01-01 新指示取代 D-07 另存新 id。）
@@ -622,7 +699,7 @@ export async function importLibraryData(
   return guard(async () => {
     const db = await getDb();
     const tx = db.transaction(
-      ['summaries', 'documents', 'sources', 'settings', 'templates', 'lexicon', 'tombstones'],
+      ['summaries', 'documents', 'sources', 'settings', 'templates', 'lexicon', 'tombstones', 'bookmarks'],
       'readwrite',
     );
     return withTx(tx, async () => {
@@ -640,6 +717,7 @@ export async function importLibraryData(
 
       let overwrittenDocumentCount = 0;
       let revivedDocumentCount = 0;
+      let writtenBookmarkCount = 0;
       for (const doc of input.documents) {
         if (existingDocs.has(doc.id)) overwrittenDocumentCount += 1;
         if (tombstoned.has(doc.id)) {
@@ -656,6 +734,22 @@ export async function importLibraryData(
         }
         await tx.objectStore('summaries').put(deriveSummary(doc));
         await tx.objectStore('documents').put(doc);
+        if (input.bookmarks !== null) {
+          // 書籤隨書覆蓋：先清該書既有書籤，再寫入備份中該書的書籤
+          const bookmarkKeys = await tx
+            .objectStore('bookmarks')
+            .index('by-documentId')
+            .getAllKeys(doc.id);
+          for (const key of bookmarkKeys) {
+            await tx.objectStore('bookmarks').delete(key);
+          }
+          for (const bookmark of input.bookmarks) {
+            if (bookmark.documentId === doc.id) {
+              await tx.objectStore('bookmarks').put(bookmark);
+              writtenBookmarkCount += 1;
+            }
+          }
+        }
       }
       let overwrittenLexiconCount = 0;
       for (const entry of input.lexicon) {
@@ -685,6 +779,7 @@ export async function importLibraryData(
         revivedDocumentCount,
         overwrittenLexiconCount,
         overwrittenTemplateCount,
+        bookmarkCount: writtenBookmarkCount,
       };
     });
   });

@@ -7,7 +7,39 @@ import { memo, type ReactNode } from 'react';
 import type { PersistedBlock } from '../../domain/types';
 import type { SentenceItem } from '@reader/shared';
 import { getDisplayHeadingLevel } from '../../core/speech';
+import type { SearchHighlightSpan } from '../../app/document-search';
 import { readerRenderStats } from './render-stats';
+
+/**
+ * 搜尋高亮呈現（F1）：依片段切分原文加 <mark>，文字內容逐字不變
+ * （原文不可改寫，高亮僅呈現）。片段已排序且不重疊（搜尋引擎保證）。
+ */
+export function renderSearchHighlighted(
+  text: string,
+  spans: readonly SearchHighlightSpan[] | undefined,
+): ReactNode {
+  if (!spans || spans.length === 0) return text;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  spans.forEach((span, i) => {
+    const start = Math.max(cursor, Math.min(span.start, text.length));
+    const end = Math.max(start, Math.min(span.end, text.length));
+    if (start > cursor) parts.push(text.slice(cursor, start));
+    if (end > start) {
+      parts.push(
+        <mark
+          key={`hit-${i}`}
+          className={`search-mark${span.active ? ' search-mark--active' : ''}`}
+        >
+          {text.slice(start, end)}
+        </mark>,
+      );
+    }
+    cursor = Math.max(cursor, end);
+  });
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
 
 export interface ReaderBlockSentence {
   item: SentenceItem;
@@ -23,6 +55,11 @@ interface ReaderBlockProps {
   expanded: boolean;
   onToggleSkipped: (blockId: string) => void;
   onPlaySentence: (pos: number) => void;
+  /**
+   * F1 搜尋高亮片段：key 為句子 pos（句內偏移），-1 為區塊原文偏移
+   * （已跳過／無句子呈現用）；無搜尋或本區塊無命中時 undefined，memo 不失效。
+   */
+  searchSpans?: ReadonlyMap<number, readonly SearchHighlightSpan[]>;
   registerBlockRef: (blockId: string, el: HTMLElement | null) => void;
   registerSentenceRef: (pos: number, el: HTMLElement | null) => void;
 }
@@ -35,6 +72,7 @@ export const ReaderBlock = memo(function ReaderBlock({
   expanded,
   onToggleSkipped,
   onPlaySentence,
+  searchSpans,
   registerBlockRef,
   registerSentenceRef,
 }: ReaderBlockProps) {
@@ -55,7 +93,11 @@ export const ReaderBlock = memo(function ReaderBlock({
             {expanded ? '收合' : '檢視'}
           </button>
         </div>
-        {expanded && <div className="skipped-full">{block.text}</div>}
+        {expanded && (
+          <div className="skipped-full">
+            {renderSearchHighlighted(block.text, searchSpans?.get(-1))}
+          </div>
+        )}
       </div>
     );
   }
@@ -73,11 +115,11 @@ export const ReaderBlock = memo(function ReaderBlock({
               aria-current={isActive ? 'true' : undefined}
               onClick={() => onPlaySentence(pos)}
             >
-              {item.text}
+              {renderSearchHighlighted(item.text, searchSpans?.get(pos))}
             </button>
           );
         })
-      : block.text;
+      : renderSearchHighlighted(block.text, searchSpans?.get(-1));
 
   if (block.role === 'heading' || block.role === 'numbered') {
     if (block.role === 'numbered' && block.numbering?.isBullet) {

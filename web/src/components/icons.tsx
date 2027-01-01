@@ -89,3 +89,22 @@ export const IconDownload = (p: IconProps) => (
     <path d="M7 10l5 5 5-5M12 15V3"/>
   </svg>
 );
+
+export const IconSearch = (p: IconProps) => (
+  <svg {...base} {...p}>
+    <circle cx="11" cy="11" r="7"/>
+    <path d="M21 21l-4.3-4.3"/>
+  </svg>
+);
+
+export const IconChevronUp = (p: IconProps) => (
+  <svg {...base} {...p}><path d="M18 15l-6-6-6 6"/></svg>
+);
+
+export const IconChevronDown = (p: IconProps) => (
+  <svg {...base} {...p}><path d="M6 9l6 6 6-6"/></svg>
+);
+
+export const IconBookmark = (p: IconProps) => (
+  <svg {...base} {...p}><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>
+);

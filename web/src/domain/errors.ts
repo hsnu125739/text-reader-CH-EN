@@ -11,6 +11,7 @@ export type PipelineStage =
   | 'probe'
   | 'extract'
   | 'classify'
+  | 'clean'
   | 'structure'
   | 'finalize'
   | 'storage'

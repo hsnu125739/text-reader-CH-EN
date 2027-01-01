@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentRecord, TextBlock } from '@reader/shared';
 import { ReaderView } from '../src/components/ReaderView';
+import { ReaderSessionController } from '../src/app/session';
 import { readerRenderStats } from '../src/components/reader/render-stats';
 import type { PlayerState } from '../src/core/player';
 import { DEFAULT_SETTINGS } from '../src/types/settings';
@@ -84,79 +85,111 @@ interface Harness {
   rerender: (patch?: Partial<Parameters<typeof ReaderView>[0]>) => void;
 }
 
+/**
+ * A3：ReaderView 吃 session snapshot＋intents，harness 以真 controller
+ * ＋fake ports 驅動（模式切換／編輯 commit 走 controller，斷言落盤文件）。
+ */
 function renderReader(
   doc: DocumentRecord = makeDoc(),
   extra: Partial<Parameters<typeof ReaderView>[0]> = {},
 ): Harness {
   const callbacks: Record<string, ReturnType<typeof vi.fn>> = {
     onPlaySentence: vi.fn(),
-    onUpdateBlocks: vi.fn(),
-    onDismissPuaBanner: vi.fn(),
+    onSaveDocument: vi.fn(async () => true),
     onAiClean: vi.fn(() => false),
     onLoadNextChunk: vi.fn(() => false),
   };
-  const baseProps: Parameters<typeof ReaderView>[0] = {
-    doc,
-    settings: DEFAULT_SETTINGS,
-    userLexicon: [],
-    quota: null,
-    playback: {
-      state: idlePlayer,
-      onPlaySentence: callbacks.onPlaySentence,
-      onTogglePlay: vi.fn(),
-      onPrev: vi.fn(),
-      onNext: vi.fn(),
-      onRateChange: vi.fn(),
-      onSleepTimerChange: vi.fn(),
-      onDismissError: vi.fn(),
+  const settings = { ...DEFAULT_SETTINGS, aiAssistEnabled: false };
+  const controller = new ReaderSessionController({
+    getSettings: () => settings,
+    getTemplates: () => [],
+    getLexicon: () => [],
+    upsertSummary: vi.fn(),
+    removeSummary: vi.fn(),
+    applyProgressToSummary: vi.fn(),
+    upsertTemplate: vi.fn(),
+    upsertLexiconEntry: vi.fn(),
+    onAppNotice: vi.fn(),
+    patchSettings: vi.fn(),
+    openSettings: vi.fn(),
+    refreshCacheStats: vi.fn(),
+    cancelBackgroundExcept: vi.fn(),
+    cancelBackgroundDocument: vi.fn(),
+    triggerAi: callbacks.onAiClean as () => boolean,
+    triggerPua: vi.fn(),
+    loadNextSegment: callbacks.onLoadNextChunk as () => boolean,
+    reuploadSource: vi.fn(async () => {}),
+    pausePlayback: vi.fn(),
+    playSentence: callbacks.onPlaySentence as (index: number) => void,
+    positionSentence: vi.fn(),
+    togglePlay: vi.fn(),
+    prevSentence: vi.fn(),
+    nextSentence: vi.fn(),
+    setPlaybackRate: vi.fn(),
+    setSleepTimer: vi.fn(),
+    clearPlaybackError: vi.fn(),
+    refreshQuota: vi.fn(),
+    estimatePreload: vi.fn(async () => ({
+      range: { fromIndex: 0, toIndex: -1 },
+      total: 0, skipped: 0, cached: 0, inFlight: 0,
+      pending: 0, pendingChars: 0, pendingCharsByTier: {},
+    })),
+    preload: vi.fn(() => ({
+      done: Promise.resolve({
+        total: 0, completed: 0, cached: 0, synthesized: 0,
+        synthesizedChars: 0, failed: 0, cancelled: false, fatalError: null,
+      }),
+      cancel: vi.fn(),
+    })),
+    stores: {
+      document: {
+        get: vi.fn(async () => doc),
+        save: callbacks.onSaveDocument as (d: DocumentRecord) => Promise<boolean>,
+        delete: vi.fn(async () => {}),
+        isTombstoned: vi.fn(async () => false),
+        updateProgress: vi.fn(async () => {}),
+      },
+      source: { getByDocumentId: vi.fn(async () => undefined) },
+      template: { save: vi.fn(async () => {}) },
+      lexicon: { save: vi.fn(async () => {}) },
     },
-    ai: {
-      enabled: false,
-      busy: false,
-      notice: null,
-      onDismissNotice: vi.fn(),
-      onClean: callbacks.onAiClean,
-      onRestoreRules: vi.fn(),
-      onRestorePreviousSnapshot: vi.fn(),
-      onDismissUnmatchedOverrides: vi.fn(),
-      puaBusy: false,
-      puaError: null,
-    },
-    segments: {
-      busy: false,
-      missingSource: false,
-      error: null,
-      saveSourceLocally: true,
-      onLoadNext: callbacks.onLoadNextChunk,
-      onReuploadSource: vi.fn(),
-      onDismissError: vi.fn(),
-    },
-    editing: {
-      onUpdateBlocks: callbacks.onUpdateBlocks,
-      onBlockEdit: vi.fn(),
-      onApplyGlyphMap: vi.fn(),
-      onDismissPuaBanner: callbacks.onDismissPuaBanner,
-      onChangeCategory: vi.fn(),
-      onChangeReadingOption: vi.fn(),
-      onSaveLexiconEntry: vi.fn(),
-    },
-    onBack: vi.fn(),
-    onOpenSettings: vi.fn(),
-    ...extra,
-  };
+  });
+  void controller.commitDocument(doc, { forceActivate: true });
+  let patch: Partial<Parameters<typeof ReaderView>[0]> = { ...extra };
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
+  const render = () => {
+    const state = controller.getState();
+    root.render(
+      <ReaderView
+        session={{ ...state, doc: state.doc! }}
+        playerState={idlePlayer}
+        settings={settings}
+        userLexicon={[]}
+        quota={null}
+        intents={controller.intents}
+        {...patch}
+      />,
+    );
+  };
+  const unsubscribe = controller.subscribe(render);
   act(() => {
-    root.render(<ReaderView {...baseProps} />);
+    render();
   });
+  const originalUnmount = root.unmount.bind(root);
+  root.unmount = () => {
+    unsubscribe();
+    originalUnmount();
+  };
   return {
     container,
     root,
     callbacks,
-    rerender: (patch = {}) => {
+    rerender: (nextPatch = {}) => {
+      patch = { ...patch, ...nextPatch };
       act(() => {
-        root.render(<ReaderView {...baseProps} {...patch} />);
+        render();
       });
     },
   };
@@ -253,8 +286,9 @@ describe('S5 characterization：待確認佇列', () => {
       (b) => b.textContent?.trim() === '確認沒問題',
     );
     click(confirmButtons[0]);
-    expect(callbacks.onUpdateBlocks).toHaveBeenCalledTimes(1);
-    const [, nextBlocks] = callbacks.onUpdateBlocks.mock.calls[0] as [string, TextBlock[]];
+    expect(callbacks.onSaveDocument).toHaveBeenCalledTimes(1);
+    const [savedDoc] = callbacks.onSaveDocument.mock.calls[0] as [DocumentRecord];
+    const nextBlocks = savedDoc.blocks;
     const confirmed = nextBlocks.find((b) => b.id === 'b3');
     expect(confirmed?.roleSource).toBe('user');
     expect(confirmed?.flags).toBeUndefined();
@@ -301,16 +335,14 @@ describe('S5 characterization：PUA banner', () => {
       glyphSuggestions: { [PUA]: { best: '字', alts: [] } } as DocumentRecord['glyphSuggestions'],
     });
     const { container, root, callbacks } = renderReader(doc, {
-      ai: {
-        enabled: true, busy: false, notice: null, onDismissNotice: vi.fn(),
-        onClean: vi.fn(() => false), onRestoreRules: vi.fn(),
-        onRestorePreviousSnapshot: vi.fn(), onDismissUnmatchedOverrides: vi.fn(),
-        puaBusy: false, puaError: null,
-      },
+      settings: { ...DEFAULT_SETTINGS, aiAssistEnabled: true },
     });
     expect(container.textContent).toContain('AI 已在背景預填');
     click(buttonByText(container, '忽略'));
-    expect(callbacks.onDismissPuaBanner).toHaveBeenCalledWith('U+E000');
+    expect(callbacks.onSaveDocument).toHaveBeenCalledTimes(1);
+    expect(
+      (callbacks.onSaveDocument.mock.calls[0][0] as DocumentRecord).puaBannerDismissedKey,
+    ).toBe('U+E000');
     act(() => root.unmount());
   });
 
@@ -337,14 +369,7 @@ describe('S5 渲染隔離量測', () => {
     const doc = makeDoc({ blocks, sentences });
     const { root, rerender } = renderReader(doc);
     readerRenderStats.blockRenders = 0;
-    rerender({
-      playback: {
-        state: { ...idlePlayer, currentIndex: 2 },
-        onPlaySentence: vi.fn(), onTogglePlay: vi.fn(), onPrev: vi.fn(),
-        onNext: vi.fn(), onRateChange: vi.fn(), onSleepTimerChange: vi.fn(),
-        onDismissError: vi.fn(),
-      },
-    });
+    rerender({ playerState: { ...idlePlayer, currentIndex: 2 } });
     // 換句僅舊句與新句所在區塊重渲染（60 區塊中 ≤ 4，含可能的父層連帶）
     expect(readerRenderStats.blockRenders).toBeLessThanOrEqual(4);
     expect(readerRenderStats.blockRenders).toBeGreaterThan(0);
@@ -366,16 +391,14 @@ describe('S5 編輯 debounce＋本地草稿', () => {
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(textarea.value).toBe('修改後的正文。');
-    expect(callbacks.onUpdateBlocks).not.toHaveBeenCalled();
+    expect(callbacks.onSaveDocument).not.toHaveBeenCalled();
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(callbacks.onUpdateBlocks).toHaveBeenCalledTimes(1);
-    const [committedDocId, nextBlocks] = callbacks.onUpdateBlocks.mock.calls[0] as [
-      string,
-      TextBlock[],
-    ];
-    expect(committedDocId).toBe('doc-1');
+    expect(callbacks.onSaveDocument).toHaveBeenCalledTimes(1);
+    const [savedDoc] = callbacks.onSaveDocument.mock.calls[0] as [DocumentRecord];
+    const nextBlocks = savedDoc.blocks;
+    expect(savedDoc.id).toBe('doc-1');
     expect(nextBlocks.find((b) => b.id === 'b2')?.text).toBe('修改後的正文。');
     act(() => root.unmount());
   });
@@ -393,8 +416,9 @@ describe('S5 編輯 debounce＋本地草稿', () => {
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
     });
     click(buttonByText(container, '完成編輯'));
-    expect(callbacks.onUpdateBlocks).toHaveBeenCalledTimes(1);
-    const [, nextBlocks] = callbacks.onUpdateBlocks.mock.calls[0] as [string, TextBlock[]];
+    expect(callbacks.onSaveDocument).toHaveBeenCalledTimes(1);
+    const [savedDoc] = callbacks.onSaveDocument.mock.calls[0] as [DocumentRecord];
+    const nextBlocks = savedDoc.blocks;
     expect(nextBlocks.find((b) => b.id === 'b2')?.text).toBe('切換模式前的草稿。');
     act(() => root.unmount());
   });

@@ -102,11 +102,12 @@ afterEach(async () => {
 });
 
 describe('S2 兩層儲存（fake-indexeddb）', () => {
-  it('schema 為八 store 且無 docChunks', async () => {
+  it('schema 為九 store（含 F2 bookmarks）且無 docChunks', async () => {
     await documentStore.listSummaries(); // 先經 repository 初始化 DB（upgrade 建 store）
-    const db = await openDB(DB_NAME, 1);
+    const db = await openDB(DB_NAME, 2);
     expect(Array.from(db.objectStoreNames).sort()).toEqual([
       'audioCache',
+      'bookmarks',
       'documents',
       'lexicon',
       'settings',
@@ -126,7 +127,7 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
     expect(summary).toBeDefined();
     expect(summary).not.toHaveProperty('blocks');
     expect(summary).not.toHaveProperty('sentences');
-    expect(summary?.schemaVersion).toBe(1);
+    expect(summary?.schemaVersion).toBe(2);
     expect(summary?.totalSentencesCount).toBe(150);
     expect(summary?.sentenceEstimatedSeconds).toHaveLength(150);
     expect(summary?.completeness).toBe('complete');
@@ -267,11 +268,11 @@ describe('S2 兩層儲存（fake-indexeddb）', () => {
 
   it('讀出形狀驗證：摘要形狀異常拋 invalid_shape 而非遠處爆發', async () => {
     const badId = uniqueId('bad-summary');
-    const db = await openDB(DB_NAME, 1);
+    const db = await openDB(DB_NAME, 2);
     await db.put('summaries', { id: badId, title: 42 });
     db.close();
     await expect(documentStore.listSummaries()).rejects.toMatchObject({ code: 'invalid_shape' });
-    const db2 = await openDB(DB_NAME, 1);
+    const db2 = await openDB(DB_NAME, 2);
     await db2.delete('summaries', badId);
     db2.close();
     await expect(documentStore.listSummaries()).resolves.toBeDefined();

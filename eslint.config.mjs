@@ -10,7 +10,21 @@
 //     document-layer cleaning is reached only via the core/clean facade;
 //     legitimate predicate consumers are Extract pre-cleaning (parsers/**),
 //     Finalize sentence splitting, Enrich, and the rule engine itself
-//   - orchestration (app/orchestrator, app/import-document,
+//   - orchestrator internals (app/orchestrator/* except index facade)
+//     are not importable from outside app/orchestrator (A1): the stage
+//     graph/executor/routing/stages are reached only via the facade
+//   - speech internals (core/speech/{lexicon,normalizer,options,
+//     prepare,script,ssml-builder}) and player internals
+//     (core/player/{facade,reader-player,synthesis}) are not
+//     importable outside their facades (A2): UI/hooks/app reach
+//     reading policy via core/speech and playback via core/player;
+//     legitimate internal consumers are core/player (synthesis) and
+//     core/sentences (Finalize annotation). core/speech/speech-text
+//     stays a shared leaf (parsers/rule-registry pre-cleaning).
+//   - session internals (app/session/{controller,types,derive,locate,locate-resolve})
+//     are not importable outside app/session (A3): App/ReaderView/hooks
+//     reach the reading session only via the app/session facade
+//   - orchestration (app/orchestrator/**, app/import-document,
 //     app/enrichment, app/enrich-subpipeline, app/persist,
 //     domain/ai-decisions) must not branch on format names (M2 DoD):
 //     format differences live in capabilities declarations +
@@ -47,7 +61,86 @@ import reactHooks from 'eslint-plugin-react-hooks';
 
 // Shared parsers/ boundary (components/db), reused by the pdf/** blocks
 // below because flat-config rule entries replace rather than merge.
+// A2: speech/player internal modules (facade index excluded;
+// speech-text is a shared leaf and stays importable).
+const speechInternalModules = [
+  'lexicon',
+  'normalizer',
+  'options',
+  'prepare',
+  'script',
+  'ssml-builder',
+];
+const playerInternalModules = ['facade', 'reader-player', 'synthesis', 'preload'];
+const internalImportPatterns = (dir, modules, message) => ({
+  group: modules.flatMap((name) => [
+    `**/${dir}/${name}`,
+    `./${dir}/${name}`,
+    `../${dir}/${name}`,
+    `../core/${dir}/${name}`,
+    `../../core/${dir}/${name}`,
+  ]),
+  message,
+});
+const speechPlayerInternalPatterns = [
+  internalImportPatterns(
+    'speech',
+    speechInternalModules,
+    'speech internals are not importable here; go through the core/speech facade (A2).',
+  ),
+  internalImportPatterns(
+    'player',
+    playerInternalModules,
+    'player internals are not importable here; go through the core/player facade (A2).',
+  ),
+];
+const speechPlayerInternalSyntaxSelectors = [
+  {
+    selector:
+      'ImportExpression[source.value=/[/]speech[/](lexicon|normalizer|options|prepare|script|ssml-builder)$/]',
+    message:
+      'speech internals are not importable here; go through the core/speech facade (A2).',
+  },
+  {
+    selector:
+      'ImportExpression[source.value=/[/]player[/](facade|reader-player|synthesis|preload)$/]',
+    message:
+      'player internals are not importable here; go through the core/player facade (A2).',
+  },
+];
+
+// A3: session internal modules (facade index excluded).
+const sessionInternalModules = ['controller', 'types', 'derive', 'locate', 'locate-resolve'];
+const sessionInternalPatterns = [
+  {
+    group: sessionInternalModules.flatMap((name) => [
+      `**/app/session/${name}`,
+      `./session/${name}`,
+      `../session/${name}`,
+      `../app/session/${name}`,
+      `../../app/session/${name}`,
+    ]),
+    message:
+      'session internals are not importable here; go through the app/session facade (A3).',
+  },
+];
+const sessionInternalSyntaxSelectors = [
+  {
+    selector:
+      'ImportExpression[source.value=/[/]session[/](controller|types|derive|locate|locate-resolve)$/]',
+    message:
+      'session internals are not importable here; go through the app/session facade (A3).',
+  },
+];
+
 const parsersImportPatterns = [
+  ...speechPlayerInternalPatterns,
+            ...sessionInternalPatterns,
+  {
+    group: ['**/app/orchestrator/*', '../../app/orchestrator/*'],
+    message:
+      'parsers/ must not import orchestrator internals; go through the app/orchestrator facade (A1).',
+  },
   {
     group: ['**/components/**', '../components/*', '../../components/*'],
     message: 'parsers/ must not import components/.',
@@ -59,6 +152,8 @@ const parsersImportPatterns = [
   },
 ];
 const parsersSyntaxSelectors = [
+  ...speechPlayerInternalSyntaxSelectors,
+        ...sessionInternalSyntaxSelectors,
   {
     selector: 'ImportExpression[source.value=/[/]components[/]/]',
     message: 'parsers/ must not import components/.',
@@ -160,6 +255,8 @@ export default tseslint.config(
         'error',
         {
           patterns: [
+            ...speechPlayerInternalPatterns,
+            ...sessionInternalPatterns,
             {
               group: ['react', 'react/*', 'react-dom', 'react-dom/*'],
               message:
@@ -175,12 +272,75 @@ export default tseslint.config(
               message:
                 'repository internals are not importable here; go through the adapters/db facade stores (M4).',
             },
+            {
+              group: ['**/app/orchestrator/*', '../orchestrator/*', './orchestrator/*'],
+              message:
+                'orchestrator internals are not importable here; go through the app/orchestrator facade (A1).',
+            },
           ],
         },
       ],
       // no-restricted-imports does not cover dynamic import(); close that hole.
       'no-restricted-syntax': [
         'error',
+        ...speechPlayerInternalSyntaxSelectors,
+        ...sessionInternalSyntaxSelectors,
+        {
+          selector: 'ImportExpression[source.value=/^(react|react-dom)([/]|$)/]',
+          message:
+            'core/ must stay framework-free: do not import react/react-dom from core.',
+        },
+        {
+          selector: 'ImportExpression[source.value=/[/]components[/]/]',
+          message:
+            'core/ must not import components/ (dependency direction is components -> core).',
+        },
+        {
+          selector: 'ImportExpression[source.value=/[/]db[/]repository$/]',
+          message:
+            'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+        },
+      ],
+    },
+  },
+  {
+    // A2 合法內部消費者：core/player（合成經 speech/prepare）與
+    // core/sentences（Finalize 標註經 speech/script）得直引 speech
+    // 內部；其餘 core 規則（react/components/repository/orchestrator）
+    // 照舊重述，因 flat-config 同名規則為取代而非合併。
+    files: ['web/src/core/player/**/*.ts', 'web/src/core/sentences.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            ...sessionInternalPatterns,
+            {
+              group: ['react', 'react/*', 'react-dom', 'react-dom/*'],
+              message:
+                'core/ must stay framework-free: do not import react/react-dom from core.',
+            },
+            {
+              group: ['**/components/**', '../components/*', '../../components/*'],
+              message:
+                'core/ must not import components/ (dependency direction is components -> core).',
+            },
+            {
+              group: ['**/adapters/db/repository', '**/db/repository'],
+              message:
+                'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+            },
+            {
+              group: ['**/app/orchestrator/*', '../orchestrator/*', './orchestrator/*'],
+              message:
+                'orchestrator internals are not importable here; go through the app/orchestrator facade (A1).',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...sessionInternalSyntaxSelectors,
         {
           selector: 'ImportExpression[source.value=/^(react|react-dom)([/]|$)/]',
           message:
@@ -238,6 +398,8 @@ export default tseslint.config(
         'error',
         {
           patterns: [
+            ...speechPlayerInternalPatterns,
+            ...sessionInternalPatterns,
             {
               group: ['**/parsers/**', '../parsers/*', '../../parsers/*'],
               message:
@@ -253,11 +415,18 @@ export default tseslint.config(
               message:
                 'repository internals are not importable here; go through the adapters/db facade stores (M4).',
             },
+            {
+              group: ['**/app/orchestrator/*', '../orchestrator/*', './orchestrator/*'],
+              message:
+                'orchestrator internals are not importable here; go through the app/orchestrator facade (A1).',
+            },
           ],
         },
       ],
       'no-restricted-syntax': [
         'error',
+        ...speechPlayerInternalSyntaxSelectors,
+        ...sessionInternalSyntaxSelectors,
         {
           selector: 'ImportExpression[source.value=/[/]parsers[/]/]',
           message:
@@ -291,6 +460,8 @@ export default tseslint.config(
         'error',
         {
           patterns: [
+            ...speechPlayerInternalPatterns,
+            ...sessionInternalPatterns,
             {
               group: ['**/clean/predicates', '**/clean/steps'],
               message:
@@ -301,11 +472,18 @@ export default tseslint.config(
               message:
                 'repository internals are not importable here; go through the adapters/db facade stores (M4).',
             },
+            {
+              group: ['**/app/orchestrator/*', '../orchestrator/*', './orchestrator/*'],
+              message:
+                'orchestrator internals are not importable here; go through the app/orchestrator facade (A1).',
+            },
           ],
         },
       ],
       'no-restricted-syntax': [
         'error',
+        ...speechPlayerInternalSyntaxSelectors,
+        ...sessionInternalSyntaxSelectors,
         {
           selector: 'ImportExpression[source.value=/[/]clean[/](predicates|steps)$/]',
           message:
@@ -324,7 +502,7 @@ export default tseslint.config(
     // Probe/Extract adapter；以格式名字面量做相等比較或 switch 分派
     // 一律 error（型別位置的格式聯集、資料欄位值不受限）。
     files: [
-      'web/src/app/orchestrator.ts',
+      'web/src/app/orchestrator/**/*.ts',
       'web/src/app/import-document.ts',
       'web/src/app/enrichment.ts',
       'web/src/app/persist.ts',
@@ -363,16 +541,25 @@ export default tseslint.config(
         'error',
         {
           patterns: [
+            ...speechPlayerInternalPatterns,
+            ...sessionInternalPatterns,
             {
               group: ['**/adapters/db/repository', '**/db/repository'],
               message:
                 'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+            },
+            {
+              group: ['**/app/orchestrator/*', '../orchestrator/*', './orchestrator/*'],
+              message:
+                'orchestrator internals are not importable here; go through the app/orchestrator facade (A1).',
             },
           ],
         },
       ],
       'no-restricted-syntax': [
         'error',
+        ...speechPlayerInternalSyntaxSelectors,
+        ...sessionInternalSyntaxSelectors,
         {
           selector: 'ImportExpression[source.value=/[/]db[/]repository$/]',
           message:
@@ -388,7 +575,7 @@ export default tseslint.config(
     // 可見（block-boundary/rebuild/ai-decisions/edit-document/
     // reanalyze/components/App 不在此清單），parser 內部依 §4.1 零改。
     files: [
-      'web/src/app/orchestrator.ts',
+      'web/src/app/orchestrator/**/*.ts',
       'web/src/app/import-document.ts',
       'web/src/app/enrichment.ts',
       'web/src/app/enrich-subpipeline.ts',
@@ -455,6 +642,30 @@ export default tseslint.config(
             'SwitchStatement[discriminant.property.name=/^(format|sourceFormat)$/]',
           message:
             'orchestration must not switch on format; read capabilities declarations instead (M2).',
+        },
+      ],
+    },
+  },
+  {
+    // A1：其餘 src 區域（domain/types/api）同樣只經門面存取 orchestrator。
+    files: [
+      'web/src/domain/**/*.{ts,tsx}',
+      'web/src/types/**/*.{ts,tsx}',
+      'web/src/api/**/*.{ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            ...speechPlayerInternalPatterns,
+            ...sessionInternalPatterns,
+            {
+              group: ['**/app/orchestrator/*', '../app/orchestrator/*'],
+              message:
+                'orchestrator internals are not importable here; go through the app/orchestrator facade (A1).',
+            },
+          ],
         },
       ],
     },

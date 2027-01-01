@@ -9,6 +9,8 @@
   --accent-contrast: #FAF6EE;
   --accent-hover: #335748;
   --highlight-bg: rgba(63, 106, 88, 0.14);
+  --search-mark-bg: rgba(232, 197, 71, 0.45);
+  --search-mark-active-bg: rgba(240, 165, 40, 0.75);
   --border: #E3DAC8;
   --danger: #B4433B;
   --danger-bg: rgba(180, 67, 59, 0.1);
@@ -40,6 +42,8 @@ html[data-theme="dark"] {
   --accent-contrast: #1A1816;
   --accent-hover: #8FC2AC;
   --highlight-bg: rgba(124, 179, 155, 0.22);
+  --search-mark-bg: rgba(232, 197, 71, 0.32);
+  --search-mark-active-bg: rgba(240, 165, 40, 0.55);
   --border: #35302B;
   --danger: #E07A70;
   --danger-bg: rgba(224, 122, 112, 0.14);
@@ -1841,4 +1845,268 @@ progress.app-progress::-moz-progress-bar {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* F1 文件內搜尋面板與命中高亮（原文僅呈現切分，不改文字） */
+.search-panel {
+  position: sticky;
+  top: calc(var(--topbar-h) + 8px);
+  z-index: 30;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.search-panel-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-panel-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.search-panel-count {
+  flex: none;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.search-panel-note {
+  margin: 8px 0 0;
+  font-size: 0.84rem;
+  color: var(--warning);
+}
+
+.search-panel-results {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: min(42vh, 380px);
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.search-panel-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 6px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  line-height: 1.55;
+}
+
+.search-panel-hit:hover {
+  background: var(--highlight-bg);
+}
+
+.search-panel-hit--active {
+  background: var(--highlight-bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.search-panel-hit-ordinal {
+  flex: none;
+  min-width: 2em;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.search-panel-hit-preview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.search-mark {
+  background: var(--search-mark-bg);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.search-mark--active {
+  background: var(--search-mark-active-bg);
+  box-shadow: 0 0 0 1px var(--search-mark-active-bg);
+}
+
+/* F2 文件內書籤面板（比照搜尋面板 sticky 呈現） */
+.bookmark-panel {
+  position: sticky;
+  top: calc(var(--topbar-h) + 8px);
+  z-index: 30;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.bookmark-panel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bookmark-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.bookmark-panel-spacer {
+  flex: 1;
+}
+
+.bookmark-panel-notice,
+.bookmark-panel-empty {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.bookmark-panel-error {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: var(--danger);
+}
+
+.bookmark-panel-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: min(42vh, 380px);
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.bookmark-panel-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.bookmark-panel-jump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  background: none;
+  border: 0;
+  text-align: left;
+  line-height: 1.55;
+}
+
+.bookmark-panel-jump:hover {
+  background: var(--highlight-bg);
+}
+
+.bookmark-panel-preview {
+  overflow-wrap: anywhere;
+}
+
+.bookmark-panel-meta {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+/* F3 離線預載面板（比照搜尋／書籤面板 sticky 呈現） */
+.preload-panel {
+  position: sticky;
+  top: calc(var(--topbar-h) + 8px);
+  z-index: 30;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.preload-panel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preload-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.preload-panel-spacer {
+  flex: 1;
+}
+
+.preload-panel-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 8px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.preload-panel-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.preload-panel-note {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.preload-panel-error {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: var(--danger);
+}
+
+.preload-panel-warning {
+  margin-top: 10px;
+}
+
+.preload-panel-warning p {
+  margin: 6px 0 0;
+  font-size: 0.88rem;
+}
+
+.preload-panel-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.preload-panel-actions .preload-panel-note {
+  margin-top: 0;
+}
+
+.preload-panel-progress {
+  margin-top: 10px;
 }

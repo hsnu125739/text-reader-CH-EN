@@ -268,7 +268,13 @@ describe('M5 型別強制（D-S4）與 pipeline 解散（§7.2）', () => {
 
   it('中間層檔案零持久化區塊型別（grep 證據）', () => {
     const intermediate = [
-      'app/orchestrator.ts',
+      'app/orchestrator/index.ts',
+      'app/orchestrator/graph.ts',
+      'app/orchestrator/executor.ts',
+      'app/orchestrator/routing.ts',
+      'app/orchestrator/stages.ts',
+      'app/orchestrator/entries.ts',
+      'app/orchestrator/segment.ts',
       'app/import-document.ts',
       'app/enrichment.ts',
       'app/enrich-subpipeline.ts',
@@ -324,9 +330,15 @@ describe('M5 型別強制（D-S4）與 pipeline 解散（§7.2）', () => {
     ]) {
       expect(rebuild).toContain(`export function ${name}`);
     }
-    const orchestrator = readFileSync(path.join(SRC, 'app/orchestrator.ts'), 'utf8');
-    for (const name of ['parseLocalFile', 'parsePastedText', 'loadPendingSegment']) {
-      expect(orchestrator).toContain(`export async function ${name}`);
+    // A1：orchestrator.ts 拆為目錄深模組，入口歸 entries／segment、門面 index
+    expect(existsSync(path.join(SRC, 'app/orchestrator.ts'))).toBe(false);
+    expect(existsSync(path.join(SRC, 'app/orchestrator/index.ts'))).toBe(true);
+    const entries = readFileSync(path.join(SRC, 'app/orchestrator/entries.ts'), 'utf8');
+    for (const name of ['parseLocalFile', 'parsePastedTextAsync']) {
+      expect(entries).toContain(`export async function ${name}`);
     }
+    expect(entries).toContain('export function parsePastedText');
+    const segment = readFileSync(path.join(SRC, 'app/orchestrator/segment.ts'), 'utf8');
+    expect(segment).toContain('export async function loadPendingSegment');
   });
 });

@@ -19,6 +19,8 @@ export interface LibraryImportReport {
   revivedDocumentCount: number;
   lexiconCount: number;
   templateCount: number;
+  /** F2 隨勾選書寫入的書籤數 */
+  bookmarkCount: number;
   settingsApplied: boolean;
 }
 
@@ -128,7 +130,7 @@ export function LibraryTransferDialog({
       }
       if (result.settingsApplied) notes.push('設定已套用備份檔設定');
       setReport(
-        `已匯入 ${result.documentCount} 本文件、${result.lexiconCount} 筆詞典、${result.templateCount} 筆範本。${notes.join('；')}`,
+        `已匯入 ${result.documentCount} 本文件、${result.bookmarkCount} 個書籤、${result.lexiconCount} 筆詞典、${result.templateCount} 筆範本。${notes.join('；')}`,
       );
       setPending(null);
     } catch (err) {
@@ -159,7 +161,7 @@ export function LibraryTransferDialog({
     >
       <div style={{ lineHeight: 1.7 }}>
         <p style={{ marginTop: 0 }}>
-          匯出檔包含全部文件的內容與結構、朗讀進度、設定、詞典與範本，可用於備份或換裝置還原書架。
+          匯出檔包含全部文件的內容與結構、朗讀進度、書籤、設定、詞典與範本，可用於備份或換裝置還原書架。
         </p>
         <div className="alert alert-warn" role="note">
           匯出<strong>不含原始檔</strong>（PDF/EPUB 等原檔）與<strong>音訊快取</strong>：
@@ -167,7 +169,8 @@ export function LibraryTransferDialog({
         </div>
         <p>
           匯入時可勾選要匯入的書（預設全選）：勾選的書若與書架既有文件相同，
-          將按書覆蓋該書與其進度；未勾選的書不動。設定、詞典、範本可獨立勾選，
+          將按書覆蓋該書與其進度、書籤；未勾選的書與其書籤不動。舊版備份無書籤資料時，
+          匯入不會動到既有書籤。設定、詞典、範本可獨立勾選，
           未勾選不取代目前資料。檔案損毀或版本不符時不會匯入任何資料。
         </p>
         {error && (
@@ -199,8 +202,9 @@ export function LibraryTransferDialog({
                     setPending({ ...pending, selectedIds: next });
                   }}
                 />{' '}
-                {book.title}（{book.sentenceCount} 句，更新於{' '}
-                {formatUpdatedAt(book.updatedAt)}）
+                {book.title}（{book.sentenceCount} 句
+                {book.bookmarkCount !== null && `、${book.bookmarkCount} 個書籤`}
+                ，更新於 {formatUpdatedAt(book.updatedAt)}）
                 {book.overwritesExisting && <strong>［將覆蓋現有書］</strong>}
                 {book.revivesDeleted && <strong>［已刪除，將復活］</strong>}
               </label>

@@ -92,6 +92,8 @@ export type ReaderSettingsSlice = Pick<
   | 'zhDialogueVoiceName'
   | 'enDialogueVoiceName'
   | 'defaultTier'
+  | 'aiAssistEnabled'
+  | 'saveSourceLocally'
 >;
 
 export type LibrarySettingsSlice = Pick<

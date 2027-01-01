@@ -37,19 +37,15 @@ import {
   recordUserOverride,
   restorePreviousSnapshot,
 } from '../src/core/reanalyze';
-import {
-  renderSentenceScript,
-  resolveReadingProfile,
-} from '../src/core/speech';
+import { renderSentenceScript } from '../src/core/speech/script';
+import { resolveReadingProfile } from '../src/core/speech/options';
 import {
   applyGlyphMapToBlocks,
   buildNumberedPuaContexts,
   collectPuaGlyphs,
   PUA_CHAR_RE,
 } from '../src/core/pua';
-import {
-  buildSpeakingPayload,
-} from '../src/core/speech';
+import { buildSpeakingPayload } from '../src/core/speech/prepare';
 
 describe('文件生命週期（reanalyze / staged-loader / pua / 兩層模型）', () => {
   it('來源保留與重跑（P3）：assignBlockAnchors 與 applyOverridesToBlocks 精準／前綴轉移與未對應文字編輯', () => {
@@ -174,7 +170,7 @@ describe('文件生命週期（reanalyze / staged-loader / pua / 兩層模型）
     const summary = deriveSummary(base);
     expect(summary).not.toHaveProperty('blocks');
     expect(summary).not.toHaveProperty('sentences');
-    expect(summary.schemaVersion).toBe(1);
+    expect(summary.schemaVersion).toBe(2);
     expect(summary.totalSentencesCount).toBe(base.sentences.length);
     expect(summary.sentenceEstimatedSeconds).toEqual(
       base.sentences.map((sent) => sent.estimatedSeconds),

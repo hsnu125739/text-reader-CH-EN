@@ -1,88 +1,40 @@
-import {
+import type {
   DocCategory,
   DocumentRecord,
-  SentenceItem,
 } from '@reader/shared';
-import {
-  UserSettings,
-} from '../types/settings';
-import {
-  AudioCacheEntry,
-  LexiconEntry,
-} from '../types/storage';
-import {
-  ApiClientError,
-  synthesizeTts,
-  type TtsRequest,
-  type TtsResponse,
-} from '../api/client';
-import { audioCacheStore } from '../adapters/db';
-import type { BackgroundTaskRunner } from '../app/background-tasks';
+import type { UserSettings } from '../../types/settings';
+import type { LexiconEntry } from '../../types/storage';
+import { ApiClientError } from '../../api/client';
 import {
   getDocOptionContext,
   getReadingOption,
   isNavigableHeading,
   type ReadingOptionId,
-} from './speech';
-import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './speech';
-import { resolveProgressAnchor } from '../domain/progress-anchor';
-
-export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';
-
-/**
- * 播放狀態判別聯合（S5，架構書 §7.5）：旗標式狀態改為單一 status，
- * 非法組合（同時 loading 又 error 等）編譯期不可能。
- * idle＝未播放（無文件／播畢／切換文件）；paused＝有定位句可續播。
- */
-export type PlayerStatus =
-  | { kind: 'idle' }
-  | { kind: 'loading' }
-  | { kind: 'playing' }
-  | { kind: 'paused' }
-  | { kind: 'error'; message: string };
-
-export interface PlayerState {
-  documentId: string | null;
-  currentIndex: number;
-  status: PlayerStatus;
-  playbackRate: number;
-  sleepTimer: SleepTimerMode;
-  sleepRemainingSec: number | null;
-}
-
-export const playerIsPlaying = (state: PlayerState): boolean =>
-  state.status.kind === 'playing';
-export const playerIsLoading = (state: PlayerState): boolean =>
-  state.status.kind === 'loading';
-export const playerErrorMessage = (state: PlayerState): string | null =>
-  state.status.kind === 'error' ? state.status.message : null;
-
-export interface PlayerAudioElement {
-  preload: string;
-  playbackRate: number;
-  src: string;
-  readonly ended: boolean;
-  play(): Promise<void>;
-  pause(): void;
-  addEventListener(type: 'ended' | 'error' | 'pause' | 'play', listener: () => void): void;
-  removeEventListener(type: 'ended' | 'error' | 'pause' | 'play', listener: () => void): void;
-}
-
-export interface PlayerAdapters {
-  synthesizeTts: (req: TtsRequest, signal?: AbortSignal) => Promise<TtsResponse>;
-  getAudio: (key: string) => Promise<AudioCacheEntry | undefined>;
-  putAudio: (entry: AudioCacheEntry, limitBytes: number) => Promise<boolean | void>;
-  createAudio: () => PlayerAudioElement;
-  createObjectURL: (blob: Blob) => string;
-  revokeObjectURL: (url: string) => void;
-  hashKey: (input: string) => Promise<string>;
-  now: () => number;
-  setInterval: (fn: () => void, ms: number) => number;
-  clearInterval: (id: number) => void;
-  mediaSession: MediaSession | null;
-  /** S4：speech 預跑共用背景任務抽象（防重入/取消/tombstone）；未注入時維持原行為 */
-  backgroundTasks?: BackgroundTaskRunner;
-}
+} from '../speech';
+import {
+  prepareSentenceSpeech,
+  type PreparedSentenceSpeech,
+} from '../speech/prepare';
+import { resolveProgressAnchor } from '../../domain/progress-anchor';
+import type {
+  PlayerFacade,
+  PlayerPreloadPort,
+  PlayerState,
+  PlayerStateListener,
+  PreloadEstimate,
+  PreloadHandle,
+  PreloadProgress,
+  PreloadRange,
+  SleepTimerMode,
+} from './facade';
+import { estimatePreloadPlan, planPreload, runPreload } from './preload';
+import {
+  createDefaultPlayerAdapters,
+  planPrefetchIndices,
+  SentenceAudioSource,
+  type PlayerAdapters,
+  type PlayerAudioElement,
+} from './synthesis';
 
 // 8-sample 靜音 WAV（8kHz 16-bit mono），於 user gesture 內同步解鎖單一 <audio> 元素
 const SILENT_WAV_DATA_URI =
@@ -94,31 +46,6 @@ function isAbortError(err: unknown): boolean {
 
 function isNotAllowedError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'NotAllowedError';
-}
-
-async function sha256Hex(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-export function createDefaultPlayerAdapters(): PlayerAdapters {
-  return {
-    synthesizeTts,
-    getAudio: audioCacheStore.get,
-    putAudio: audioCacheStore.put,
-    createAudio: () => new Audio(),
-    createObjectURL: (blob) => URL.createObjectURL(blob),
-    revokeObjectURL: (url) => URL.revokeObjectURL(url),
-    hashKey: sha256Hex,
-    now: () => Date.now(),
-    setInterval: (fn, ms) => window.setInterval(fn, ms),
-    clearInterval: (id) => window.clearInterval(id),
-    mediaSession:
-      typeof navigator !== 'undefined' && 'mediaSession' in navigator
-        ? navigator.mediaSession
-        : null,
-  };
 }
 
 function sameSpeechOptions(
@@ -170,26 +97,6 @@ function formatError(err: unknown, unlockError?: string | null): string {
   return '網路連線異常，已暫停播放。';
 }
 
-/**
- * C-170 speech 重合成原則：重新整理／分析後只依設定預跑朗讀定位後 N 句，
- * 永不預跑定位前句子（定位前快取完全一致才命中內容定址鍵，不一致自然不重用）。
- * N 夾限 0–3（既有 prefetchCount 語意不變）。
- */
-export function planPrefetchIndices(
-  sentenceCount: number,
-  currentIndex: number,
-  prefetchCount: number,
-): number[] {
-  const count = Math.max(0, Math.min(3, prefetchCount));
-  const indices: number[] = [];
-  for (let offset = 1; offset <= count; offset++) {
-    const idx = currentIndex + offset;
-    if (idx >= sentenceCount) break;
-    indices.push(idx);
-  }
-  return indices;
-}
-
 /** 定位句起預跑窗內的朗讀身分（文字/角色/層級/語系），供文件更新後判斷預跑是否失效 */
 function speechWindowIdentity(doc: DocumentRecord, currentIndex: number, count: number): string {
   return doc.sentences
@@ -198,7 +105,7 @@ function speechWindowIdentity(doc: DocumentRecord, currentIndex: number, count: 
     .join('\n');
 }
 
-export class ReaderPlayer {
+export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
   private adapters: PlayerAdapters;
   private audio: PlayerAudioElement;
   private doc: DocumentRecord | null = null;
@@ -214,23 +121,35 @@ export class ReaderPlayer {
   private unlocking = false;
   private lastUnlockError: string | null = null;
   private generation = 0;
-  private inFlight = new Map<string, { promise: Promise<Blob>; controller: AbortController }>();
+  private audioSource: SentenceAudioSource;
+  private listeners = new Set<PlayerStateListener>();
   private sleepInterval: number | null = null;
   private sleepEndAt: number | null = null;
   private chapterStartBlockId: string | null = null;
+  /** F3 進行中預載批次（同時僅一批；新批取代舊批） */
+  private activePreload: PreloadHandle | null = null;
+  /**
+   * 預載期間快取變更通知合併：逐句通知會讓 App 逐句重查額度與
+   * 快取統計（整章數百次請求）；預載期間抑制，批次結束補發一次。
+   */
+  private cacheNotifySuppressed = 0;
 
   constructor(
     settings: UserSettings,
-    onState: (state: PlayerState) => void,
+    // 相容舊呼叫端的狀態回呼；新呼叫端改用 subscribe()（A2 門面），可傳 null
+    onState: ((state: PlayerState) => void) | null,
     onProgress: (documentId: string, index: number) => void,
     onCacheChange?: (documentId: string) => void,
     adapters?: Partial<PlayerAdapters>
   ) {
     this.adapters = { ...createDefaultPlayerAdapters(), ...adapters };
     this.settings = settings;
-    this.onState = onState;
+    this.onState = onState ?? (() => {});
     this.onProgress = onProgress;
     this.onCacheChange = onCacheChange ?? null;
+    this.audioSource = new SentenceAudioSource(this.adapters, (docId) => {
+      if (this.cacheNotifySuppressed === 0) this.onCacheChange?.(docId);
+    });
     this.audio = this.adapters.createAudio();
     this.audio.preload = 'auto';
     this.audio.playbackRate = settings.playbackRate;
@@ -295,6 +214,18 @@ export class ReaderPlayer {
   private patchState(partial: Partial<PlayerState>): void {
     this.state = { ...this.state, ...partial };
     this.onState(this.state);
+    for (const listener of [...this.listeners]) listener(this.state);
+  }
+
+  getState(): PlayerState {
+    return this.state;
+  }
+
+  subscribe(listener: PlayerStateListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   private revokeBlobUrl(): void {
@@ -304,12 +235,102 @@ export class ReaderPlayer {
     }
   }
 
-  private abortAllInFlight(): void {
+  /**
+   * 中止播放／預跑合成。preservePreload（暫停、定位、跳句等播放
+   * 中斷）保留使用者明示的預載批次；文件切換、朗讀設定／詞典
+   * 失效時不保留並取消整批（呼叫端先 cancelPreload）。
+   */
+  private abortAllInFlight(preservePreload = true): void {
     this.adapters.backgroundTasks?.cancel({ kind: 'speech-prefetch' });
-    for (const item of this.inFlight.values()) {
-      item.controller.abort();
+    this.audioSource.abortAll({ preservePreload });
+  }
+
+  private cancelPreload(): void {
+    this.activePreload?.cancel();
+    this.activePreload = null;
+  }
+
+  /** F3 預載前估算：只探測快取，不合成、不耗額度（無文件回空估算） */
+  async estimatePreload(range: PreloadRange): Promise<PreloadEstimate> {
+    if (!this.doc) {
+      return {
+        range: { fromIndex: 0, toIndex: -1 },
+        total: 0,
+        skipped: 0,
+        cached: 0,
+        inFlight: 0,
+        pending: 0,
+        pendingChars: 0,
+        pendingCharsByTier: {},
+      };
     }
-    this.inFlight.clear();
+    const plan = planPreload(this.doc, range, this.settings, this.userLexicon);
+    return estimatePreloadPlan(this.audioSource, plan);
+  }
+
+  /**
+   * F3 離線預載：逐句循序填音訊快取（與播放／預跑共用合成來源
+   * 去重，已快取不重合成）。新批取代舊批；批次期間快取變更
+   * 通知合併為結束時一次（避免逐句重查額度）。文件身分、朗讀
+   * 設定或詞典在批次中失效時自動取消（isCurrent 逐句檢查，
+   * enrichment 等不觸及預載句的 commit 不中斷批次）。
+   */
+  preload(
+    range: PreloadRange,
+    onProgress?: (progress: PreloadProgress) => void,
+  ): PreloadHandle {
+    this.cancelPreload();
+    const doc = this.doc;
+    if (!doc) {
+      const empty: PreloadProgress = {
+        total: 0,
+        completed: 0,
+        cached: 0,
+        synthesized: 0,
+        synthesizedChars: 0,
+        failed: 0,
+        cancelled: false,
+        fatalError: null,
+      };
+      onProgress?.({ ...empty });
+      return { done: Promise.resolve(empty), cancel: () => {} };
+    }
+    const settingsAtStart = this.settings;
+    const lexiconAtStart = this.userLexicon;
+    const category = getDocOptionContext(doc).category;
+    const plan = planPreload(doc, range, settingsAtStart, lexiconAtStart);
+    this.cacheNotifySuppressed++;
+    const handle = runPreload({
+      doc,
+      plan,
+      source: this.audioSource,
+      cacheLimitBytes: settingsAtStart.cacheLimitBytes,
+      onProgress,
+      isCurrent: (item) => {
+        if (this.doc?.id !== doc.id) return false;
+        if (this.userLexicon !== lexiconAtStart) return false;
+        if (!sameSpeechOptions(settingsAtStart, this.settings, category)) {
+          return false;
+        }
+        // 該句已被重新分析／編輯改動：朗讀稿失效，整批取消
+        const current = this.doc.sentences[item.index];
+        return (
+          current !== undefined &&
+          current.id === item.sentence.id &&
+          current.text === item.sentence.text &&
+          current.role === item.sentence.role &&
+          current.lang === item.sentence.lang &&
+          (current.level ?? null) === (item.sentence.level ?? null)
+        );
+      },
+    });
+    this.activePreload = handle;
+    void handle.done.then((progress) => {
+      this.cacheNotifySuppressed = Math.max(0, this.cacheNotifySuppressed - 1);
+      if (this.activePreload === handle) this.activePreload = null;
+      if (progress.synthesized > 0) this.onCacheChange?.(doc.id);
+    });
+    return handle;
   }
 
   setDocument(doc: DocumentRecord | null): void {
@@ -324,7 +345,8 @@ export class ReaderPlayer {
         speechWindowIdentity(doc, this.state.currentIndex, this.settings.prefetchCount);
       this.doc = doc;
       if (categoryChanged || windowChanged) {
-        this.abortAllInFlight();
+        this.cancelPreload();
+        this.abortAllInFlight(false);
         // 中止進行中的當前句合成時退回 paused，避免 status 卡在 loading
         if (this.state.status.kind === 'loading') {
           this.generation++;
@@ -348,7 +370,8 @@ export class ReaderPlayer {
     }
 
     this.generation++;
-    this.abortAllInFlight();
+    this.cancelPreload();
+    this.abortAllInFlight(false);
     this.unlocking = false;
     this.lastUnlockError = null;
     this.audio.pause();
@@ -373,7 +396,8 @@ export class ReaderPlayer {
     this.settings = settings;
     this.audio.playbackRate = settings.playbackRate;
     if (speechOptionsChanged) {
-      this.abortAllInFlight();
+      this.cancelPreload();
+      this.abortAllInFlight(false);
     }
     if (this.state.playbackRate !== settings.playbackRate) {
       this.patchState({ playbackRate: settings.playbackRate });
@@ -382,7 +406,8 @@ export class ReaderPlayer {
 
   updateLexicon(entries: readonly LexiconEntry[]): void {
     this.userLexicon = entries;
-    this.abortAllInFlight();
+    this.cancelPreload();
+    this.abortAllInFlight(false);
   }
 
   async playFrom(index: number): Promise<void> {
@@ -426,10 +451,12 @@ export class ReaderPlayer {
     this.unlockAudio();
 
     try {
-      const blob = await this.fetchSentenceAudio(
+      const { blob } = await this.audioSource.fetch(
         this.doc,
         this.doc.sentences[clamped],
-        prepared
+        prepared,
+        this.settings.cacheLimitBytes,
+        { kind: 'playback' },
       );
       if (gen !== this.generation) return;
 
@@ -464,6 +491,37 @@ export class ReaderPlayer {
       });
       this.updateMediaSessionState('paused');
     }
+  }
+
+  /** 門面定位播放（playFrom 為相容別名，行為完全相同） */
+  seek(index: number): Promise<void> {
+    return this.playFrom(index);
+  }
+
+  /**
+   * 只定位不播放（F1 搜尋跳轉／F2 書籤）：中止進行中合成、暫停音訊、
+   * 丟棄舊句音訊（續播時重走快取／合成），不觸發 TTS。同句定位只暫停，
+   * 保留已載入音訊供即時續播（與 pause 語意一致）。
+   */
+  positionAt(index: number): void {
+    if (!this.doc || this.doc.sentences.length === 0) return;
+    const clamped = Math.max(0, Math.min(index, this.doc.sentences.length - 1));
+    if (clamped === this.state.currentIndex) {
+      if (this.state.status.kind === 'playing' || this.state.status.kind === 'loading') {
+        this.pause();
+      }
+      return;
+    }
+    this.generation++;
+    this.abortAllInFlight();
+    this.unlocking = false;
+    this.lastUnlockError = null;
+    this.audio.pause();
+    this.revokeBlobUrl();
+    this.patchState({ currentIndex: clamped, status: { kind: 'paused' } });
+    this.onProgress(this.doc.id, clamped);
+    this.updateMediaSessionMetadata();
+    this.updateMediaSessionState('paused');
   }
 
   async play(): Promise<void> {
@@ -611,65 +669,6 @@ export class ReaderPlayer {
     });
   };
 
-  private async fetchSentenceAudio(
-    doc: DocumentRecord,
-    sentence: SentenceItem,
-    prepared: PreparedSentenceSpeech,
-    externalSignal?: AbortSignal
-  ): Promise<Blob> {
-    const cacheKey = await this.adapters.hashKey(prepared.cacheKeyInput);
-
-    const cached = await this.adapters.getAudio(cacheKey);
-    if (cached) return cached.blob;
-
-    const existing = this.inFlight.get(cacheKey);
-    if (existing) return existing.promise;
-
-    const controller = new AbortController();
-    if (externalSignal) {
-      if (externalSignal.aborted) controller.abort();
-      else {
-        externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
-      }
-    }
-    const promise = (async () => {
-      try {
-        const res = await this.adapters.synthesizeTts(
-          {
-            inputType: prepared.inputType,
-            content: prepared.content,
-            voiceName: prepared.voiceName,
-            languageCode: prepared.languageCode,
-            tier: prepared.tier,
-          },
-          controller.signal
-        );
-        const now = this.adapters.now();
-        await this.adapters.putAudio(
-          {
-            key: cacheKey,
-            documentId: doc.id,
-            sentenceId: sentence.id,
-            voiceName: prepared.voiceName,
-            mimeType: res.mimeType,
-            blob: res.blob,
-            byteLength: res.blob.size,
-            createdAt: now,
-            lastAccessedAt: now,
-          },
-          this.settings.cacheLimitBytes
-        );
-        this.onCacheChange?.(doc.id);
-        return res.blob;
-      } finally {
-        this.inFlight.delete(cacheKey);
-      }
-    })();
-
-    this.inFlight.set(cacheKey, { promise, controller });
-    return promise;
-  }
-
   private prefetchNext(doc: DocumentRecord, currentIndex: number, gen: number): void {
     // C-170：只預跑定位後 N 句
     for (const idx of planPrefetchIndices(doc.sentences.length, currentIndex, this.settings.prefetchCount)) {
@@ -685,13 +684,13 @@ export class ReaderPlayer {
           kind: 'speech-prefetch',
           documentId: doc.id,
           run: async (signal) => {
-            await this.fetchSentenceAudio(doc, sentence, prepared, signal).catch(() => {
+            await this.audioSource.fetch(doc, sentence, prepared, this.settings.cacheLimitBytes, { signal, kind: 'prefetch' }).catch(() => {
               if (gen !== this.generation) return;
             });
           },
         });
       } else {
-        this.fetchSentenceAudio(doc, sentence, prepared).catch(() => {
+        this.audioSource.fetch(doc, sentence, prepared, this.settings.cacheLimitBytes, { kind: 'prefetch' }).catch(() => {
           if (gen !== this.generation) return;
         });
       }
@@ -733,8 +732,10 @@ export class ReaderPlayer {
   }
 
   destroy(): void {
+    this.listeners.clear();
     this.generation++;
-    this.abortAllInFlight();
+    this.cancelPreload();
+    this.abortAllInFlight(false);
     this.clearSleepTimer();
     const session = this.adapters.mediaSession;
     if (session) {
