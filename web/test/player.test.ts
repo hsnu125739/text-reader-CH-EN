@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_SETTINGS,
-  type AudioCacheEntry,
   type DocumentRecord,
-  type UserSettings,
 } from '@reader/shared';
+import {
+  DEFAULT_SETTINGS,
+  type UserSettings,
+} from '../src/types/settings';
+import {
+  type AudioCacheEntry,
+} from '../src/types/storage';
 import type { TtsRequest, TtsResponse } from '../src/api/client';
 import {
   ReaderPlayer,

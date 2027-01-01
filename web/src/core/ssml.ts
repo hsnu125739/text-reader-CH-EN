@@ -1,12 +1,16 @@
 import type {
   BlockRole,
   DocumentRecord,
-  LexiconEntry,
   SentenceItem,
   TtsLanguageCode,
-  UserSettings,
   VoiceTier,
 } from '@reader/shared';
+import type {
+  UserSettings,
+} from '../types/settings';
+import {
+  LexiconEntry,
+} from '../types/storage';
 import { getEffectiveCategory } from './rule-registry';
 import {
   buildRoleSsmlNodes,

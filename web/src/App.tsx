@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  DEFAULT_SETTINGS,
   type BlockOverride,
   type DocCategory,
   type DocumentRecord,
-  type LexiconEntry,
   type PuaGlyphSuggestion,
   type QuotaStatus,
   type TemplateFingerprintRecord,
   type TextBlock,
-  type UserSettings,
 } from '@reader/shared';
+import {
+  DEFAULT_SETTINGS,
+  type UserSettings,
+} from './types/settings';
+import {
+  type LexiconEntry,
+} from './types/storage';
 import {
   aiClean,
   aiHierarchy,
@@ -38,8 +42,8 @@ import {
   applyGlyphMapToDocument,
   buildAiPreviewKey,
   expandAiDecisions,
-  loadPendingChunk,
-  mergeChunkIntoDocument,
+  loadPendingSegment,
+  mergeSegmentIntoDocument,
   restoreRuleRoles,
   selectAiWindow,
   selectBlocksForAiHierarchy,
@@ -74,7 +78,6 @@ import {
   clearAudioCache,
   clearLexicon,
   clearTemplates,
-  commitLoadedChunk,
   deleteDocument,
   deleteLexiconEntry,
   deleteTemplate,
@@ -84,7 +87,8 @@ import {
   getSettings,
   getSourceByDocumentId,
   getSourcesUsage,
-  listDocuments,
+  deriveSummary,
+  listSummaries,
   listLexicon,
   listTemplates,
   requestPersistentStorage,
@@ -93,9 +97,10 @@ import {
   saveSettings,
   saveSource,
   saveTemplate,
-  toDocumentSummary,
   updateDocumentProgress,
-} from './db/storage';
+} from './adapters/db';
+import type { DocumentSummary } from './domain/types';
+import { deriveProgressAnchor, resolveProgressAnchor } from './domain/progress-anchor';
 
 const INITIAL_PLAYER_STATE: PlayerState = {
   documentId: null,
@@ -116,7 +121,7 @@ export function App() {
   const [initRetryCount, setInitRetryCount] = useState(0);
 
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
-  const [docs, setDocs] = useState<DocumentRecord[]>([]);
+  const [docs, setDocs] = useState<DocumentSummary[]>([]);
   const [templates, setTemplates] = useState<TemplateFingerprintRecord[]>([]);
   const [lexicon, setLexicon] = useState<LexiconEntry[]>([]);
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null);
@@ -156,13 +161,27 @@ export function App() {
   const deletedDocIdsRef = useRef(new Set<string>());
 
   const commitActiveDoc = useCallback((next: DocumentRecord, moveToTop = false) => {
-    const synced: DocumentRecord =
-      activeDocRef.current?.id === next.id && next.lastSentenceIndex !== activeDocRef.current.lastSentenceIndex
-        ? { ...next, lastSentenceIndex: Math.max(next.lastSentenceIndex, activeDocRef.current.lastSentenceIndex) }
-        : next;
+    const syncedIndex =
+      activeDocRef.current?.id === next.id
+        ? Math.max(next.lastSentenceIndex, activeDocRef.current.lastSentenceIndex)
+        : next.lastSentenceIndex;
+    // 既有錨點 resolve 後與 index 不一致＝sentences 已位移（rebuild），錨點為權威；
+    // 一致但進度已前進（背景 commit 落後）才依新 index 衍生錨點。
+    const anchorIndex = next.progressAnchor
+      ? resolveProgressAnchor(next, next.progressAnchor, next.lastSentenceIndex)
+      : next.lastSentenceIndex;
+    const syncedAnchor =
+      anchorIndex !== next.lastSentenceIndex
+        ? next.progressAnchor
+        : deriveProgressAnchor(next, syncedIndex);
+    const synced: DocumentRecord = {
+      ...next,
+      lastSentenceIndex: anchorIndex !== next.lastSentenceIndex ? anchorIndex : syncedIndex,
+      ...(syncedAnchor ? { progressAnchor: syncedAnchor } : {}),
+    };
     activeDocRef.current = synced;
     setActiveDoc(synced);
-    const summary = toDocumentSummary(synced);
+    const summary = deriveSummary(synced);
     setDocs((prev) => {
       if (moveToTop || !prev.some((d) => d.id === summary.id)) {
         return [summary, ...prev.filter((d) => d.id !== summary.id)];
@@ -235,7 +254,7 @@ export function App() {
       try {
         const [loadedSettings, loadedDocs, loadedTemplates, loadedLexicon] = await Promise.all([
           getSettings(),
-          listDocuments(),
+          listSummaries(),
           listTemplates(),
           listLexicon(),
         ]);
@@ -284,21 +303,30 @@ export function App() {
       (nextState) => setPlayerState(nextState),
       (docId, index) => {
         const nowIso = new Date().toISOString();
-        if (activeDocRef.current?.id === docId) {
+        const active = activeDocRef.current?.id === docId ? activeDocRef.current : null;
+        const anchor = active ? deriveProgressAnchor(active, index) : undefined;
+        if (active) {
           activeDocRef.current = {
-            ...activeDocRef.current,
+            ...active,
             lastSentenceIndex: index,
+            ...(anchor ? { progressAnchor: anchor } : {}),
             updatedAt: nowIso,
           };
         }
         setDocs((prev) =>
           prev.map((d) =>
             d.id === docId
-              ? { ...d, lastSentenceIndex: index, updatedAt: nowIso }
+              ? {
+                  ...d,
+                  lastSentenceIndex: index,
+                  ...(anchor ? { progressAnchor: anchor } : {}),
+                  updatedAt: nowIso,
+                }
               : d,
           ),
         );
-        void updateDocumentProgress(docId, index);
+        // 進度只寫摘要層（語意錨點 C-165），不觸碰完整文件
+        void updateDocumentProgress(docId, anchor, index);
       },
       () => {
         void refreshCacheStats();
@@ -379,7 +407,7 @@ export function App() {
       docToSave = { ...doc, sourceId: source.id };
     }
     await saveDocument(docToSave);
-    const summary = toDocumentSummary(docToSave);
+    const summary = deriveSummary(docToSave);
     setDocs((prev) => [summary, ...prev.filter((d) => d.id !== summary.id)]);
     if (
       settings.templateFingerprintEnabled &&
@@ -621,11 +649,15 @@ export function App() {
     })();
   }, [unlocked, settings.aiAssistEnabled, activeDoc, commitActiveDoc, refreshQuota]);
 
-  const handleReanalyzeDoc = async (targetDoc: DocumentRecord, categoryOverride?: DocCategory) => {
+  const handleReanalyzeDoc = async (
+    targetDoc: DocumentSummary | DocumentRecord,
+    categoryOverride?: DocCategory,
+  ) => {
     const fullTarget =
       activeDocRef.current?.id === targetDoc.id
         ? activeDocRef.current
-        : ((await getDocument(targetDoc.id)) ?? targetDoc);
+        : await getDocument(targetDoc.id);
+    if (!fullTarget) return;
     const source = await getSourceByDocumentId(fullTarget.id);
     const { doc: updated, mode } = await reanalyzeDocument(fullTarget, source, {
       category: categoryOverride,
@@ -634,7 +666,7 @@ export function App() {
     });
     if (deletedDocIdsRef.current.has(fullTarget.id)) return;
     await saveDocument(updated);
-    const summary = toDocumentSummary(updated);
+    const summary = deriveSummary(updated);
     setDocs((prev) => prev.map((d) => (d.id === summary.id ? summary : d)));
     if (activeDocIdRef.current === fullTarget.id) {
       activeDocRef.current = updated;
@@ -957,12 +989,12 @@ export function App() {
   const handleLoadNextChunk = useCallback(
     (targetChunkIndex?: number, bufferOverride?: ArrayBuffer, skipBusyCheck = false): boolean => {
       const curDoc = activeDocRef.current;
-      if (!curDoc || !curDoc.chunks) return false;
+      if (!curDoc || !curDoc.segments) return false;
       if (!skipBusyCheck && chunkBusyRef.current) return false;
       const target =
         targetChunkIndex !== undefined
-          ? curDoc.chunks.find((c) => c.index === targetChunkIndex && c.parseStatus === 'pending')
-          : curDoc.chunks.find((c) => c.parseStatus === 'pending');
+          ? curDoc.segments.find((c) => c.index === targetChunkIndex && c.parseStatus === 'pending')
+          : curDoc.segments.find((c) => c.parseStatus === 'pending');
       if (!target) return false;
 
       const targetDocId = curDoc.id;
@@ -982,7 +1014,7 @@ export function App() {
           const latest = activeDocRef.current;
           if (!latest || latest.id !== targetDocId) return;
           const curSettings = settingsRef.current;
-          const { doc: parsedChunkDoc, newChunkRecord, meta: updatedMeta } = await loadPendingChunk(
+          const { doc: parsedChunkDoc, segmentPayload, meta: updatedMeta } = await loadPendingSegment(
             latest,
             buffer,
             target.index,
@@ -991,26 +1023,27 @@ export function App() {
           );
           if (deletedDocIdsRef.current.has(targetDocId)) return;
 
-          // 共用 mergeChunkIntoDocument 合併進最新 activeDoc 快照，避免遺失 styleState／skippedImagePages／totalEstimatedSeconds
+          // 共用 mergeSegmentIntoDocument 合併進最新 activeDoc 快照，避免遺失 styleState／skippedImagePages／totalEstimatedSeconds
           const fresh = activeDocRef.current;
           if (!fresh || fresh.id !== targetDocId) return;
-          const { doc: mergedDoc, mergedChunkRecord } = mergeChunkIntoDocument(
+          const { doc: mergedDoc, mergedSegment } = mergeSegmentIntoDocument(
             fresh,
-            newChunkRecord,
+            segmentPayload,
             updatedMeta,
             parsedChunkDoc.skippedImagePages,
             parsedChunkDoc.largeImagePages,
           );
           const fromBlockIndex = fresh.blocks.length;
-          await commitLoadedChunk(mergedDoc, mergedChunkRecord);
+          const saved = await saveDocument(mergedDoc);
+          if (!saved) return; // 已刪除（tombstone）：背景寫入不復活
           if (activeDocIdRef.current === targetDocId) {
             commitActiveDoc(mergedDoc);
             setMissingSourceDocId(null);
-            // 每載入完新 chunk，若開啟 AI 且未暫停，自動對新段落續跑一輪 AI 整理
+            // 每載入完新 segment，若開啟 AI 且未暫停，自動對新段落續跑一輪 AI 整理
             if (
               settingsRef.current.aiAssistEnabled &&
               !mergedDoc.aiAutoPaused &&
-              mergedChunkRecord.blocks.length > 0
+              mergedSegment.blocks.length > 0
             ) {
               handleAiClean({ auto: true, fromBlockIndex });
             }
@@ -1092,7 +1125,7 @@ export function App() {
   const handleClearSources = async () => {
     clearRawBufferCache();
     await clearAllSources();
-    // clearAllSources 已於單一 IndexedDB 交易內移除 documents.sourceId（不誤覆寫 docChunks）
+    // clearAllSources 已於單一 IndexedDB 交易內移除兩層 sourceId
     setDocs((prev) =>
       prev.map((d) => {
         if (!d.sourceId) return d;
@@ -1278,10 +1311,8 @@ export function App() {
           onOpenDoc={async (doc) => {
             const reqId = ++openReqIdRef.current;
             setAiNotice(null);
-            // 分塊儲存的文件（blocks 置空於 summary），開書時才從 docChunks 載入完整內容
-            const needsHydrate =
-              doc.blocks.length === 0 && Boolean(doc.chunks && doc.chunks.length > 0);
-            const hydrated = needsHydrate ? await getDocument(doc.id) : doc;
+            // 書架只讀摘要層，開書才載完整文件（兩層模型 Q-07）
+            const hydrated = await getDocument(doc.id);
             if (reqId !== openReqIdRef.current || !hydrated) return;
             const updated = updateDocumentReadingOptions(
               hydrated,

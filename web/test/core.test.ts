@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   CURRENT_PIPELINE_VERSION,
-  DEFAULT_SETTINGS,
   type BlockRole,
   type VoiceTier,
 } from '@reader/shared';
+import {
+  DEFAULT_SETTINGS,
+} from '../src/types/settings';
 import type { VoiceOption } from '../src/api/client';
 import {
   buildVoiceGroups,
@@ -40,15 +42,10 @@ import {
   type BlockRule,
 } from '../src/core/rule-registry';
 import { analyzeDocumentStructure } from '../src/core/structure/hierarchy';
+import { deriveSummary, fillSettingsDefaults } from '../src/adapters/db';
 import {
-  migrateDocumentRoles,
-  migrateSettings,
-  splitDocumentIntoChunks,
-  toDocumentSummary,
-} from '../src/db/storage';
-import {
-  buildChunkMetasFromRanges,
-  buildStagedChunkMetas,
+  buildSegmentMetasFromRanges,
+  buildStagedSegmentMetas,
   computeSha256Hex,
   evictRawBuffer,
   getCachedRawBuffer,
@@ -62,7 +59,7 @@ import {
   applyGlyphMapToDocument,
   buildAiPreviewKey,
   describeNextAiAction,
-  loadPendingChunk,
+  loadPendingSegment,
   parseLocalFile,
   selectAiWindow,
   selectCrossPageMergePairs,
@@ -963,9 +960,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(validateSsmlWellFormed('<speak><unclosed></speak>').valid).toBe(false);
   });
 
-  it('設定遷移（migrateSettings）與選項註冊表（getApplicableReadingOptions / getSettingsReadingOptions）', () => {
-    // 1. 舊版（缺 settingsVersion）skipBibleCitations: true → 遷移且文字處理四項重設為 true，升至 v3
-    const migrated = migrateSettings({
+  it('設定只補缺省（fillSettingsDefaults，Q-19）與選項註冊表（getApplicableReadingOptions / getSettingsReadingOptions）', () => {
+    // 1. 已存值永不覆蓋（含 false）；缺漏欄位與 readingOptions 逐鍵補預設；版號從 1 重起
+    const filled = fillSettingsDefaults({
       skipBibleCitations: true,
       readingOptions: {
         'reading.preset': 'verses_only',
@@ -975,32 +972,30 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
         'prose.dialogueProsody': false,
       },
     });
-    expect(migrated.settingsVersion).toBe(3);
-    expect(migrated.readingOptions['reading.preset']).toBe('full');
-    expect(migrated.readingOptions['bible.skipCitations']).toBe(true);
-    expect(migrated.readingOptions['bible.expandRefs']).toBe(true);
-    expect(migrated.readingOptions['speech.normalize']).toBe(true);
-    expect(migrated.readingOptions['speech.lexicon']).toBe(true);
-    expect(migrated.readingOptions['prose.dialogueProsody']).toBe(true);
-    expect(migrated.skipBibleCitations).toBe(true);
-    expect(getReadingOption(migrated, 'bible.skipCitations')).toBe(true);
+    expect(filled.settingsVersion).toBe(1);
+    expect(filled.readingOptions['reading.preset']).toBe('verses_only');
+    expect(filled.readingOptions['bible.expandRefs']).toBe(false);
+    expect(filled.readingOptions['speech.normalize']).toBe(false);
+    expect(filled.readingOptions['speech.lexicon']).toBe(false);
+    expect(filled.readingOptions['prose.dialogueProsody']).toBe(false);
+    expect(filled.skipBibleCitations).toBe(true);
+    expect(filled.fontSizePx).toBe(DEFAULT_SETTINGS.fontSizePx);
+    expect(getReadingOption(filled, 'bible.skipCitations')).toBe(true);
 
-    // 1b. v2 舊預設 'bible.skipCitations': false 遷移至 v3 後移除，使經文綱目套用預設略過、一般文章維持照唸
-    const migratedFromV2 = migrateSettings({
-      settingsVersion: 2,
+    // 1b. 已存 'bible.skipCitations': false 不被補缺省覆蓋；缺省時依類別預設
+    const filledFalse = fillSettingsDefaults({
       skipBibleCitations: false,
       readingOptions: { 'bible.skipCitations': false },
     });
-    expect(migratedFromV2.settingsVersion).toBe(3);
-    expect(migratedFromV2.readingOptions['bible.skipCitations']).toBeUndefined();
-    expect(getReadingOption(migratedFromV2, 'bible.skipCitations', 'bible_outline')).toBe(true);
-    expect(getReadingOption(migratedFromV2, 'bible.skipCitations', 'prose')).toBe(false);
+    expect(filledFalse.settingsVersion).toBe(1);
+    expect(filledFalse.readingOptions['bible.skipCitations']).toBe(false);
+    expect(getReadingOption(filledFalse, 'bible.skipCitations', 'bible_outline')).toBe(false);
     expect(getReadingOption(DEFAULT_SETTINGS, 'bible.skipCitations', 'bible_outline')).toBe(true);
     expect(getReadingOption(DEFAULT_SETTINGS, 'bible.skipCitations', 'prose')).toBe(false);
 
-    // 2. 已升至 v3 的設定手動關閉文字處理與行內出處略過 → 不再被遷移覆蓋
-    const v3Custom = migrateSettings({
-      settingsVersion: 3,
+    // 2. 使用者手動關閉文字處理與行內出處略過 → 補缺省不覆蓋
+    const custom = fillSettingsDefaults({
+      settingsVersion: 1,
       skipBibleCitations: false,
       readingOptions: {
         'bible.skipCitations': false,
@@ -1008,11 +1003,11 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
         'speech.normalize': false,
       },
     });
-    expect(v3Custom.readingOptions['bible.skipCitations']).toBe(false);
-    expect(v3Custom.readingOptions['bible.expandRefs']).toBe(false);
-    expect(v3Custom.readingOptions['speech.normalize']).toBe(false);
-    expect(v3Custom.skipBibleCitations).toBe(false);
-    expect(getReadingOption(v3Custom, 'bible.skipCitations', 'bible_outline')).toBe(false);
+    expect(custom.readingOptions['bible.skipCitations']).toBe(false);
+    expect(custom.readingOptions['bible.expandRefs']).toBe(false);
+    expect(custom.readingOptions['speech.normalize']).toBe(false);
+    expect(custom.skipBibleCitations).toBe(false);
+    expect(getReadingOption(custom, 'bible.skipCitations', 'bible_outline')).toBe(false);
 
     // 2b. 朗讀範圍「精讀」選項需清楚標示略過項目
     const presetOpt = getApplicableReadingOptions({ category: 'prose' }).find(
@@ -1311,9 +1306,9 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(rulesOnlyRes.doc.analysis?.pipelineVersion).toBe(CURRENT_PIPELINE_VERSION);
     expect(rulesOnlyRes.doc.previousSnapshot?.category).toBe('prose');
 
-    // 4. migrateSettings 舊設定缺省 saveSourceLocally → 預設 true
-    expect(migrateSettings({ skipBibleCitations: false }).saveSourceLocally).toBe(true);
-    expect(migrateSettings({ saveSourceLocally: false }).saveSourceLocally).toBe(false);
+    // 4. fillSettingsDefaults 缺省 saveSourceLocally → 預設 true，已存 false 保留
+    expect(fillSettingsDefaults({ skipBibleCitations: false }).saveSourceLocally).toBe(true);
+    expect(fillSettingsDefaults({ saveSourceLocally: false }).saveSourceLocally).toBe(false);
   });
 
   it('信心與品質旗標（P4）：detectBlockQualityFlags 精準抓出綱目跳號、旗標分組與確認保留', async () => {
@@ -1609,23 +1604,20 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(plainPrepared?.content).not.toContain('<phoneme');
   });
 
-  it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 4 與中英第二聲線／範本開關遷移', () => {
-    expect(CURRENT_PIPELINE_VERSION).toBe(6);
+  it('P6 更細區塊角色（verse / caption / sidenote / meta / toc）、管線版本 1（S2 重起）與中英第二聲線／範本開關', () => {
+    expect(CURRENT_PIPELINE_VERSION).toBe(1); // S2 三版號從 1 重起
     expect(DEFAULT_SETTINGS.zhDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.enDialogueVoiceName).toBe('');
     expect(DEFAULT_SETTINGS.templateFingerprintEnabled).toBe(true);
-    const defaultMigrated = migrateSettings({ skipBibleCitations: false });
+    const defaultMigrated = fillSettingsDefaults({ skipBibleCitations: false });
     expect(defaultMigrated.zhDialogueVoiceName).toBe('');
     expect(defaultMigrated.enDialogueVoiceName).toBe('');
     expect(defaultMigrated.templateFingerprintEnabled).toBe(true);
-    // 舊 dialogueVoiceName 依語系前綴自動遷移至 zhDialogueVoiceName / enDialogueVoiceName
-    const migratedZh = migrateSettings({ dialogueVoiceName: 'cmn-TW-Wavenet-B' });
-    expect(migratedZh.zhDialogueVoiceName).toBe('cmn-TW-Wavenet-B');
-    expect(migratedZh.enDialogueVoiceName).toBe('');
-    const migratedEn = migrateSettings({ dialogueVoiceName: 'en-US-Chirp3-HD-Charon' });
-    expect(migratedEn.zhDialogueVoiceName).toBe('');
-    expect(migratedEn.enDialogueVoiceName).toBe('en-US-Chirp3-HD-Charon');
-    expect(migrateSettings({ templateFingerprintEnabled: false }).templateFingerprintEnabled).toBe(false);
+    // S2 乾淨重設不遷移舊 dialogueVoiceName 欄位（Q-14），缺省補空字串
+    const legacyZh = fillSettingsDefaults({} as Parameters<typeof fillSettingsDefaults>[0]);
+    expect(legacyZh.zhDialogueVoiceName).toBe('');
+    expect(legacyZh.enDialogueVoiceName).toBe('');
+    expect(fillSettingsDefaults({ templateFingerprintEnabled: false }).templateFingerprintEnabled).toBe(false);
 
     // 1. 通用角色：toc 與 caption
     const proseDoc = parsePastedText(
@@ -2253,41 +2245,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(validateSsmlWellFormed(spokenH1!.content).valid).toBe(true);
   });
 
-  it('M2：舊版 h1/h2/h3 文件遷移為 heading/numbered + level，且速覽模式排除無序項目符號', () => {
-    const base = parsePastedText('佔位文字', '舊版遷移測試', { category: 'bible_outline' });
-    const legacyDoc = {
-      ...base,
-      blocks: [
-        { id: 'm1', order: 0, role: 'h1', ruleRole: 'h1', text: '無序號大標', skipped: false },
-        { id: 'm2', order: 1, role: 'h2', ruleRole: 'h2', text: '一 有序號中點', skipped: false },
-      ],
-      sentences: [
-        { id: 'm1-s0', blockId: 'm1', index: 0, text: '無序號大標', lang: 'zh', role: 'h1', isBlockEnd: true, estimatedSeconds: 1 },
-        { id: 'm2-s0', blockId: 'm2', index: 1, text: '一 有序號中點', lang: 'zh', role: 'h2', isBlockEnd: true, estimatedSeconds: 1 },
-      ],
-      overrides: [{ anchor: '0|無序號大標|0', role: 'h3' }],
-      previousSnapshot: {
-        blocks: [{ id: 'm1', order: 0, role: 'h1', ruleRole: 'h1', text: '無序號大標', skipped: false }],
-        savedAt: '2026-01-01T00:00:00.000Z',
-      },
-    } as unknown as typeof base;
-
-    const { doc: migrated, changed } = migrateDocumentRoles(legacyDoc);
-    expect(changed).toBe(true);
-    expect(migrated.blocks[0].role).toBe('heading');
-    expect(migrated.blocks[0].level).toBe(1);
-    expect(migrated.blocks[0].numbering).toBeUndefined();
-    expect(migrated.blocks[1].role).toBe('numbered');
-    expect(migrated.blocks[1].level).toBe(2);
-    expect(migrated.blocks[1].numbering?.tokenType).toBe('CJK_LOWER');
-    expect(migrated.sentences[0].role).toBe('heading');
-    expect(migrated.sentences[0].level).toBe(1);
-    expect(migrated.sentences[1].role).toBe('numbered');
-    expect(migrated.sentences[1].level).toBe(2);
-    expect(migrated.overrides?.[0].role).toBe('heading');
-    expect(migrated.overrides?.[0].level).toBe(3);
-    expect(migrated.previousSnapshot?.blocks[0].role).toBe('heading');
-    expect(migrateDocumentRoles(migrated).changed).toBe(false);
+  it('M2：速覽模式排除無序項目符號與 level/numbering 清除', () => {
+    const base = parsePastedText('佔位文字', '速覽與清除測試', { category: 'bible_outline' });
 
     // 速覽模式：保留 heading 與有序 numbered，排除無序項目符號（isBullet: true）
     const mixedDoc = parsePastedText(
@@ -2378,19 +2337,6 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(aiCleared.blocks[0].role).toBe('heading');
     expect(aiCleared.blocks[0].numbering).toBeUndefined();
 
-    // migrateDocumentRoles 傳入 skip，避免 noise/verse 中的序號干擾 interval 與 h.→i. 上下文
-    const ctxLegacyDoc = {
-      ...base,
-      blocks: [
-        { id: 'c1', order: 0, role: 'h2', ruleRole: 'h2', text: 'h. 第八項', skipped: false },
-        { id: 'c2', order: 1, role: 'verse', ruleRole: 'verse', text: 'a. 經文雜訊不可干擾', skipped: false },
-        { id: 'c3', order: 2, role: 'h2', ruleRole: 'h2', text: 'i. 第九項', skipped: false },
-      ],
-      sentences: [],
-    } as unknown as typeof base;
-    const { doc: ctxMigrated } = migrateDocumentRoles(ctxLegacyDoc);
-    expect(ctxMigrated.blocks[2].numbering?.tokenType).toBe('ALPHA_LOWER');
-    expect(ctxMigrated.blocks[2].numbering?.value).toBe(9);
   });
 
   it('M3：selectBlocksForAiHierarchy 群組抽樣（>80筆）、信心加權回填與 restoreRuleRoles 還原 ruleLevel', () => {
@@ -2737,12 +2683,20 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     expect(hPlan.headingGroupMembers.size).toBeGreaterThan(0);
   });
 
-  it('Phase 2 分塊儲存：PDF 10 頁切塊、EPUB 按章切塊與輕量書架摘要', () => {
+  it('S2 兩層模型：deriveSummary 剝離 blocks/sentences 與重資產，保留書架欄位', () => {
     const base = parsePastedText('短文。', '測試');
-    // 短文維持原樣不剝離
-    expect(toDocumentSummary(base).blocks.length).toBe(base.blocks.length);
+    const summary = deriveSummary(base);
+    expect(summary).not.toHaveProperty('blocks');
+    expect(summary).not.toHaveProperty('sentences');
+    expect(summary.schemaVersion).toBe(1);
+    expect(summary.totalSentencesCount).toBe(base.sentences.length);
+    expect(summary.sentenceEstimatedSeconds).toEqual(
+      base.sentences.map((sent) => sent.estimatedSeconds),
+    );
+    expect(summary.completeness).toBe('complete');
+    expect(summary.title).toBe(base.title);
 
-    // PDF 15 頁 150 blocks
+    // 長文件（150 blocks）摘要同樣輕量，不再有儲存分塊
     const pdfBlocks = Array.from({ length: 150 }, (_, i) => ({
       id: `b-${i + 1}`,
       order: i,
@@ -2763,61 +2717,26 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       estimatedSeconds: 1,
     }));
     const pdfDoc = { ...base, sourceFormat: 'pdf' as const, blocks: pdfBlocks, sentences: pdfSentences };
-    const { metas, records } = splitDocumentIntoChunks(pdfDoc);
-    expect(metas.length).toBe(2);
-    expect(metas[0].label).toBe('第 1–10 頁');
-    expect(metas[1].label).toBe('第 11–15 頁');
-    expect(metas[0].sentenceStart).toBe(0);
-    expect(metas[1].sentenceStart).toBe(100);
-    expect(records.reduce((sum, r) => sum + r.sentences.length, 0)).toBe(150);
+    const pdfSummary = deriveSummary(pdfDoc);
+    expect(pdfSummary).not.toHaveProperty('blocks');
+    expect(pdfSummary.totalSentencesCount).toBe(150);
+    expect(pdfSummary.sentenceEstimatedSeconds).toHaveLength(150);
 
-    const summary = toDocumentSummary({ ...pdfDoc, chunks: metas });
-    expect(summary.blocks).toEqual([]);
-    expect(summary.sentences).toEqual([]);
-    expect(summary.totalSentencesCount).toBe(150);
-
-    // EPUB 3 章
-    const epubDoc = {
-      ...base,
-      sourceFormat: 'epub' as const,
-      blocks: [
-        { id: 'c1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '一', pageNumber: 1, skipped: false },
-        { id: 'c2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '二', pageNumber: 2, skipped: false },
-        { id: 'c3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '三', pageNumber: 3, skipped: false },
+    // 有 pending segment 時 completeness=partial，segments 中繼保留於摘要
+    const partial = deriveSummary({
+      ...pdfDoc,
+      segments: [
+        { index: 0, label: '第 1–100 頁', pageStart: 1, pageEnd: 100, parseStatus: 'parsed' as const, blockCount: 150, sentenceCount: 150, sentenceStart: 0 },
+        { index: 1, label: '第 101–105 頁', pageStart: 101, pageEnd: 105, parseStatus: 'pending' as const, blockCount: 0, sentenceCount: 0, sentenceStart: 150 },
       ],
-      sentences: [],
-    };
-    expect(splitDocumentIntoChunks(epubDoc).metas.map((m) => m.label)).toEqual([
-      '第 1 章',
-      '第 2 章',
-      '第 3 章',
-    ]);
-
-    // v2 未分塊長文（無 chunks 欄位）不應被 toDocumentSummary 剝離
-    expect(toDocumentSummary(pdfDoc).blocks.length).toBe(150);
-
-    // sheet_music repeatChorus 情境：重複副歌句（blockId 指回首段）須保留原播放順序
-    const chorusBlocks = Array.from({ length: 125 }, (_, i) => ({
-      id: `m-${i + 1}`,
-      order: i,
-      role: 'body' as const,
-      ruleRole: 'body' as const,
-      text: `樂段 ${i + 1}`,
-      skipped: false,
-    }));
-    const chorusSentences = [
-      { id: 'm-1-s0', blockId: 'm-1', index: 0, text: '副歌A', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
-      { id: 'm-70-s0', blockId: 'm-70', index: 1, text: '主歌二', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
-      { id: 'm-1-rep1-s0', blockId: 'm-1', index: 2, text: '副歌A', lang: 'zh' as const, role: 'body' as const, isBlockEnd: true, estimatedSeconds: 1 },
-    ];
-    const chorusDoc = { ...base, sourceFormat: 'txt' as const, blocks: chorusBlocks, sentences: chorusSentences };
-    const reassembled = splitDocumentIntoChunks(chorusDoc).records.flatMap((r) => r.sentences);
-    expect(reassembled.map((s) => s.id)).toEqual(['m-1-s0', 'm-70-s0', 'm-1-rep1-s0']);
+    });
+    expect(partial.completeness).toBe('partial');
+    expect(partial.segments?.map((seg) => seg.parseStatus)).toEqual(['parsed', 'pending']);
   });
 
   it('Phase 3 分段解析：PDF 固定 100 頁、EPUB 動態字數預算切段與 SHA-256 重傳核對', async () => {
-    // buildStagedChunkMetas (PDF 100 頁/段)
-    const pdfMetas = buildStagedChunkMetas('pdf', 208, { blockCount: 300, sentenceCount: 1900 });
+    // buildStagedSegmentMetas (PDF 100 頁/段)
+    const pdfMetas = buildStagedSegmentMetas('pdf', 208, { blockCount: 300, sentenceCount: 1900 });
     expect(pdfMetas.map((m) => [m.label, m.parseStatus])).toEqual([
       ['第 1–100 頁', 'parsed'],
       ['第 101–200 頁', 'pending'],
@@ -2832,7 +2751,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       { start: 6, end: 6 },
       { start: 7, end: 7 },
     ]);
-    const epubMetas = buildChunkMetasFromRanges('epub', epubRanges, { blockCount: 50, sentenceCount: 100 });
+    const epubMetas = buildSegmentMetasFromRanges('epub', epubRanges, { blockCount: 50, sentenceCount: 100 });
     expect(epubMetas.map((m) => m.label)).toEqual(['第 1–4 章', '第 5 章', '第 6 章', '第 7 章']);
 
     // 真實 105 頁 PDF 分段匯入（1–100、101–105）
@@ -2850,8 +2769,8 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     const file = new File([bytes], 'long-book.pdf', { type: 'application/pdf' });
     const doc = await parseLocalFile(file);
 
-    expect(doc.chunks?.length).toBe(2);
-    expect(doc.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'pending']);
+    expect(doc.segments?.length).toBe(2);
+    expect(doc.segments?.map((c) => c.parseStatus)).toEqual(['parsed', 'pending']);
     expect(doc.sourceSha256).toBe(await computeSha256Hex(bytes));
     expect(doc.sourceTotalUnits).toBe(105);
     expect(doc.blocks.every((b) => (b.pageNumber ?? 0) <= 100)).toBe(true);
@@ -2860,15 +2779,15 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     // 續載第 2 段（第 101–105 頁）：保留舊區塊 ID / 進度，新區塊前綴不撞 ID，句子 index 連續
     const withProgress = { ...doc, lastSentenceIndex: 2 };
     const cachedBuf = getCachedRawBuffer(doc.id)!;
-    const { doc: afterChunk1, newChunkRecord } = await loadPendingChunk(
+    const { doc: afterChunk1, segmentPayload } = await loadPendingSegment(
       withProgress,
       cachedBuf,
       1,
       'auto_per_sentence'
     );
     expect(afterChunk1.lastSentenceIndex).toBe(2);
-    expect(afterChunk1.chunks?.map((c) => c.parseStatus)).toEqual(['parsed', 'parsed']);
-    expect(newChunkRecord.blocks.every((b) => b.id.startsWith('c1-'))).toBe(true);
+    expect(afterChunk1.segments?.map((c) => c.parseStatus)).toEqual(['parsed', 'parsed']);
+    expect(segmentPayload.blocks.every((b) => b.id.startsWith('c1-'))).toBe(true);
     expect(new Set(afterChunk1.blocks.map((b) => b.id)).size).toBe(afterChunk1.blocks.length);
     expect(afterChunk1.sentences.map((s) => s.index)).toEqual(
       afterChunk1.sentences.map((_, i) => i)

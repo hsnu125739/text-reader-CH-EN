@@ -15,12 +15,16 @@ import {
   type BlockRole,
   type DocCategory,
   type DocumentRecord,
-  type LexiconEntry,
   type QuotaStatus,
   type SentenceItem,
   type TextBlock,
-  type UserSettings,
 } from '@reader/shared';
+import {
+  type UserSettings,
+} from '../types/settings';
+import {
+  type LexiconEntry,
+} from '../types/storage';
 import {
   BLOCK_FLAG_LABELS,
   getBlockFlagGroup,
@@ -505,11 +509,11 @@ export function ReaderView({
     script !== null && remainingChars !== null && script.totalBillableChars > remainingChars;
 
   const pendingChunks = useMemo(
-    () => (doc.chunks ?? []).filter((c) => c.parseStatus === 'pending'),
-    [doc.chunks],
+    () => (doc.segments ?? []).filter((c) => c.parseStatus === 'pending'),
+    [doc.segments],
   );
   const nextPendingChunk = pendingChunks[0] ?? null;
-  const parsedChunkCount = (doc.chunks?.length ?? 0) - pendingChunks.length;
+  const parsedChunkCount = (doc.segments?.length ?? 0) - pendingChunks.length;
 
   // 偵測視窗捲動靠近底部（距底部 800px 內）以驅動三層自動續載
   useEffect(() => {
@@ -1867,7 +1871,7 @@ export function ReaderView({
                 <span className="field-hint" style={{ margin: 0 }}>
                   {chunkBusy
                     ? `正在自動載入下一段（${nextPendingChunk.label}）…`
-                    : `已載入 ${parsedChunkCount} / ${doc.chunks?.length ?? 0} 段・捲動或朗讀到底將自動載入`}
+                    : `已載入 ${parsedChunkCount} / ${doc.segments?.length ?? 0} 段・捲動或朗讀到底將自動載入`}
                   {!saveSourceLocally
                     ? '・未保存原始檔，重開頁面後需重新上傳同一檔案才能載入後續內容'
                     : ''}

@@ -1,11 +1,13 @@
 import type {
   BlockRole,
   DocCategory,
-  MixedLangMode,
   SentenceItem,
   SentenceLang,
   TextBlock,
 } from '@reader/shared';
+import type {
+  MixedLangMode,
+} from '../types/settings';
 import { cleanTextForSpeech, isDecorativeSeparator } from './cleaner';
 import { annotateText, isBlockIncludedByPolicy, type RolePolicyAction, type Span } from './speech';
 

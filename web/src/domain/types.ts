@@ -20,7 +20,7 @@ import type { BlockLayoutHint } from '../core/structure/numbering';
  * 階段型別（S1 凍結，架構書 v2 §4.1）：每階段具名型別，不變量進型別而非註解。
  * Raw 無 role/level/flags/anchor；Structured 已套規則與結構；Final 具 anchor/flags。
  * 現有 parser 產出 TextBlock 形狀，於 adapter 邊界轉換為 ExtractResult，
- * finalize 判 kind 而非格式名。持久化形狀仍為 DocumentRecord（S2 新 schema 再收緊）。
+ * finalize 判 kind 而非格式名。持久化形狀為兩層模型（S2：DocumentSummary／FullDocument）。
  */
 
 export interface RawBlock {
@@ -102,15 +102,33 @@ export interface Degradation {
   message: string;
 }
 
-/** 書架摘要（S2 兩層模型型別先行：不含 blocks/sentences） */
-export type DocumentSummary = Omit<DocumentRecord, 'blocks' | 'sentences'> & {
+/**
+ * 書架摘要（S2 兩層模型 Q-07：summaries store，書架只讀此層）。
+ * 不含 blocks/sentences 與重資產（overrides/glyph 建議/AI 快取/快照/樣式狀態/指紋，
+ * 皆只存完整文件層）；摘要由完整文件衍生、同交易寫入（adapters/db deriveSummary）。
+ * 型別與 store 邊界分離，摘要覆寫完整文件在編譯期不可能（舊防覆寫 throw 已刪）。
+ */
+export type DocumentSummary = Omit<
+  DocumentRecord,
+  | 'blocks'
+  | 'sentences'
+  | 'previousSnapshot'
+  | 'overrides'
+  | 'unmatchedOverrides'
+  | 'glyphMap'
+  | 'glyphSuggestions'
+  | 'aiPreviewCache'
+  | 'styleState'
+  | 'fingerprintSignature'
+> & {
+  /** 儲存形狀版本（S2 從 1 重起） */
+  schemaVersion: number;
   totalSentencesCount: number;
+  /** 每句估計秒數（輕量，供書架剩餘時間精確計算，不載 sentences） */
+  sentenceEstimatedSeconds: number[];
+  /** 分段解析完整度（有 pending segment 為 partial） */
+  completeness: 'complete' | 'partial';
 };
 
-/** 完整文件（開書才載入） */
+/** 完整文件（documents store，開書才載入） */
 export type FullDocument = DocumentRecord;
-
-export function toDocumentSummary(doc: DocumentRecord): DocumentSummary {
-  const { blocks: _blocks, sentences, ...rest } = doc;
-  return { ...rest, totalSentencesCount: doc.totalSentencesCount ?? sentences.length };
-}

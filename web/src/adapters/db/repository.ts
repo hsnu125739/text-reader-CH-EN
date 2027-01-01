@@ -1,0 +1,525 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type {
+  ProgressAnchor,
+  TemplateFingerprintRecord,
+} from '@reader/shared';
+import type { DocumentSummary, FullDocument } from '../../domain/types';
+import { resolveProgressAnchor } from '../../domain/progress-anchor';
+import type { UserSettings } from '../../types/settings';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type AudioCacheEntry,
+  type LexiconEntry,
+  type SourceBlobRecord,
+  type TombstoneRecord,
+} from '../../types/storage';
+import { classifyStorageError, StorageError } from './errors';
+import {
+  deriveSummary,
+  fillSettingsDefaults,
+  validateAudioEntry,
+  validateFullDocument,
+  validateLexiconEntry,
+  validateSettings,
+  validateSource,
+  validateSummary,
+  validateTemplate,
+  validateTombstone,
+} from './schema';
+
+/**
+ * adapters/db repository（S2 新儲存層，架構書 v2 §9）：
+ * 八 store 兩層模型——summaries（書架只讀）＋documents（開書載入）同交易寫入，
+ * sources／audioCache／settings／templates／lexicon／tombstones。
+ * 乾淨重設（Q-14/D-06）：新 DB 名稱＋schemaVersion 1，舊 reader-db 不遷移、不雙讀雙寫。
+ * 刪除寫 tombstone 長期保留（C-166/D-07）；背景寫入查 tombstone，命中丟棄不復活。
+ * audioCache LRU 以複合索引 key cursor 只讀 metadata（lastAccessedAt+byteLength），
+ * 不全表載入 Blob（P24）。所有錯誤經 classifyStorageError 分類。
+ */
+
+interface ReaderDB extends DBSchema {
+  summaries: { key: string; value: DocumentSummary };
+  documents: { key: string; value: FullDocument };
+  sources: {
+    key: string;
+    value: SourceBlobRecord;
+    indexes: { 'by-documentId': string };
+  };
+  audioCache: {
+    key: string;
+    value: AudioCacheEntry;
+    indexes: {
+      // 複合索引：key cursor 的 key 即 [lastAccessedAt, byteLength] metadata，免載 Blob
+      'by-lastAccessedAt': [number, number];
+      'by-documentId': string;
+    };
+  };
+  settings: { key: 'user'; value: UserSettings };
+  templates: { key: string; value: TemplateFingerprintRecord };
+  lexicon: { key: string; value: LexiconEntry };
+  tombstones: { key: string; value: TombstoneRecord };
+}
+
+export const DB_NAME = 'text-reader-db';
+
+let dbPromise: Promise<IDBPDatabase<ReaderDB>> | null = null;
+
+function getDb(): Promise<IDBPDatabase<ReaderDB>> {
+  if (!dbPromise) {
+    dbPromise = openDB<ReaderDB>(DB_NAME, CURRENT_SCHEMA_VERSION, {
+      upgrade(db) {
+        db.createObjectStore('summaries', { keyPath: 'id' });
+        db.createObjectStore('documents', { keyPath: 'id' });
+        const sources = db.createObjectStore('sources', { keyPath: 'id' });
+        sources.createIndex('by-documentId', 'documentId');
+        const cache = db.createObjectStore('audioCache', { keyPath: 'key' });
+        cache.createIndex('by-lastAccessedAt', ['lastAccessedAt', 'byteLength']);
+        cache.createIndex('by-documentId', 'documentId');
+        db.createObjectStore('settings');
+        db.createObjectStore('templates', { keyPath: 'id' });
+        db.createObjectStore('lexicon', { keyPath: 'id' });
+        db.createObjectStore('tombstones', { keyPath: 'documentId' });
+      },
+    }).catch((err: unknown) => {
+      dbPromise = null;
+      throw new StorageError(
+        'open_failed',
+        classifyStorageError(err).message,
+        err,
+      );
+    });
+  }
+  return dbPromise;
+}
+
+/** 多 store 交易原子性：任一步驟失敗（含同步 clone 錯誤）明確 abort，整筆 rollback */
+async function withTx<T>(
+  tx: { done: Promise<void>; abort: () => void },
+  op: () => Promise<T>,
+): Promise<T> {
+  try {
+    const result = await op();
+    await tx.done;
+    return result;
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      // 交易可能已完成/中止，忽略
+    }
+    await tx.done.catch(() => undefined);
+    throw err;
+  }
+}
+
+/** 統一錯誤邊界：所有 repository 操作失敗皆分類為 StorageError */
+async function guard<T>(op: () => Promise<T>): Promise<T> {
+  try {
+    return await op();
+  } catch (err) {
+    throw classifyStorageError(err);
+  }
+}
+
+// ── 文件兩層 ────────────────────────────────────────────────────────────────
+
+/** 書架只讀摘要層（不載 blocks/sentences），依更新時間新到舊 */
+export async function listSummaries(): Promise<DocumentSummary[]> {
+  return guard(async () => {
+    const db = await getDb();
+    const raw = await db.getAll('summaries');
+    return raw
+      .map((item) => validateSummary(item))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  });
+}
+
+/**
+ * 開書載完整文件；進度以摘要層語意錨點為權威恢復 index（C-165）。
+ * 已刪除（tombstone）或不存在回傳 undefined。
+ */
+export async function getDocument(id: string): Promise<FullDocument | undefined> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(['documents', 'summaries', 'tombstones'], 'readonly');
+    const [rawDoc, rawSummary, tombstone] = await Promise.all([
+      tx.objectStore('documents').get(id),
+      tx.objectStore('summaries').get(id),
+      tx.objectStore('tombstones').get(id),
+    ]);
+    await tx.done;
+    if (tombstone || !rawDoc) return undefined;
+    const doc = validateFullDocument(rawDoc);
+    const summary = rawSummary ? validateSummary(rawSummary) : undefined;
+    const anchor = summary?.progressAnchor ?? doc.progressAnchor;
+    const index = resolveProgressAnchor(
+      doc,
+      anchor,
+      summary?.lastSentenceIndex ?? doc.lastSentenceIndex,
+    );
+    return {
+      ...doc,
+      lastSentenceIndex: index,
+      ...(anchor ? { progressAnchor: anchor } : {}),
+    };
+  });
+}
+
+/**
+ * 摘要衍生＋完整文件同交易寫入（原子：任一失敗整筆 rollback）。
+ * 文件已刪除（tombstone 命中）時丟棄背景寫入並回傳 false，不復活（C-166）。
+ */
+export async function saveDocument(doc: FullDocument): Promise<boolean> {
+  return guard(async () => {
+    const db = await getDb();
+    const summary = deriveSummary(doc);
+    const tx = db.transaction(['summaries', 'documents', 'tombstones'], 'readwrite');
+    return withTx(tx, async () => {
+      const tombstone = await tx.objectStore('tombstones').get(doc.id);
+      if (tombstone) return false;
+      await tx.objectStore('summaries').put(summary);
+      await tx.objectStore('documents').put(doc);
+      return true;
+    });
+  });
+}
+
+/**
+ * 進度只寫摘要層（語意錨點＋index 快取，C-165），不觸碰完整文件。
+ * 摘要不存在或已刪除時 no-op（背景寫入不復活）。
+ */
+export async function updateDocumentProgress(
+  id: string,
+  anchor: ProgressAnchor | undefined,
+  lastSentenceIndex: number,
+): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(['summaries', 'tombstones'], 'readwrite');
+    return withTx(tx, async () => {
+    const tombstone = await tx.objectStore('tombstones').get(id);
+    if (!tombstone) {
+      const summary = await tx.objectStore('summaries').get(id);
+      if (summary) {
+        const next: DocumentSummary = {
+          ...validateSummary(summary),
+          lastSentenceIndex,
+          updatedAt: new Date().toISOString(),
+        };
+        if (anchor) next.progressAnchor = anchor;
+        else delete next.progressAnchor;
+        await tx.objectStore('summaries').put(next);
+      }
+    }
+    });
+  });
+}
+
+/**
+ * 刪除級聯單交易：摘要／完整文件／原始檔／音訊全刪＋寫 tombstone（長期保留 D-07）。
+ * 不刪 templates／lexicon／settings（既有能力 C-146）。
+ */
+export async function deleteDocument(id: string): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(
+      ['summaries', 'documents', 'sources', 'audioCache', 'tombstones'],
+      'readwrite',
+    );
+    return withTx(tx, async () => {
+    await tx.objectStore('tombstones').put({ documentId: id, deletedAt: Date.now() });
+    await tx.objectStore('summaries').delete(id);
+    await tx.objectStore('documents').delete(id);
+    for (const storeName of ['sources', 'audioCache'] as const) {
+      const index = tx.objectStore(storeName).index('by-documentId');
+      let cursor = await index.openCursor(IDBKeyRange.only(id));
+      while (cursor) {
+        await cursor.delete();
+        cursor = await cursor.continue();
+      }
+    }
+    });
+  });
+}
+
+export async function isTombstoned(documentId: string): Promise<boolean> {
+  return guard(async () => {
+    const db = await getDb();
+    const raw = await db.get('tombstones', documentId);
+    if (raw) validateTombstone(raw);
+    return Boolean(raw);
+  });
+}
+
+// ── 原始檔 sources ──────────────────────────────────────────────────────────
+
+/** 已刪除文件不接受原始檔背景寫入（回傳 false） */
+export async function saveSource(record: SourceBlobRecord): Promise<boolean> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(['sources', 'tombstones'], 'readwrite');
+    return withTx(tx, async () => {
+      const tombstone = await tx.objectStore('tombstones').get(record.documentId);
+      if (tombstone) return false;
+      await tx.objectStore('sources').put(record);
+      return true;
+    });
+  });
+}
+
+export async function getSource(id: string): Promise<SourceBlobRecord | undefined> {
+  return guard(async () => {
+    const db = await getDb();
+    const raw = await db.get('sources', id);
+    return raw ? validateSource(raw) : undefined;
+  });
+}
+
+export async function getSourceByDocumentId(
+  documentId: string,
+): Promise<SourceBlobRecord | undefined> {
+  return guard(async () => {
+    const db = await getDb();
+    const raw = await db.getFromIndex('sources', 'by-documentId', documentId);
+    return raw ? validateSource(raw) : undefined;
+  });
+}
+
+export async function deleteSourceByDocumentId(documentId: string): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction('sources', 'readwrite');
+    const index = tx.store.index('by-documentId');
+    let cursor = await index.openCursor(IDBKeyRange.only(documentId));
+    while (cursor) {
+      await cursor.delete();
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+  });
+}
+
+export async function getSourcesUsage(): Promise<{ bytes: number; count: number }> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction('sources', 'readonly');
+    let bytes = 0;
+    let count = 0;
+    let cursor = await tx.store.openCursor();
+    while (cursor) {
+      bytes += validateSource(cursor.value).byteLength;
+      count += 1;
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+    return { bytes, count };
+  });
+}
+
+/** 清除全部原始檔，並於同一交易移除兩層的 sourceId（不誤覆寫內容） */
+export async function clearAllSources(): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(['sources', 'summaries', 'documents'], 'readwrite');
+    return withTx(tx, async () => {
+    await tx.objectStore('sources').clear();
+    for (const storeName of ['summaries', 'documents'] as const) {
+      let cursor = await tx.objectStore(storeName).openCursor();
+      while (cursor) {
+        if (cursor.value.sourceId) {
+          const next = { ...cursor.value };
+          delete next.sourceId;
+          await cursor.update(next);
+        }
+        cursor = await cursor.continue();
+      }
+    }
+    });
+  });
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || typeof navigator.storage?.persist !== 'function') {
+    return false;
+  }
+  try {
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
+}
+
+// ── 範本 templates／詞典 lexicon ────────────────────────────────────────────
+
+export async function listTemplates(): Promise<TemplateFingerprintRecord[]> {
+  return guard(async () => {
+    const db = await getDb();
+    const items = await db.getAll('templates');
+    return items
+      .map((item) => validateTemplate(item))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  });
+}
+
+export async function saveTemplate(record: TemplateFingerprintRecord): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.put('templates', record);
+  });
+}
+
+export async function deleteTemplate(id: string): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.delete('templates', id);
+  });
+}
+
+export async function clearTemplates(): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.clear('templates');
+  });
+}
+
+export async function listLexicon(): Promise<LexiconEntry[]> {
+  return guard(async () => {
+    const db = await getDb();
+    const items = await db.getAll('lexicon');
+    return items.map((item) => validateLexiconEntry(item));
+  });
+}
+
+export async function saveLexiconEntry(entry: LexiconEntry): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.put('lexicon', entry);
+  });
+}
+
+export async function deleteLexiconEntry(id: string): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.delete('lexicon', id);
+  });
+}
+
+export async function clearLexicon(): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.clear('lexicon');
+  });
+}
+
+// ── 音訊快取 audioCache（cursor metadata LRU） ──────────────────────────────
+
+export async function getAudio(key: string): Promise<AudioCacheEntry | undefined> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction('audioCache', 'readwrite');
+    const raw = await tx.store.get(key);
+    if (!raw) {
+      await tx.done;
+      return undefined;
+    }
+    const entry = validateAudioEntry(raw);
+    entry.lastAccessedAt = Date.now();
+    await tx.store.put(entry);
+    await tx.done;
+    return entry;
+  });
+}
+
+/**
+ * 寫入音訊並以 LRU 淘汰至 limitBytes：key cursor 走複合索引，
+ * 只讀 [lastAccessedAt, byteLength] metadata 與主鍵，不載入任何 Blob。
+ * 已刪除文件丟棄寫入（回傳 false，不復活）。剛寫入者除非為唯一一筆不淘汰（既有語意）。
+ */
+export async function putAudio(entry: AudioCacheEntry, limitBytes: number): Promise<boolean> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction(['audioCache', 'tombstones'], 'readwrite');
+    return withTx(tx, async () => {
+    const tombstone = await tx.objectStore('tombstones').get(entry.documentId);
+    if (tombstone) return false;
+    const store = tx.objectStore('audioCache');
+    await store.put(entry);
+
+    const metas: Array<{ key: string; byteLength: number }> = [];
+    let cursor = await store.index('by-lastAccessedAt').openKeyCursor();
+    while (cursor) {
+      metas.push({ key: cursor.primaryKey, byteLength: cursor.key[1] });
+      cursor = await cursor.continue();
+    }
+    let totalBytes = metas.reduce((sum, item) => sum + item.byteLength, 0);
+    for (const item of metas) {
+      if (totalBytes <= limitBytes) break;
+      if (item.key === entry.key && metas.length > 1) continue;
+      await store.delete(item.key);
+      totalBytes -= item.byteLength;
+    }
+    return true;
+    });
+  });
+}
+
+export async function getCacheUsage(): Promise<{ bytes: number; count: number }> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction('audioCache', 'readonly');
+    let bytes = 0;
+    let count = 0;
+    let cursor = await tx.store.index('by-lastAccessedAt').openKeyCursor();
+    while (cursor) {
+      bytes += cursor.key[1];
+      count += 1;
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+    return { bytes, count };
+  });
+}
+
+export async function clearAudioCache(): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.clear('audioCache');
+  });
+}
+
+export async function getCachedDocumentIds(): Promise<Set<string>> {
+  return guard(async () => {
+    const db = await getDb();
+    const ids = new Set<string>();
+    const tx = db.transaction('audioCache', 'readonly');
+    let cursor = await tx.store.index('by-documentId').openKeyCursor();
+    while (cursor) {
+      ids.add(cursor.key);
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+    return ids;
+  });
+}
+
+// ── 設定 settings（只補缺省，Q-19） ─────────────────────────────────────────
+
+export async function getSettings(): Promise<UserSettings> {
+  return guard(async () => {
+    const db = await getDb();
+    const raw = await db.get('settings', 'user');
+    const filled = fillSettingsDefaults(raw ? validateSettings(raw) : undefined);
+    // 補齊後與已存形狀不同（缺欄位或版號舊）才寫回；已存值永不覆蓋
+    if (raw && JSON.stringify(raw) !== JSON.stringify(filled)) {
+      await db.put('settings', filled, 'user');
+    }
+    return filled;
+  });
+}
+
+export async function saveSettings(settings: UserSettings): Promise<void> {
+  return guard(async () => {
+    const db = await getDb();
+    await db.put('settings', settings, 'user');
+  });
+}

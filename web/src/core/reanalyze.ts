@@ -3,12 +3,16 @@ import {
   type BlockOverride,
   type DocCategory,
   type DocumentRecord,
-  type MixedLangMode,
-  type SourceBlobRecord,
   type SourceFormat,
   type TextBlock,
   type UnmatchedOverride,
 } from '@reader/shared';
+import {
+  type MixedLangMode,
+} from '../types/settings';
+import {
+  type SourceBlobRecord,
+} from '../types/storage';
 import {
   assignBlockAnchors,
   parseFetchedHtml,

@@ -1,15 +1,19 @@
 import { useState } from 'react';
 import {
-  DEFAULT_SETTINGS,
   DOC_CATEGORY_LABELS,
   TIER_FREE_CHARS,
   TIER_HARD_LIMITS,
-  type LexiconEntry,
   type QuotaStatus,
   type TemplateFingerprintRecord,
-  type UserSettings,
   type VoiceTier,
 } from '@reader/shared';
+import {
+  DEFAULT_SETTINGS,
+  type UserSettings,
+} from '../types/settings';
+import {
+  type LexiconEntry,
+} from '../types/storage';
 import type { VoiceOption } from '../api/client';
 import {
   BUILTIN_LEXICON,

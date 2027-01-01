@@ -9,13 +9,15 @@ import {
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type {
+import {
   BlockRole,
   DocCategory,
   DocumentRecord,
   FeatureId,
-  MixedLangMode,
 } from '@reader/shared';
+import {
+  MixedLangMode,
+} from '../../src/types/settings';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parseFetchedHtml, parseLocalFile } from '../../src/core/pipeline';
 import {
