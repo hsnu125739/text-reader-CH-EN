@@ -1,4 +1,5 @@
 {
+  "version": 2,
   "blockCount": 7,
   "roleCounts": {
     "body": 3,
@@ -17,5 +18,167 @@
     "f1eb9884e42efb29f82f26ea5eca06ad57e1a25c49b841810c36a2203da48b31",
     "fcb35fccb6eda345cb797e2797d2ba023f54aeb441af2c0102816f895986f4dc",
     "81db03f33377ea8d6fc63cfe4c56518ec226ac7857dd32aa84e56f301741913c"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "13be349c7407fa8a89f584c707df02b6c742d101858df2a5e89ef63dd6422fc6",
+      "textPreview": "深層閱讀與語音輔助筆記"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "d0ea64adc994eba463ff23bca9b15861366dff260624ec57a85130f0e66c19ed",
+      "textPreview": "在資訊密集的環境裡，透過清楚的排版與語音朗讀搭配，可以讓長時間閱讀更加平穩專注，並降低視覺疲勞。…"
+    },
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "a0c9b01d8c35272c553de18926a42088510892fdb29c6b6607d33f0e5b92c069",
+      "textPreview": "排版與節奏"
+    },
+    {
+      "role": "quote",
+      "skipped": false,
+      "textHash": "0a0a6aea089fbaefc4cedbf533b8e84a8f092ec3455fbe1ce09a40d2ab60e4b1",
+      "textPreview": "好的閱讀工具應當安靜退到內容之後，只留下清楚的句子與呼吸感。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "fffda6860685e6c427f643d6e0676757ed1d6f84c8fce20df4a4c75d7706d5ac",
+      "textPreview": "當系統能區分標題、引言與一般正文時，聆聽者即使不盯著螢幕，也能憑藉語速與停頓變化掌握文章架構，更…"
+    },
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "3a2f1a0dc4174f683012f4ae8d3b1b871b7347ec55f682ac0aeba73c417bfb47",
+      "textPreview": "隱私與離線能力"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "2991485b9a38e2e57d9f4dab8d7d2af5d58c6372c01677fa13940731e8e884ed",
+      "textPreview": "所有文件都在瀏覽器端完成解析與分句，使用者不必將個人資料上傳至遠端伺服器。搭配快取機制後，重複收…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "13be349c7407fa8a89f584c707df02b6c742d101858df2a5e89ef63dd6422fc6",
+      "textPreview": "深層閱讀與語音輔助筆記"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "95f130f2e6bd9cf305a41e836fcf35a5816103d9425313a23bda83f6e8b7b44a",
+      "textPreview": "在資訊密集的環境裡，透過清楚的排版與語音朗讀搭配，可以讓長時間閱讀更加平穩專注，並降低視覺疲勞。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "fa816692f8863d1f589044f833ba090ff509349cc45c246060e9247de8e54361",
+      "textPreview": "本文說明如何以本地端解析維持資料隱私，同時保留文章的標題層級與段落節奏。"
+    },
+    {
+      "block": 2,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "a0c9b01d8c35272c553de18926a42088510892fdb29c6b6607d33f0e5b92c069",
+      "textPreview": "排版與節奏"
+    },
+    {
+      "block": 3,
+      "role": "quote",
+      "lang": "zh",
+      "textHash": "0a0a6aea089fbaefc4cedbf533b8e84a8f092ec3455fbe1ce09a40d2ab60e4b1",
+      "textPreview": "好的閱讀工具應當安靜退到內容之後，只留下清楚的句子與呼吸感。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "fffda6860685e6c427f643d6e0676757ed1d6f84c8fce20df4a4c75d7706d5ac",
+      "textPreview": "當系統能區分標題、引言與一般正文時，聆聽者即使不盯著螢幕，也能憑藉語速與停頓變化掌握文章架構，更容易吸收長篇內容。"
+    },
+    {
+      "block": 5,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "3a2f1a0dc4174f683012f4ae8d3b1b871b7347ec55f682ac0aeba73c417bfb47",
+      "textPreview": "隱私與離線能力"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "695c216c929ade9c1a2b46fc17fe036de29b573ff990705c2df59c42ab045c49",
+      "textPreview": "所有文件都在瀏覽器端完成解析與分句，使用者不必將個人資料上傳至遠端伺服器。"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "ea875cd96166c5867831b78f6ddefc6bf3792b4e3bbff223665ad0a31e873e32",
+      "textPreview": "搭配快取機制後，重複收聽同一篇文章也不會再次消耗語音合成額度。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "b2f202b55525a8f1149fd14aa43a103a656b7782e657a44590c735f6ded6acbb",
+      "chars": 111,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">深層閱讀與語音輔助筆記</prosod…"
+    },
+    {
+      "hash": "13d440f9d641270cad4b7c5f8347d464f735522f068b6ad3a956af10157dcec1",
+      "chars": 63,
+      "preview": "<speak>在資訊密集的環境裡，透過清楚的排版與語音朗讀搭配，可以讓長時間閱讀更加平穩專注，並降低視覺疲勞。</speak>"
+    },
+    {
+      "hash": "15371aaa96f836137c88b4dd75c885bd0ad32cfbb4633f2e5009ee46fa3be320",
+      "chars": 72,
+      "preview": "<speak>本文說明如何以本地端解析維持資料隱私，同時保留文章的標題層級與段落節奏。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "9f69b4de37a338ed593edfc01e30f5e3857ab11a562c6eaf69eeed35a34bb418",
+      "chars": 105,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">排版與節奏</prosody><bre…"
+    },
+    {
+      "hash": "a66b0fcfd295151c91e8bd4e3efa129370fd4dc39866ecd5d729469f735d354f",
+      "chars": 117,
+      "preview": "<speak><break time=\"220ms\"/><prosody rate=\"94%\">好的閱讀工具應當安靜退到內容之後，只留下清楚的句子與呼吸感。</…"
+    },
+    {
+      "hash": "e6066e37c39e8aa23c3cc18536b95743391e83dae898f4dfde261c9c6e0b1612",
+      "chars": 93,
+      "preview": "<speak>當系統能區分標題、引言與一般正文時，聆聽者即使不盯著螢幕，也能憑藉語速與停頓變化掌握文章架構，更容易吸收長篇內容。<break time=\"320…"
+    },
+    {
+      "hash": "f1eb9884e42efb29f82f26ea5eca06ad57e1a25c49b841810c36a2203da48b31",
+      "chars": 107,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">隱私與離線能力</prosody><b…"
+    },
+    {
+      "hash": "fcb35fccb6eda345cb797e2797d2ba023f54aeb441af2c0102816f895986f4dc",
+      "chars": 52,
+      "preview": "<speak>所有文件都在瀏覽器端完成解析與分句，使用者不必將個人資料上傳至遠端伺服器。</speak>"
+    },
+    {
+      "hash": "81db03f33377ea8d6fc63cfe4c56518ec226ac7857dd32aa84e56f301741913c",
+      "chars": 67,
+      "preview": "<speak>搭配快取機制後，重複收聽同一篇文章也不會再次消耗語音合成額度。<break time=\"320ms\"/></speak>"
+    }
   ]
 }

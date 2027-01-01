@@ -111,7 +111,9 @@ const INITIAL_PLAYER_STATE: PlayerState = {
 export function App() {
   const [unlocked, setUnlocked] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
+  const [initState, setInitState] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [initError, setInitError] = useState<string | null>(null);
+  const [initRetryCount, setInitRetryCount] = useState(0);
 
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
@@ -227,45 +229,53 @@ export function App() {
   // Initialize IndexedDB & check existing passcode
   useEffect(() => {
     let alive = true;
+    setInitState('loading');
+    setInitError(null);
     (async () => {
-      const [loadedSettings, loadedDocs, loadedTemplates, loadedLexicon] = await Promise.all([
-        getSettings(),
-        listDocuments(),
-        listTemplates(),
-        listLexicon(),
-      ]);
-      if (!alive) return;
-      setSettings(loadedSettings);
-      setDocs(loadedDocs);
-      setTemplates(loadedTemplates);
-      setLexicon(loadedLexicon);
-      await refreshCacheStats();
+      try {
+        const [loadedSettings, loadedDocs, loadedTemplates, loadedLexicon] = await Promise.all([
+          getSettings(),
+          listDocuments(),
+          listTemplates(),
+          listLexicon(),
+        ]);
+        if (!alive) return;
+        setSettings(loadedSettings);
+        setDocs(loadedDocs);
+        setTemplates(loadedTemplates);
+        setLexicon(loadedLexicon);
+        await refreshCacheStats();
 
-      const stored = getStoredPasscode();
-      if (stored) {
-        try {
-          const [q] = await Promise.all([getQuota(), refreshVoices()]);
-          if (!alive) return;
-          setQuota(q);
-          setUnlocked(true);
-        } catch (err) {
-          if (!alive) return;
-          if (err instanceof ApiClientError && err.code === 'UNAUTHORIZED') {
-            clearStoredPasscode();
-            setUnlocked(false);
-          } else {
-            // Allow offline access to locally cached documents if backend is unreachable
+        const stored = getStoredPasscode();
+        if (stored) {
+          try {
+            const [q] = await Promise.all([getQuota(), refreshVoices()]);
+            if (!alive) return;
+            setQuota(q);
             setUnlocked(true);
-            setQuotaError('目前無法連線至後端服務，仍可離線瀏覽已快取內容。');
+          } catch (err) {
+            if (!alive) return;
+            if (err instanceof ApiClientError && err.code === 'UNAUTHORIZED') {
+              clearStoredPasscode();
+              setUnlocked(false);
+            } else {
+              // Allow offline access to locally cached documents if backend is unreachable
+              setUnlocked(true);
+              setQuotaError('目前無法連線至後端服務，仍可離線瀏覽已快取內容。');
+            }
           }
         }
+        if (alive) setInitState('ready');
+      } catch (err) {
+        if (!alive) return;
+        setInitError(err instanceof Error ? err.message : '初始化失敗，請重試。');
+        setInitState('error');
       }
-      setReady(true);
     })();
     return () => {
       alive = false;
     };
-  }, [refreshCacheStats, refreshVoices]);
+  }, [refreshCacheStats, refreshVoices, initRetryCount]);
 
   // Create player instance once
   useEffect(() => {
@@ -1138,8 +1148,41 @@ export function App() {
     playerRef.current?.setSleepTimer(mode);
   };
 
-  if (!ready) {
-    return null;
+  if (initState === 'loading') {
+    return (
+      <main className="app-status-page">
+        <section className="app-status-card" role="status" aria-live="polite">
+          <h1 className="app-status-title">文字朗讀器</h1>
+          <p className="field-hint">正在載入本機書架…</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (initState === 'error') {
+    return (
+      <main className="app-status-page">
+        <section className="app-status-card" role="alert" aria-labelledby="init-error-title">
+          <h1 id="init-error-title" className="app-status-title">初始化失敗</h1>
+          <p className="field-hint">
+            無法讀取本機資料（IndexedDB），書架內容未被刪除。請重試；若持續發生，請確認瀏覽器未封鎖本機儲存後重新載入。
+          </p>
+          {initError && <p className="app-status-detail">{initError}</p>}
+          <div className="app-status-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setInitRetryCount((n) => n + 1)}
+            >
+              重試
+            </button>
+            <button type="button" className="btn" onClick={() => window.location.reload()}>
+              重新載入
+            </button>
+          </div>
+        </section>
+      </main>
+    );
   }
 
   if (!unlocked) {

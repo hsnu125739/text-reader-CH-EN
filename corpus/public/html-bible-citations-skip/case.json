@@ -1,0 +1,30 @@
+{
+  "category": "bible_outline",
+  "expect": {
+    "category": "bible_outline",
+    "features": [
+      "bible_refs"
+    ],
+    "mustNotSpeak": [
+      "羅馬書八章28節",
+      "詩篇二三篇1節",
+      "約翰福音十五章5節",
+      "（羅八28）"
+    ],
+    "roles": [
+      {
+        "role": "heading",
+        "startsWith": "晨興餧養筆記"
+      }
+    ],
+    "spoken": [
+      "萬事都互相效力，叫愛神的人得益處",
+      "耶和華是我的牧者，我必不至缺乏"
+    ]
+  },
+  "id": "html-bible-citations-skip",
+  "license": "synthetic",
+  "skipBibleCitations": true,
+  "sourceFormat": "url",
+  "sourceRef": "https://example.com/corpus/html-bible-citations"
+}

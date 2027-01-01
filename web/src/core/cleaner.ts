@@ -225,7 +225,7 @@ const COPYRIGHT_LINE_RE = /^(?:©\s*\d{4}|Copyright\b)/i;
 
 /** 短圖表說明行（圖1：…、表 2.1 …、Figure 3: …、Fig. 1 …、Table 2 …） */
 const CAPTION_LINE_RE =
-  /^(?:圖|表|附圖|附表|Figure|Fig\.?|Table)\s*[一二三四五六七八九十\d]+(?:[.\-]\d+)?(?:\s*[:：.\s]\s*\S|\s*$)/i;
+  /^(?:圖|表|附圖|附表|Figure|Fig\.?|Table)\s*[一二三四五六七八九十\d]+(?:[.-]\d+)?(?:\s*[:：.\s]\s*\S|\s*$)/i;
 
 /** 歌譜作者與中繼資訊行（詞：…、曲：…、調：… 等） */
 const SHEET_MUSIC_META_RE = /^(?:詞|曲|詞曲|作詞|作曲|編曲|譯詞|原曲|調)\s*[:：]/;

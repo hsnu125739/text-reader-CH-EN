@@ -153,6 +153,45 @@ dialog.app-dialog--drawer-right {
   flex: 1;
 }
 
+/* App status (loading / init error / error boundary) */
+.app-status-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+}
+
+.app-status-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.app-status-title {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.app-status-detail {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.app-status-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;

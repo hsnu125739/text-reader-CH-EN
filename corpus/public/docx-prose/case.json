@@ -1,0 +1,30 @@
+{
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      {
+        "role": "heading",
+        "startsWith": "社區讀書會年度回顧"
+      },
+      {
+        "role": "heading",
+        "startsWith": "最受歡迎的三本書"
+      },
+      {
+        "role": "quote",
+        "startsWith": "閱讀不是逃避生活"
+      },
+      {
+        "role": "body",
+        "startsWith": "明年我們計畫加入朗讀分享環節"
+      }
+    ],
+    "spoken": [
+      "社區讀書會年度回顧",
+      "邀請社區長輩一同參與"
+    ]
+  },
+  "id": "docx-prose",
+  "license": "synthetic"
+}

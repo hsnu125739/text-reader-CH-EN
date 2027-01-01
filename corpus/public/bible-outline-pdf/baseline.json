@@ -1,4 +1,5 @@
 {
+  "version": 2,
   "blockCount": 6,
   "roleCounts": {
     "heading": 1,
@@ -14,5 +15,119 @@
     "2791740edbcc2049141e990bbe3c44890847d4bd9e60e373b0f8049c29c43ae0",
     "aea999aa12cdc2b39cfdf974b21176380b4099242bdb9d792e2e8408759e8de9",
     "fd116bc1bca028de2781abdc446fb7e31aa268c0b340ac1037b59b587cd4bda4"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "28a5c86ce11f5daa9168bb04a965bfd6150e1219571e14918e0bcfdddeea48d5",
+      "textPreview": "公有領域經文綱目範例"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "page": 1,
+      "textHash": "0360cfa34b27192d1de681fb1c37e325af1b460adb3fe67d8a4614b7de724e5a",
+      "textPreview": "讀經：羅一1"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "page": 1,
+      "textHash": "671015d0448e963ee79ee9418f347bec2579f2c667e286f590aa961efd109571",
+      "textPreview": "詩 23:1 耶和華是我的牧者，我必不至缺乏。"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "22248d2dc5c22d041ad26c87d9457b46d8e843cc607b74369566c9f61b3a5269",
+      "textPreview": "壹 信徒（二）因信稱義——四25。"
+    },
+    {
+      "role": "numbered",
+      "level": 2,
+      "skipped": false,
+      "page": 1,
+      "textHash": "3f7de1bf2292fdb3af5adc0b1d0a2fb8c4ebd900c278b5136a0024d3f9d42089",
+      "textPreview": "一 耶和華是我的牧者，領我在可安歇的水邊。"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "c331051723e43811854d215d2d551370f5af4c28bc2f7bed08057af8de03676f",
+      "textPreview": "© 2026 Public Domain Corpus"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "28a5c86ce11f5daa9168bb04a965bfd6150e1219571e14918e0bcfdddeea48d5",
+      "textPreview": "公有領域經文綱目範例"
+    },
+    {
+      "block": 1,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "0360cfa34b27192d1de681fb1c37e325af1b460adb3fe67d8a4614b7de724e5a",
+      "textPreview": "讀經：羅一1"
+    },
+    {
+      "block": 2,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "671015d0448e963ee79ee9418f347bec2579f2c667e286f590aa961efd109571",
+      "textPreview": "詩 23:1 耶和華是我的牧者，我必不至缺乏。"
+    },
+    {
+      "block": 3,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "22248d2dc5c22d041ad26c87d9457b46d8e843cc607b74369566c9f61b3a5269",
+      "textPreview": "壹 信徒（二）因信稱義——四25。"
+    },
+    {
+      "block": 4,
+      "role": "numbered",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "3f7de1bf2292fdb3af5adc0b1d0a2fb8c4ebd900c278b5136a0024d3f9d42089",
+      "textPreview": "一 耶和華是我的牧者，領我在可安歇的水邊。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "5259f2e5ed7717123e9be259bd0e677b10a9e37aca2a49629f10af5059316958",
+      "chars": 110,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">公有領域經文綱目範例</prosody…"
+    },
+    {
+      "hash": "91b971db9e04e7ea88120bf501d3f25a54fcfc5c7403e9dd513ff2455882815e",
+      "chars": 48,
+      "preview": "<speak>本篇讀經：羅馬書一章1節<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "2791740edbcc2049141e990bbe3c44890847d4bd9e60e373b0f8049c29c43ae0",
+      "chars": 60,
+      "preview": "<speak>詩篇23篇1節 耶和華是我的牧者，我必不至缺乏。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "aea999aa12cdc2b39cfdf974b21176380b4099242bdb9d792e2e8408759e8de9",
+      "chars": 137,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">壹<break time=\"220ms…"
+    },
+    {
+      "hash": "fd116bc1bca028de2781abdc446fb7e31aa268c0b340ac1037b59b587cd4bda4",
+      "chars": 143,
+      "preview": "<speak><break time=\"280ms\"/><prosody rate=\"95%\" pitch=\"-0.5st\">一<break time=\"220…"
+    }
   ]
 }

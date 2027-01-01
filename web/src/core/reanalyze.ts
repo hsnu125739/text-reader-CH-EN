@@ -276,7 +276,7 @@ async function reparseFromSource(
     if (!category && classify) {
       return parseFetchedHtmlAsync(html, source.format, ref, { mixedLangMode, classify });
     }
-    return parseFetchedHtml(html, source.format, ref, {
+    return await parseFetchedHtml(html, source.format, ref, {
       category: category ?? doc.category ?? 'prose',
       mixedLangMode,
     });

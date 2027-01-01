@@ -1,0 +1,126 @@
+{
+  "version": 2,
+  "blockCount": 3,
+  "roleCounts": {
+    "body": 3
+  },
+  "sentenceCount": 7,
+  "totalBillableChars": 397,
+  "sentenceHashes": [
+    "64206ee2c648c87c6ccd387ee806d18a76ba9b523fdfab6336d403d55c17db19",
+    "921d6be9d84d202653f9f198efd0e9a1c0794ba97a87228baa4272ebfc772cdf",
+    "042996e0d1f4567d4439aaa516aa801148ec64c01ae95c9eedd6a09184dde324",
+    "bd783c8b5c92c23c1396bae58086dbefdcaaed58b7846cab0b1ac88bfa66ab6c",
+    "cbd101d66545771aaeed59a791957102bc7ac9419a8bfc7bcd9d1402848f2ae0",
+    "933da9b0fa8bb99e4c88273b27f5fc117e50fccfe02564cc08a0b6397e0b3f5a",
+    "53635e491d3c990aea9e0f58bc4753cf55d39557ec781b20b4b6331054bc6918"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4f595faa48f6f99c674c02d713e87f3cf3778cf61dc67794d08e555582d879d1",
+      "textPreview": "混讀模式觀察筆記"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "018567fe743b879fce8d362ac0640414b910c5a0066bb78deea406901fbf9d7a",
+      "textPreview": "這份筆記記錄中英混排時的朗讀行為。The quick brown fox jumps over …"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "f11b228ae3c9991d1b1b65629445c7a6cde47c57c09e4b5357072fe7253bf4bf",
+      "textPreview": "第二段同樣先以中文開頭，說明文件主要語言的判定方式。Reading aloud helps ma…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "4f595faa48f6f99c674c02d713e87f3cf3778cf61dc67794d08e555582d879d1",
+      "textPreview": "混讀模式觀察筆記"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "f4def7147cda92dbc5c499fcb61efd3921e96397cb7629f020a8fa789e68585f",
+      "textPreview": "這份筆記記錄中英混排時的朗讀行為。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "436c5922f21edec90d1ede0780790744c3c9971019b8d30e463249ef372e3ff1",
+      "textPreview": "The quick brown fox jumps over the lazy dog near the river bank."
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "38983a19f9e6308a367d283952e77081162f046cf105a7eb77797215211c685c",
+      "textPreview": "接著回到中文段落，觀察語音切換是否自然流暢。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "8ab69f1ff17ff56a0b45cc0a8bfa2255b52c553a8c4ad5f27f887cc5cba77092",
+      "textPreview": "第二段同樣先以中文開頭，說明文件主要語言的判定方式。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "532cdfbf6da5a756ab6f38a02eb6c5a70653f45d3b4a74fe6c836c6e4d7bad9c",
+      "textPreview": "Reading aloud helps many learners build confidence and rhythm ov…"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "d30437fb60a14ca9748a095896102a8b6ec5838855dc14ccb50ca6facea05dfd",
+      "textPreview": "最後以中文收尾，確認整體節奏沒有被打斷。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "64206ee2c648c87c6ccd387ee806d18a76ba9b523fdfab6336d403d55c17db19",
+      "chars": 44,
+      "preview": "<speak>混讀模式觀察筆記<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "921d6be9d84d202653f9f198efd0e9a1c0794ba97a87228baa4272ebfc772cdf",
+      "chars": 32,
+      "preview": "<speak>這份筆記記錄中英混排時的朗讀行為。</speak>"
+    },
+    {
+      "hash": "042996e0d1f4567d4439aaa516aa801148ec64c01ae95c9eedd6a09184dde324",
+      "chars": 79,
+      "preview": "<speak>The quick brown fox jumps over the lazy dog near the river bank.</speak>"
+    },
+    {
+      "hash": "bd783c8b5c92c23c1396bae58086dbefdcaaed58b7846cab0b1ac88bfa66ab6c",
+      "chars": 58,
+      "preview": "<speak>接著回到中文段落，觀察語音切換是否自然流暢。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "cbd101d66545771aaeed59a791957102bc7ac9419a8bfc7bcd9d1402848f2ae0",
+      "chars": 41,
+      "preview": "<speak>第二段同樣先以中文開頭，說明文件主要語言的判定方式。</speak>"
+    },
+    {
+      "hash": "933da9b0fa8bb99e4c88273b27f5fc117e50fccfe02564cc08a0b6397e0b3f5a",
+      "chars": 87,
+      "preview": "<speak>Reading aloud helps many learners build confidence and rhythm over time.<…"
+    },
+    {
+      "hash": "53635e491d3c990aea9e0f58bc4753cf55d39557ec781b20b4b6331054bc6918",
+      "chars": 56,
+      "preview": "<speak>最後以中文收尾，確認整體節奏沒有被打斷。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

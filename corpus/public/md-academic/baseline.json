@@ -1,0 +1,217 @@
+{
+  "version": 2,
+  "blockCount": 8,
+  "roleCounts": {
+    "body": 4,
+    "heading": 4
+  },
+  "sentenceCount": 11,
+  "totalBillableChars": 889,
+  "sentenceHashes": [
+    "35dcff539d9d101120e50ec2a46f9258484f954db1ddad5512e3ae0270c19f30",
+    "5aafb552da5bd62c05dada3b47f58fe27bcfcc63e28a7a023a994d1424f878b8",
+    "9bb074db5d3846dae252d5983b771738f42434f0280ed41f8d1c43aa1b35ca0f",
+    "1d0a9998ae51ef95f30e9d0186693553d8e451c908eb587da810ec9bf6e6f967",
+    "5aa7332856d129bc830561a4beaaaa0dba07ce980439b7fff21d3103444f6451",
+    "f426e7d11e4693bf01f85bc55947289a8b43ce3bdac82340b8bd53f385b02f7d",
+    "656ed99ecd1e53dd918643d91f871bf7132a8e9796a56f956101dabb6487f0ca",
+    "3f646f5af366fc308d2b74c25af9700d9217532f8df65a5fd733cd5574ceac40",
+    "c1a2b2936a317a3fff41a0f94fea09981ad1e585ec54e2ecb00ec0af5699e793",
+    "306159e0c1d7a444df5301f083122b948781b1821b69b9511be368448d9ad0ef",
+    "ae585dc6ba9a24510993f374e69b6690fe7016bbeac3d6f9e7ac3af17e803291"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "08e9b6dca17f47d363d2217c8f85f0ac87c0fe164b3a514068b3350c8a95ebbd",
+      "textPreview": "本地優先閱讀工具的可用性研究"
+    },
+    {
+      "role": "heading",
+      "level": 2,
+      "skipped": false,
+      "textHash": "21c04b2eeeb431f7722c4c144f95567e3bae94de9c743472072c84745d24367a",
+      "textPreview": "摘要"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "8f6c5ee44740310adab392806a4360194b93055ac61a0c1e2a726d0fde978307",
+      "textPreview": "本研究探討本地優先（local-first）架構對長篇閱讀工具可用性的影響。我們邀請十二位受試者…"
+    },
+    {
+      "role": "heading",
+      "level": 2,
+      "skipped": false,
+      "textHash": "6516c7aa460ad7898ee64a635a4c20ddba5da1d84ac3db0284169573c3b18688",
+      "textPreview": "研究方法"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "e8e4009e347166971d608d463ce303f46f701fc8ca6b758bb0d9642ad3cfb5fc",
+      "textPreview": "受試者分為兩組，一組使用雲端同步版本，另一組使用完全離線的本地版本。兩組閱讀材料相同，皆為合成的…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4ec8c21f2e2f1af2a4571076dfada69ba8839cf5f11b1986d6dca84d92337417",
+      "textPreview": "| 組別 | 人數 | 平均專注分鐘 | | --- | --- | --- | | 雲端組 |…"
+    },
+    {
+      "role": "heading",
+      "level": 2,
+      "skipped": false,
+      "textHash": "020119a97cf531908e99bee5e958d9d6a7ea004c3fc9f5d5017662d5254f6e54",
+      "textPreview": "結論"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "edf21f6572974846a13c06fab671bad4b60903ff6998ed50eef9e044d4fed183",
+      "textPreview": "本地組在隱私信心與離線可用性上評分較高，兩組的理解測驗成績則無顯著差異。後續研究將擴大樣本，並納…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "08e9b6dca17f47d363d2217c8f85f0ac87c0fe164b3a514068b3350c8a95ebbd",
+      "textPreview": "本地優先閱讀工具的可用性研究"
+    },
+    {
+      "block": 1,
+      "role": "heading",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "21c04b2eeeb431f7722c4c144f95567e3bae94de9c743472072c84745d24367a",
+      "textPreview": "摘要"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "c2e059d533431d15de73eef12cec729ea2b0c7c5aec771fb239d94228eed7e50",
+      "textPreview": "本研究探討本地優先（local-first）架構對長篇閱讀工具可用性的影響。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "81675da40ad8a636e2c63bb136bd0fa1ab10333cc510933307bd3aebef74a25c",
+      "textPreview": "我們邀請十二位受試者，在兩週內以語音朗讀搭配護眼排版閱讀學術文章，並記錄其專注度與疲勞感。"
+    },
+    {
+      "block": 3,
+      "role": "heading",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "6516c7aa460ad7898ee64a635a4c20ddba5da1d84ac3db0284169573c3b18688",
+      "textPreview": "研究方法"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "e46538f93ae1c090f6fdc01f2ccdee2c6c59f6d76fb401b0457b1036eb5e5644",
+      "textPreview": "受試者分為兩組，一組使用雲端同步版本，另一組使用完全離線的本地版本。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "02adb20b7d3b5656df0638f7334b03cd5b30a4abc71ad5bc4399cba3e0a29c35",
+      "textPreview": "兩組閱讀材料相同，皆為合成的繁體中文學術段落。"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "4ec8c21f2e2f1af2a4571076dfada69ba8839cf5f11b1986d6dca84d92337417",
+      "textPreview": "| 組別 | 人數 | 平均專注分鐘 | | --- | --- | --- | | 雲端組 | 6 | 42 | | 本地組 …"
+    },
+    {
+      "block": 6,
+      "role": "heading",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "020119a97cf531908e99bee5e958d9d6a7ea004c3fc9f5d5017662d5254f6e54",
+      "textPreview": "結論"
+    },
+    {
+      "block": 7,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "8644c85adc74bd6552129d3cd9a23df3dbf1c1b007c53f80033032365f789639",
+      "textPreview": "本地組在隱私信心與離線可用性上評分較高，兩組的理解測驗成績則無顯著差異。"
+    },
+    {
+      "block": 7,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "43eb37812b491cea103d714374b3483eb21103c9eb4dd37da19fd599e8aef992",
+      "textPreview": "後續研究將擴大樣本，並納入不同年齡層的讀者。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "35dcff539d9d101120e50ec2a46f9258484f954db1ddad5512e3ae0270c19f30",
+      "chars": 114,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">本地優先閱讀工具的可用性研究</pro…"
+    },
+    {
+      "hash": "5aafb552da5bd62c05dada3b47f58fe27bcfcc63e28a7a023a994d1424f878b8",
+      "chars": 104,
+      "preview": "<speak><break time=\"280ms\"/><prosody rate=\"95%\" pitch=\"-0.5st\">摘要</prosody><brea…"
+    },
+    {
+      "hash": "9bb074db5d3846dae252d5983b771738f42434f0280ed41f8d1c43aa1b35ca0f",
+      "chars": 53,
+      "preview": "<speak>本研究探討本地優先（local-first）架構對長篇閱讀工具可用性的影響。</speak>"
+    },
+    {
+      "hash": "1d0a9998ae51ef95f30e9d0186693553d8e451c908eb587da810ec9bf6e6f967",
+      "chars": 81,
+      "preview": "<speak>我們邀請十二位受試者，在兩週內以語音朗讀搭配護眼排版閱讀學術文章，並記錄其專注度與疲勞感。<break time=\"320ms\"/></speak…"
+    },
+    {
+      "hash": "5aa7332856d129bc830561a4beaaaa0dba07ce980439b7fff21d3103444f6451",
+      "chars": 106,
+      "preview": "<speak><break time=\"280ms\"/><prosody rate=\"95%\" pitch=\"-0.5st\">研究方法</prosody><br…"
+    },
+    {
+      "hash": "f426e7d11e4693bf01f85bc55947289a8b43ce3bdac82340b8bd53f385b02f7d",
+      "chars": 49,
+      "preview": "<speak>受試者分為兩組，一組使用雲端同步版本，另一組使用完全離線的本地版本。</speak>"
+    },
+    {
+      "hash": "656ed99ecd1e53dd918643d91f871bf7132a8e9796a56f956101dabb6487f0ca",
+      "chars": 59,
+      "preview": "<speak>兩組閱讀材料相同，皆為合成的繁體中文學術段落。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "3f646f5af366fc308d2b74c25af9700d9217532f8df65a5fd733cd5574ceac40",
+      "chars": 110,
+      "preview": "<speak>| 組別 | 人數 | 平均專注分鐘 | | --- | --- | --- | | 雲端組 | 6 | 42 | | 本地組 | 6 | 47 …"
+    },
+    {
+      "hash": "c1a2b2936a317a3fff41a0f94fea09981ad1e585ec54e2ecb00ec0af5699e793",
+      "chars": 104,
+      "preview": "<speak><break time=\"280ms\"/><prosody rate=\"95%\" pitch=\"-0.5st\">結論</prosody><brea…"
+    },
+    {
+      "hash": "306159e0c1d7a444df5301f083122b948781b1821b69b9511be368448d9ad0ef",
+      "chars": 51,
+      "preview": "<speak>本地組在隱私信心與離線可用性上評分較高，兩組的理解測驗成績則無顯著差異。</speak>"
+    },
+    {
+      "hash": "ae585dc6ba9a24510993f374e69b6690fe7016bbeac3d6f9e7ac3af17e803291",
+      "chars": 58,
+      "preview": "<speak>後續研究將擴大樣本，並納入不同年齡層的讀者。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

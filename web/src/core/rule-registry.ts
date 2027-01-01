@@ -58,7 +58,8 @@ export interface PdfLayoutPolicy {
 
 /**
  * 各互斥類別的 PDF 排版與行級雜訊政策。
- * 新增類別時，僅需在 shared/types.ts 的 DOC_CATEGORIES 與此表／BLOCK_RULES 各補一筆。
+ * 新增類別時至少需在 shared/types.ts 的 DOC_CATEGORIES 與此表補一筆；
+ * BLOCK_RULES 僅在該類別有專屬區塊規則時才需新增（無專屬規則可不加）。
  */
 export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
   prose: {
@@ -301,9 +302,7 @@ export function ensureBibleHeadingSpaces(
   });
 }
 
-/**
- * 宣告式區塊規則註冊表：先套用全部 'common' 規則，再依類別套用專屬規則。
- */
+/** 將區塊改標為 toc 角色並清除標題層級／編號資訊。 */
 function toTocBlock(block: TextBlock): TextBlock {
   const next: TextBlock = {
     ...block,
@@ -403,10 +402,16 @@ export function markTocSections(blocks: TextBlock[]): TextBlock[] {
   return out ?? blocks;
 }
 
+/**
+ * 宣告式區塊規則註冊表。套用順序（見 getRulesForCategory）：
+ * 先全部 'common' 規則，再該互斥類別專屬規則，最後特徵（feature）規則；
+ * 註冊表跑完後 applyRulesForCategory／applyRulesForBlocksByPage 另行
+ * 呼叫 markTocSections 偵測無點線目錄區段（不在本表內）。
+ */
 export const BLOCK_RULES: readonly BlockRule[] = [
   {
     id: 'common.toc-leader',
-    description: '將目錄點狀／刪節號導引線接頁碼區塊標記為 toc 角色並預設略過',
+    description: '將目錄導引線（點狀／刪節號接頁碼，或同頁至少 2 筆的 tab 分隔條目）區塊標記為 toc 角色並預設略過',
     appliesTo: 'common',
     apply: (blocks) => {
       const tabTocCountByPage = new Map<number, number>();
@@ -429,13 +434,13 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'common.web-nav-noise',
-    description: '過濾網頁列印殘留的「上一篇／回目錄／下一篇」純導覽列',
+    description: '過濾網頁列印殘留的純導覽列（上一篇／下一章／回目錄／回首頁／prev／next 等詞彙組合，<= 40 字）',
     appliesTo: 'common',
     apply: (blocks) => markNoiseWhere(blocks, isNavLinkLine),
   },
   {
     id: 'common.decorative-and-empty',
-    description: '過濾裝飾分隔線與清理長網址／註腳後無可朗讀文字的區塊',
+    description: '過濾裝飾分隔線，及移除 >30 字裸網址與 [註N] 註腳後為空的區塊',
     appliesTo: 'common',
     apply: (blocks) =>
       markNoiseWhere(
@@ -445,7 +450,7 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'common.caption-role',
-    description: '將短圖表說明區塊標記為 caption 角色',
+    description: '將短圖表說明（圖／表／Figure／Table 編號開頭，<= 140 字）的 body 區塊標記為 caption 角色',
     appliesTo: 'common',
     apply: (blocks) =>
       blocks.map((block) => {
@@ -466,7 +471,7 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'sheet_music.collapse-cjk-spaces',
-    description: '壓縮歌譜歌詞中文字與中文標點間的對齊空白，保留英文空白',
+    description: '移除歌譜歌詞中文字／全形標點彼此間的對齊空白，保留英文單字間與中英交界空白',
     appliesTo: ['sheet_music'],
     apply: (blocks) =>
       blocks.map((block) => {
@@ -477,7 +482,7 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'sheet_music.meta-role',
-    description: '將歌譜詞曲作者與曲調等中繼資訊標記為 meta 角色並預設略過',
+    description: '將歌譜詞／曲／作詞／作曲／編曲／譯詞／原曲／調等中繼資訊行標記為 meta 角色並預設略過',
     appliesTo: ['sheet_music'],
     apply: (blocks) =>
       blocks.map((block) => {
@@ -495,7 +500,7 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'academic.metadata-noise',
-    description: '濾除獨立 DOI、arXiv、收稿日期與通訊作者資訊行',
+    description: '濾除以 DOI／arXiv／Received・Accepted・Revised・Published 日期／Corresponding author 開頭的學術中繼資訊行（<= 160 字）',
     appliesTo: ['academic'],
     apply: (blocks) => markNoiseWhere(blocks, isAcademicMetadataNoise),
   },
@@ -518,13 +523,13 @@ export const BLOCK_RULES: readonly BlockRule[] = [
   },
   {
     id: 'bible_outline.copyright-noise',
-    description: '濾除經文綱目頁尾版權聲明行',
+    description: '濾除以 © 年份或 Copyright 開頭的獨立版權聲明行（<= 120 字）',
     appliesTo: ['bible_outline'],
     apply: (blocks) => markNoiseWhere(blocks, isCopyrightLineNoise),
   },
   {
     id: 'bible_outline.verse-role',
-    description: '將讀經行與縮排附經文標記為 verse 角色',
+    description: '將「讀經：」開頭或書卷縮寫＋章:節開頭的行標記為 verse 角色',
     appliesTo: ['bible_outline'],
     apply: (blocks) =>
       blocks.map((block) => {

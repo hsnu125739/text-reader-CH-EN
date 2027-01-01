@@ -1,0 +1,25 @@
+{
+  "category": "bible_outline",
+  "expect": {
+    "category": "bible_outline",
+    "features": [
+      "bible_refs"
+    ],
+    "roles": [
+      {
+        "role": "heading",
+        "startsWith": "晨興餧養筆記"
+      }
+    ],
+    "spoken": [
+      "羅馬書八章28節",
+      "詩篇二三篇1節",
+      "約翰福音十五章5節"
+    ]
+  },
+  "id": "html-bible-citations-keep",
+  "license": "synthetic",
+  "skipBibleCitations": false,
+  "sourceFormat": "url",
+  "sourceRef": "https://example.com/corpus/html-bible-citations"
+}

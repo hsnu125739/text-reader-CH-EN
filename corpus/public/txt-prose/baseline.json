@@ -1,0 +1,155 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "body": 3,
+    "noise": 1,
+    "numbered": 1
+  },
+  "sentenceCount": 8,
+  "totalBillableChars": 427,
+  "sentenceHashes": [
+    "048023389798d0f0b4ed665ef78e9499f6962c8386de45d8cff71753a46c4b5d",
+    "73e71ef44dcd866634513d5628ef3f27f9fbb779e4f72f39d7042cddc7748f80",
+    "77a0f82a682b2d3e91adf9ed8ed9e61f4acb481915903b9a291da39e551abc7f",
+    "eb39a187f3bab2eeadbb1a05244cdd11f346965ebf1586c90822cd470674565c",
+    "78f11d4f047213f9324261946c83acbb34dfdcc3cf38fbd09c97801df9b8b5af",
+    "cb450259f83c82697900d4e62cb58f897be3be658c10b373899d22dd52cd9a7c",
+    "aed060da87232247a1c3902845a35be40543b8c3a0c130bd815eb0622095aeb8",
+    "2b1f7d0bf9766aadcfa17b99189c2b4f3666b51fd5bf2234022f408de11dd88b"
+  ],
+  "blocks": [
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "textHash": "17c10d199da91c5622ec33ee1a0c0e949053173f182b969da91c048528419f49",
+      "textPreview": "第一章 山間小徑的清晨"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "bf900d5bac60c94a490b7c52309cc14ff6806c1771c8107bb791e730d299da01",
+      "textPreview": "清晨的霧氣還沒有散去，山間小徑兩旁的芒草沾著露水。阿哲背著簡單的行囊，沿著石階慢慢往上走，心裡想…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "335ab1e9a65210e7ad92115b9454eded3bcdf162d0e156f0bd5c6becf4468466",
+      "textPreview": "「你也來等日出嗎？」茶屋的老闆娘笑著問。她遞上一杯熱茶，茶香混著松木的氣息，讓人一下子放鬆下來。"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "textHash": "9fc63d2e698c5d5e6ee68e1c25d57a6e89a7f35351e12861904a34b4274d11f2",
+      "textPreview": "──────────"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "58a1818b87c941d2d57b3755d6b8daacd28cf5092d6d8f0c83464e9ed27ed26c",
+      "textPreview": "下山的路上，陽光穿過樹梢，在石階上灑下斑駁的光影。阿哲決定，下個週末還要再來一次。"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "17c10d199da91c5622ec33ee1a0c0e949053173f182b969da91c048528419f49",
+      "textPreview": "第一章 山間小徑的清晨"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "7db67f842f74a9a37ff3a877d3449d2dd7871d20876105d8716d2ac56dbdd3a9",
+      "textPreview": "清晨的霧氣還沒有散去，山間小徑兩旁的芒草沾著露水。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "fdb1ef4a34db0b05a40131e7e03d527d68912c9e4a36ced8cf06d714ba2ec2bc",
+      "textPreview": "阿哲背著簡單的行囊，沿著石階慢慢往上走，心裡想著山頂那間小小的茶屋。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "86b4e141b232855c2741c7e21bb0014c9fc219844a34e15c796af2ad43fe56de",
+      "textPreview": "「你也來等日出嗎？」"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "5d34ffe4f513042d32981d71105e26efc7ae82dfa1eb5198aa07b23bc585f185",
+      "textPreview": "茶屋的老闆娘笑著問。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "2a6fb89956b4e6a0cb1a8266c823da833df4a8b36ca2f52ff3c35e246d35c3ad",
+      "textPreview": "她遞上一杯熱茶，茶香混著松木的氣息，讓人一下子放鬆下來。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "befd5fb5be31728ac4c9462502f351e91b690dbedca2cf11b65170343946c7bd",
+      "textPreview": "下山的路上，陽光穿過樹梢，在石階上灑下斑駁的光影。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "a71b8b3cc74e32011d6c1c41aee9faf9098de7af161696b408296b293c61b723",
+      "textPreview": "阿哲決定，下個週末還要再來一次。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "048023389798d0f0b4ed665ef78e9499f6962c8386de45d8cff71753a46c4b5d",
+      "chars": 111,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">第一章 山間小徑的清晨</prosod…"
+    },
+    {
+      "hash": "73e71ef44dcd866634513d5628ef3f27f9fbb779e4f72f39d7042cddc7748f80",
+      "chars": 40,
+      "preview": "<speak>清晨的霧氣還沒有散去，山間小徑兩旁的芒草沾著露水。</speak>"
+    },
+    {
+      "hash": "77a0f82a682b2d3e91adf9ed8ed9e61f4acb481915903b9a291da39e551abc7f",
+      "chars": 70,
+      "preview": "<speak>阿哲背著簡單的行囊，沿著石階慢慢往上走，心裡想著山頂那間小小的茶屋。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "eb39a187f3bab2eeadbb1a05244cdd11f346965ebf1586c90822cd470674565c",
+      "chars": 25,
+      "preview": "<speak>「你也來等日出嗎？」</speak>"
+    },
+    {
+      "hash": "78f11d4f047213f9324261946c83acbb34dfdcc3cf38fbd09c97801df9b8b5af",
+      "chars": 25,
+      "preview": "<speak>茶屋的老闆娘笑著問。</speak>"
+    },
+    {
+      "hash": "cb450259f83c82697900d4e62cb58f897be3be658c10b373899d22dd52cd9a7c",
+      "chars": 64,
+      "preview": "<speak>她遞上一杯熱茶，茶香混著松木的氣息，讓人一下子放鬆下來。<break time=\"900ms\"/></speak>"
+    },
+    {
+      "hash": "aed060da87232247a1c3902845a35be40543b8c3a0c130bd815eb0622095aeb8",
+      "chars": 40,
+      "preview": "<speak>下山的路上，陽光穿過樹梢，在石階上灑下斑駁的光影。</speak>"
+    },
+    {
+      "hash": "2b1f7d0bf9766aadcfa17b99189c2b4f3666b51fd5bf2234022f408de11dd88b",
+      "chars": 52,
+      "preview": "<speak>阿哲決定，下個週末還要再來一次。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

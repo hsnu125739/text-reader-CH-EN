@@ -1,0 +1,28 @@
+{
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "mustNotSpeak": [
+      "──────────"
+    ],
+    "noise": [
+      "──────────"
+    ],
+    "roles": [
+      {
+        "role": "numbered",
+        "startsWith": "第一章 山間小徑的清晨"
+      },
+      {
+        "role": "body",
+        "startsWith": "清晨的霧氣還沒有散去"
+      }
+    ],
+    "spoken": [
+      "山間小徑的清晨",
+      "下個週末還要再來一次"
+    ]
+  },
+  "id": "txt-prose",
+  "license": "synthetic"
+}

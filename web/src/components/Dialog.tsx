@@ -24,6 +24,9 @@ export function Dialog({
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
+      // children 僅在 open 時掛載，React autoFocus 在 showModal 前已執行而失效；
+      // 以 data-autofocus 標記的元素在此補上聚焦。
+      dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -80,7 +83,9 @@ export function Dialog({
           <IconClose />
         </button>
       </div>
-      <div className="dialog-body">{children}</div>
+      {/* 關閉時不渲染 children，避免隱藏對話框的 DOM／effect 持續佔用；
+          使用處狀態皆由父層持有（表單值、草稿），卸載不遺失。 */}
+      <div className="dialog-body">{open ? children : null}</div>
     </dialog>
   );
 }

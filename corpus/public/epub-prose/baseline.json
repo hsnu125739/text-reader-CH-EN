@@ -1,0 +1,182 @@
+{
+  "version": 2,
+  "blockCount": 6,
+  "roleCounts": {
+    "body": 3,
+    "numbered": 2,
+    "quote": 1
+  },
+  "sentenceCount": 9,
+  "totalBillableChars": 603,
+  "sentenceHashes": [
+    "7b58c46b106c168da4a9141c2806a5e7b14287710b4291ae9b4f3cea5e94e1f4",
+    "0081c6979af164bef5f8548abc0c4ff729e6ebd5b6fd4e71dd88b15073683b93",
+    "a54787d6ba8a16ca458a659404e2b23cf61196b67487820fb3bb01e3e13ad724",
+    "dcf772eed2ac346af772ee0ef7b33ab0f5b779e2a23893ffa8893b51728eca2c",
+    "04822b256e781da07c3e43821a9010cf969810d70a9189430531d6e6e1085db7",
+    "eb65d2365553ce3c5996fea0ed077a382db7b9af180f196f0e584b827d3a8b73",
+    "f2810a62aad04e47efded599ec884fb637e379a800135987c8113c6cf548963d",
+    "2c7418ef7ba15b45763dbadfc55fb1f159cc1facdba668dd73eb7c0f526b17b2",
+    "b6de437a6257d9acfb55683dcbf742167630da01a937de4dd6e03e2ee88b1e47"
+  ],
+  "blocks": [
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "4507deab9ab5f990cacf3722fd021b0fff65a6c77a801d939842a2fd1592d3db",
+      "textPreview": "第一章 海霧"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "2dce7024db8ffe350d2d537b4541a196a23728436b77d517f7d333adb7320708",
+      "textPreview": "海霧在黃昏時漫上礁石，燈塔的光束一圈又一圈掃過海面。守望者老陳把茶杯放在窗邊，靜靜聽著遠處的霧笛…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "db07a703981f3d5e2cba8e29951b80a2974a8a267971169266f4f63f1f11d922",
+      "textPreview": "這是他守塔的第三十年。每一盞燈、每一道階梯，他都熟悉得像自己的掌紋。"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "page": 2,
+      "textHash": "12e830e2f89f1ee54f648b68b90cc3f78f9faa951d50da8443ba849b290d831d",
+      "textPreview": "第二章 來信"
+    },
+    {
+      "role": "quote",
+      "skipped": false,
+      "page": 2,
+      "textHash": "9c8aac6e0707036fdfcc29210c5a620bbc736bc99a4dd6db7b04ed9cebcb6fca",
+      "textPreview": "燈光所到之處，就是回家的方向。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 2,
+      "textHash": "eae548047af2489a2ff63fc57ca41557dec9721f36d029754fcc7e4691fef93b",
+      "textPreview": "郵差送來一封沒有署名的信，信裡只有一張泛黃的照片。老陳看著照片，久久沒有說話，窗外的海浪輕輕拍打…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "4507deab9ab5f990cacf3722fd021b0fff65a6c77a801d939842a2fd1592d3db",
+      "textPreview": "第一章 海霧"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "a166788ca9b3f3241216a4ea8d14ddea2fbf375965dcd7d2ba9e137e73554a05",
+      "textPreview": "海霧在黃昏時漫上礁石，燈塔的光束一圈又一圈掃過海面。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "c7dd188aad383227c18f85450e8a48dd14324520069ef7107089099ac923c5d4",
+      "textPreview": "守望者老陳把茶杯放在窗邊，靜靜聽著遠處的霧笛聲。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "aaefc2d38cbeb2125ec5764c1f6d48bd227b36333e994eaf75fce579c0f370f1",
+      "textPreview": "這是他守塔的第三十年。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "e5c9a993570f63b4d2ad1bf16a469c2afd7c2d78af70932c1da9df8369972ced",
+      "textPreview": "每一盞燈、每一道階梯，他都熟悉得像自己的掌紋。"
+    },
+    {
+      "block": 3,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "12e830e2f89f1ee54f648b68b90cc3f78f9faa951d50da8443ba849b290d831d",
+      "textPreview": "第二章 來信"
+    },
+    {
+      "block": 4,
+      "role": "quote",
+      "lang": "zh",
+      "textHash": "9c8aac6e0707036fdfcc29210c5a620bbc736bc99a4dd6db7b04ed9cebcb6fca",
+      "textPreview": "燈光所到之處，就是回家的方向。"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "3cb42b059d5d2828b55bac9a684642b381e3d480f612a2df1f8418e2bc9f1c89",
+      "textPreview": "郵差送來一封沒有署名的信，信裡只有一張泛黃的照片。"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "bcd27f5b6dad4511af1ec0a6947eda5bed76a3381dd92235b5ec78e0c828605f",
+      "textPreview": "老陳看著照片，久久沒有說話，窗外的海浪輕輕拍打著礁石。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "7b58c46b106c168da4a9141c2806a5e7b14287710b4291ae9b4f3cea5e94e1f4",
+      "chars": 106,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">第一章 海霧</prosody><br…"
+    },
+    {
+      "hash": "0081c6979af164bef5f8548abc0c4ff729e6ebd5b6fd4e71dd88b15073683b93",
+      "chars": 41,
+      "preview": "<speak>海霧在黃昏時漫上礁石，燈塔的光束一圈又一圈掃過海面。</speak>"
+    },
+    {
+      "hash": "a54787d6ba8a16ca458a659404e2b23cf61196b67487820fb3bb01e3e13ad724",
+      "chars": 60,
+      "preview": "<speak>守望者老陳把茶杯放在窗邊，靜靜聽著遠處的霧笛聲。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "dcf772eed2ac346af772ee0ef7b33ab0f5b779e2a23893ffa8893b51728eca2c",
+      "chars": 26,
+      "preview": "<speak>這是他守塔的第三十年。</speak>"
+    },
+    {
+      "hash": "04822b256e781da07c3e43821a9010cf969810d70a9189430531d6e6e1085db7",
+      "chars": 59,
+      "preview": "<speak>每一盞燈、每一道階梯，他都熟悉得像自己的掌紋。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "eb65d2365553ce3c5996fea0ed077a382db7b9af180f196f0e584b827d3a8b73",
+      "chars": 106,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">第二章 來信</prosody><br…"
+    },
+    {
+      "hash": "f2810a62aad04e47efded599ec884fb637e379a800135987c8113c6cf548963d",
+      "chars": 102,
+      "preview": "<speak><break time=\"220ms\"/><prosody rate=\"94%\">燈光所到之處，就是回家的方向。</prosody><break …"
+    },
+    {
+      "hash": "2c7418ef7ba15b45763dbadfc55fb1f159cc1facdba668dd73eb7c0f526b17b2",
+      "chars": 40,
+      "preview": "<speak>郵差送來一封沒有署名的信，信裡只有一張泛黃的照片。</speak>"
+    },
+    {
+      "hash": "b6de437a6257d9acfb55683dcbf742167630da01a937de4dd6e03e2ee88b1e47",
+      "chars": 63,
+      "preview": "<speak>老陳看著照片，久久沒有說話，窗外的海浪輕輕拍打著礁石。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

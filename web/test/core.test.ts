@@ -42,6 +42,7 @@ import {
 import { analyzeDocumentStructure } from '../src/core/structure/hierarchy';
 import {
   migrateDocumentRoles,
+  migrateSettings,
   splitDocumentIntoChunks,
   toDocumentSummary,
 } from '../src/db/storage';
@@ -67,7 +68,6 @@ import {
   selectCrossPageMergePairs,
   applyAiHierarchyDecisions,
   expandAiDecisions,
-  parseLocalFile,
   parsePastedText,
   parsePastedTextAsync,
   restoreRuleRoles,
@@ -92,7 +92,6 @@ import {
   matchTemplate,
   recordTemplateObservation,
 } from '../src/core/templates';
-import { buildPdfBytes } from './pdf-builder';
 import { splitTextIntoSentences } from '../src/core/sentences';
 import {
   annotateText,
@@ -117,7 +116,6 @@ import {
   escapeXml,
   prepareSentenceSpeech,
 } from '../src/core/ssml';
-import { migrateSettings } from '../src/db/storage';
 
 describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）', () => {
   it('cleanTextForSpeech 移除長裸網址（>30 字）與註腳標記', () => {
@@ -1715,7 +1713,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
       ...baseDoc,
       category: 'bible_outline' as const,
       blocks: [
-        { id: 'b-1', order: 0, role: 'h1' as const, ruleRole: 'h1' as const, text: '壹 主標題（創一 1）。', skipped: false },
+        { id: 'b-1', order: 0, role: 'heading' as const, ruleRole: 'heading' as const, level: 1, text: '壹 主標題（創一 1）。', skipped: false },
         { id: 'b-2', order: 1, role: 'verse' as const, ruleRole: 'verse' as const, text: '羅1:1 附經文內容。', skipped: false },
         { id: 'b-3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '一般正文說明。', skipped: false },
         { id: 'b-4', order: 3, role: 'caption' as const, ruleRole: 'caption' as const, text: '圖 1：示意圖。', skipped: false },
@@ -2923,12 +2921,12 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     ]);
 
     const profile = resolveReadingProfile('prose', DEFAULT_SETTINGS, baseDoc.features, []);
-    const rendered = renderSentenceScript(baseDoc.sentences[0], profile, 'wavenet', true);
+    const rendered = renderSentenceScript(baseDoc.sentences[0], profile, { tier: 'wavenet', ssmlEnabled: true });
     expect(rendered.display).toBe('他說：\uE609我們\uE5E3實看見光。');
     expect(PUA_CHAR_RE.test(rendered.spoken)).toBe(false);
     expect(rendered.spoken).toBe('他說： 我們 實看見光。');
 
-    const puaOnlyRendered = renderSentenceScript(baseDoc.sentences[1], profile, 'wavenet', true);
+    const puaOnlyRendered = renderSentenceScript(baseDoc.sentences[1], profile, { tier: 'wavenet', ssmlEnabled: true });
     expect(puaOnlyRendered.spoken).toBe('');
     expect(puaOnlyRendered.billableChars).toBe(0);
 

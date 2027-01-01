@@ -1,4 +1,3 @@
-import { Readability } from '@mozilla/readability';
 import type { BlockRole, TextBlock } from '@reader/shared';
 import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
 import type { WebParseResult } from '../core/structure/hierarchy';
@@ -412,11 +411,11 @@ function countEffectiveChars(blocks: TextBlock[]): number {
  * - `gdoc`：直接依語意標籤提取，避免 Readability 誤刪短文件
  * - `url`：以 @mozilla/readability 抽正文並去噪；抽得有效文字 < 120 字元時提示 SPA/動態載入錯誤
  */
-export function parseHtmlString(
+export async function parseHtmlString(
   html: string,
   sourceFormat: 'url' | 'gdoc',
   sourceRef: string
-): WebParseResult {
+): Promise<WebParseResult> {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
 
@@ -453,6 +452,8 @@ export function parseHtmlString(
     doc.head?.appendChild(base);
   }
 
+  // Readability 僅在一般網頁匯入時動態載入，避免進主 bundle；gdoc 路徑不載入。
+  const { Readability } = await import('@mozilla/readability');
   const reader = new Readability(doc);
   const article = reader.parse();
 

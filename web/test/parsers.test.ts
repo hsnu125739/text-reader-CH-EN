@@ -283,7 +283,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     expect(fontDoc.blocks.length).toBe(5);
   });
 
-  it('HTML Readability 去噪、SPA 空殼偵測與 Google Docs 語意提取', () => {
+  it('HTML Readability 去噪、SPA 空殼偵測與 Google Docs 語意提取', async () => {
     const articleHtml = `<!doctype html>
       <html>
         <head><title>科技專欄</title></head>
@@ -303,7 +303,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
         </body>
       </html>`;
 
-    const webDoc = parseFetchedHtml(articleHtml, 'url', 'https://example.com/article');
+    const webDoc = await parseFetchedHtml(articleHtml, 'url', 'https://example.com/article');
     expect(webDoc.sourceFormat).toBe('url');
     const joined = webDoc.blocks.map((b) => b.text).join('\n');
     expect(joined).toContain('深層閱讀的未來');
@@ -312,9 +312,9 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     expect(joined).not.toContain('熱門廣告推薦');
 
     const spaHtml = `<!doctype html><html><body><div id="root">Loading...</div></body></html>`;
-    expect(() =>
+    await expect(
       parseFetchedHtml(spaHtml, 'url', 'https://spa.example.com')
-    ).toThrow(/動態載入|複製內文貼上/);
+    ).rejects.toThrow(/動態載入|複製內文貼上/);
 
     // Google Docs 短文件不應被 Readability 誤刪
     const gdocHtml = `<!doctype html>
@@ -325,7 +325,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
           <p>完成解析器與單元測試。</p>
         </body>
       </html>`;
-    const gdoc = parseFetchedHtml(
+    const gdoc = await parseFetchedHtml(
       gdocHtml,
       'gdoc',
       'https://docs.google.com/document/d/abc/edit'
@@ -377,7 +377,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
       <h2>Next article</h2>
       <p>Another Story Title</p>
     </article></body></html>`;
-    const magDoc = parseFetchedHtml(magHtml, 'url', 'https://example.com/feature');
+    const magDoc = await parseFetchedHtml(magHtml, 'url', 'https://example.com/feature');
     const activeJoined = magDoc.blocks.filter((b) => !b.skipped).map((b) => b.text).join('\n');
     expect(activeJoined).toContain('Georg Cantor discovered');
     expect(activeJoined).not.toContain('Quanta Newsletter');
@@ -385,7 +385,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     expect(activeJoined).not.toContain('Next article');
   });
 
-  it('HTML / Google Docs 巢狀清單保留母項純文字與行內節點不遺失', () => {
+  it('HTML / Google Docs 巢狀清單保留母項純文字與行內節點不遺失', async () => {
     const nestedHtml = `<!doctype html>
       <html>
         <head><title>綱目 - Google 文件</title></head>
@@ -396,7 +396,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
           </ol>
         </body>
       </html>`;
-    const gdoc = parseFetchedHtml(
+    const gdoc = await parseFetchedHtml(
       nestedHtml,
       'gdoc',
       'https://docs.google.com/document/d/nested/edit'
@@ -545,7 +545,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     ]);
   });
 
-  it('HTML 正確保留 pre(code)、table(欄名：內容) 與各類註腳容器(footnote)', () => {
+  it('HTML 正確保留 pre(code)、table(欄名：內容) 與各類註腳容器(footnote)', async () => {
     const html = `<!doctype html>
       <html>
         <head><title>技術文件 - Google 文件</title></head>
@@ -578,7 +578,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
           <div>內嵌正文<aside role="doc-footnote">內嵌註腳</aside></div>
         </body>
       </html>`;
-    const doc = parseFetchedHtml(html, 'gdoc', 'https://docs.google.com/document/d/tech/edit');
+    const doc = await parseFetchedHtml(html, 'gdoc', 'https://docs.google.com/document/d/tech/edit');
     expect(doc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
       ['heading', false, '系統說明'],
       ['code', true, 'const x = 1;\nconsole.log(x);'],
@@ -730,7 +730,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     ]);
   });
 
-  it('P7 HTML 支援 figcaption(caption)、doc-toc(toc)、短 aside(sidenote) 與 byline(meta)', () => {
+  it('P7 HTML 支援 figcaption(caption)、doc-toc(toc)、短 aside(sidenote) 與 byline(meta)', async () => {
     const gdocHtml = `<!doctype html>
       <html>
         <head><title>語意測試 - Google 文件</title></head>
@@ -743,7 +743,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
           <p>正文句子。</p>
         </body>
       </html>`;
-    const gdoc = parseFetchedHtml(
+    const gdoc = await parseFetchedHtml(
       gdocHtml,
       'gdoc',
       'https://docs.google.com/document/d/p7/edit'
@@ -769,7 +769,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
           </article>
         </body>
       </html>`;
-    const webDoc = parseFetchedHtml(articleHtml, 'url', 'https://example.com/byline');
+    const webDoc = await parseFetchedHtml(articleHtml, 'url', 'https://example.com/byline');
     expect(webDoc.blocks.some((b) => b.role === 'meta' && b.skipped && b.text.includes('Jane Doe'))).toBe(true);
   });
 

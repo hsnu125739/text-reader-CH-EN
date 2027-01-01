@@ -1,0 +1,195 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "body": 3,
+    "heading": 2
+  },
+  "sentenceCount": 11,
+  "totalBillableChars": 680,
+  "sentenceHashes": [
+    "a9655001736c55a733721890c42b004ad53378c8dc67c40fb68da2727ced2d8c",
+    "4701c214174ce6c0b61ecf04fadbd18624e74beb0a77624d4883c799a4fee7c3",
+    "ec7b5b3161885e65ff70efbc70ea26c1a147cb5722c56966040b460e6a984a5e",
+    "1a0731c598002d51e7faf3c1bc7aa2d3f0bdfe0132d44813e3edfcbb3de8acce",
+    "4bdaf7c8c430e7abc3a5a5ced6ce1822290f5f6e369ab970728f90b3fb171241",
+    "ac597d394b67285faed42f050b7962579d401843b17f98af10237f2fad21d648",
+    "b58da22c894caf34e12ed93fcd357f974be9836bdb0755da27c6b760ec3f006b",
+    "c5a6802a90650c0c8710fb8358fabb33df864ae1ccb22a923544f0467e95319f",
+    "db7ad50fdec1dddd234140471aaad100ea7ac8fc851fe3491eab6c6ad7a4eeb4",
+    "8a84849eec42089d06f460e4c16d95118f86d2d069a74a66014c4ca0d545d3c6",
+    "f0b99ac7b326eaf31aca9822d92f2a5849ef2960d972fa20679d26c76ab9c37d"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "ea94698e5b17de285b66b3e554b732de9f3e16cc4cec91e9e37f481fee171492",
+      "textPreview": "晨興餧養筆記"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "cf327bdd87ae7f84111d3292168c6c62ee57e872d50c3dd8ef6a10a0a7e38e74",
+      "textPreview": "萬事都互相效力，叫愛神的人得益處（羅八28）。這句話提醒我們，即使環境看似不利，仍有其積極的意義…"
+    },
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "444da8fbfedfd1f6f3166664686c5a9e8c1f59d778c1ed71a050a7231ed48572",
+      "textPreview": "牧者的帶領"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "6a9b7017234bb92851ea3c6f9f98b547b6e8d4956f2e5ae02097b7b474192b11",
+      "textPreview": "耶和華是我的牧者，我必不至缺乏（詩二三1）。清晨親近主，使人一天都有力量與平安，能以從容面對各樣…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "5da34cd81717c074e5b1584c920ae0585282808e2f16dc807a475ae842fc4dbf",
+      "textPreview": "我是葡萄樹，你們是枝子（約十五5）。住在主裡面的人，就多結果子；這也提醒我們，生命的成長需要持續…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "ea94698e5b17de285b66b3e554b732de9f3e16cc4cec91e9e37f481fee171492",
+      "textPreview": "晨興餧養筆記"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "a1bf79f833aa0ea2c4e75c43c0b384d01b57c411fe445a47501e49f6972126d4",
+      "textPreview": "萬事都互相效力，叫愛神的人得益處（羅八28）。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "0e6b226e828ba9a11fe6c9e31dea02984c5f9906a9d4cc0d202409d8d854b1bc",
+      "textPreview": "這句話提醒我們，即使環境看似不利，仍有其積極的意義與學習。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "a0d0788097e2b6dba45fdedac6f4cc5fbfcb4ffa0bb40d6d2eb6a0378718fa39",
+      "textPreview": "清晨花一點時間安靜下來，把心思轉向積極而明亮的方向，往往能改變一整天看待事情的角度。"
+    },
+    {
+      "block": 2,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "444da8fbfedfd1f6f3166664686c5a9e8c1f59d778c1ed71a050a7231ed48572",
+      "textPreview": "牧者的帶領"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6654b551bcd4e637e320051243ff0a739a1ab72e8e00b28640f24906089efc4c",
+      "textPreview": "耶和華是我的牧者，我必不至缺乏（詩二三1）。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "372fd3b9fccfe376e62970ba7ee1138d2a4b7828f9efc775fb3022b9ef89cb4f",
+      "textPreview": "清晨親近主，使人一天都有力量與平安，能以從容面對各樣的挑戰。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "93500b8f2dfdb7109d53bfc51a4903396df1fbd85e5303a9964b07b518626ba3",
+      "textPreview": "當我們願意放慢腳步、仔細聆聽內心的聲音，就更容易分辨哪些事情真正重要，哪些只是暫時的紛擾。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "87cfc29786d12c24f7563da19c2e08e87f901603f2ca06e8d2162bcfd097bf51",
+      "textPreview": "我是葡萄樹，你們是枝子（約十五5）。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "94cb42c6b0fcb69b3838437fce768917744de5a34490750bbb9b6b383e779a17",
+      "textPreview": "住在主裡面的人，就多結果子；"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "8dfdd22e975fc771fb8eb0a64b80b1f68e30ca7d6ab1089530c888ec612f856b",
+      "textPreview": "這也提醒我們，生命的成長需要持續的連結與供應，而不是單靠自己的努力苦撐。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "a9655001736c55a733721890c42b004ad53378c8dc67c40fb68da2727ced2d8c",
+      "chars": 106,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">晨興餧養筆記</prosody><br…"
+    },
+    {
+      "hash": "4701c214174ce6c0b61ecf04fadbd18624e74beb0a77624d4883c799a4fee7c3",
+      "chars": 42,
+      "preview": "<speak>萬事都互相效力，叫愛神的人得益處（羅馬書八章28節）。</speak>"
+    },
+    {
+      "hash": "ec7b5b3161885e65ff70efbc70ea26c1a147cb5722c56966040b460e6a984a5e",
+      "chars": 44,
+      "preview": "<speak>這句話提醒我們，即使環境看似不利，仍有其積極的意義與學習。</speak>"
+    },
+    {
+      "hash": "1a0731c598002d51e7faf3c1bc7aa2d3f0bdfe0132d44813e3edfcbb3de8acce",
+      "chars": 78,
+      "preview": "<speak>清晨花一點時間安靜下來，把心思轉向積極而明亮的方向，往往能改變一整天看待事情的角度。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "4bdaf7c8c430e7abc3a5a5ced6ce1822290f5f6e369ab970728f90b3fb171241",
+      "chars": 105,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">牧者的帶領</prosody><bre…"
+    },
+    {
+      "hash": "ac597d394b67285faed42f050b7962579d401843b17f98af10237f2fad21d648",
+      "chars": 40,
+      "preview": "<speak>耶和華是我的牧者，我必不至缺乏（詩篇二三篇1節）。</speak>"
+    },
+    {
+      "hash": "b58da22c894caf34e12ed93fcd357f974be9836bdb0755da27c6b760ec3f006b",
+      "chars": 45,
+      "preview": "<speak>清晨親近主，使人一天都有力量與平安，能以從容面對各樣的挑戰。</speak>"
+    },
+    {
+      "hash": "c5a6802a90650c0c8710fb8358fabb33df864ae1ccb22a923544f0467e95319f",
+      "chars": 81,
+      "preview": "<speak>當我們願意放慢腳步、仔細聆聽內心的聲音，就更容易分辨哪些事情真正重要，哪些只是暫時的紛擾。<break time=\"320ms\"/></speak…"
+    },
+    {
+      "hash": "db7ad50fdec1dddd234140471aaad100ea7ac8fc851fe3491eab6c6ad7a4eeb4",
+      "chars": 38,
+      "preview": "<speak>我是葡萄樹，你們是枝子（約翰福音十五章5節）。</speak>"
+    },
+    {
+      "hash": "8a84849eec42089d06f460e4c16d95118f86d2d069a74a66014c4ca0d545d3c6",
+      "chars": 29,
+      "preview": "<speak>住在主裡面的人，就多結果子；</speak>"
+    },
+    {
+      "hash": "f0b99ac7b326eaf31aca9822d92f2a5849ef2960d972fa20679d26c76ab9c37d",
+      "chars": 72,
+      "preview": "<speak>這也提醒我們，生命的成長需要持續的連結與供應，而不是單靠自己的努力苦撐。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

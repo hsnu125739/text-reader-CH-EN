@@ -1,0 +1,131 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "body": 2,
+    "heading": 2,
+    "quote": 1
+  },
+  "sentenceCount": 6,
+  "totalBillableChars": 521,
+  "sentenceHashes": [
+    "fd1c34d1d7fe25459edb181647e4ce190b1f375eb000e9c4561b52fda2461538",
+    "59313df7866e1175d4672c132d196a419e4300c1ab32e499e04535e974a3faf7",
+    "07c1e0523c76979f5fbe9c05cdc7f215ed6169bbaf6498ca6864fc2cea001eac",
+    "85620371af1e9d6a30822a1b06fdd5af25aae4581577b3cda25dee58828b902b",
+    "701c49d0a0695a7bd132a64681e2967360253d84bd3cc1e650ac73efeb7302ad",
+    "96180b6ef4cdd5969eaa2576eb7497a2bbe060fc71ec66eeade6f755c966c58a"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "2be46c3d281ffc6d53f50743e1876a83753cb4051eb69408f05b454d64a02431",
+      "textPreview": "社區讀書會年度回顧"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "f2637d404c1ea7d6f4980efc0132c52674bdd20372cbb5e48ece5473bdb51e2e",
+      "textPreview": "今年讀書會共聚會二十四次，成員從八人成長到十五人。大家輪流導讀，從散文、小說到科普著作，討論的深…"
+    },
+    {
+      "role": "heading",
+      "level": 2,
+      "skipped": false,
+      "textHash": "21fff0c231549feb910862fc5c166cbe9902add5a9775acfecf1892b53de3f4c",
+      "textPreview": "最受歡迎的三本書"
+    },
+    {
+      "role": "quote",
+      "skipped": false,
+      "textHash": "8486367b7e0770519b8bb2557e1bb5d5574e4277cb320c78f2efa58e5fdba06b",
+      "textPreview": "閱讀不是逃避生活，而是為了更清楚地回到生活。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "f5f7956d54ec558b2d2fb9768ed7521788d2127df12a1cb08b2a1512a2d72656",
+      "textPreview": "明年我們計畫加入朗讀分享環節，讓每位成員都能用聲音詮釋自己最喜歡的段落，也邀請社區長輩一同參與。"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "2be46c3d281ffc6d53f50743e1876a83753cb4051eb69408f05b454d64a02431",
+      "textPreview": "社區讀書會年度回顧"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "537af28b886648ce364283999acbeadb5947063801eefb317ccf45bc3af45b3b",
+      "textPreview": "今年讀書會共聚會二十四次，成員從八人成長到十五人。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "4bae507bea38f550093af687f4c63bd6ef16062b237675bc741243dbef06442d",
+      "textPreview": "大家輪流導讀，從散文、小說到科普著作，討論的深度與廣度都明顯提升。"
+    },
+    {
+      "block": 2,
+      "role": "heading",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "21fff0c231549feb910862fc5c166cbe9902add5a9775acfecf1892b53de3f4c",
+      "textPreview": "最受歡迎的三本書"
+    },
+    {
+      "block": 3,
+      "role": "quote",
+      "lang": "zh",
+      "textHash": "8486367b7e0770519b8bb2557e1bb5d5574e4277cb320c78f2efa58e5fdba06b",
+      "textPreview": "閱讀不是逃避生活，而是為了更清楚地回到生活。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "f5f7956d54ec558b2d2fb9768ed7521788d2127df12a1cb08b2a1512a2d72656",
+      "textPreview": "明年我們計畫加入朗讀分享環節，讓每位成員都能用聲音詮釋自己最喜歡的段落，也邀請社區長輩一同參與。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "fd1c34d1d7fe25459edb181647e4ce190b1f375eb000e9c4561b52fda2461538",
+      "chars": 109,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">社區讀書會年度回顧</prosody>…"
+    },
+    {
+      "hash": "59313df7866e1175d4672c132d196a419e4300c1ab32e499e04535e974a3faf7",
+      "chars": 40,
+      "preview": "<speak>今年讀書會共聚會二十四次，成員從八人成長到十五人。</speak>"
+    },
+    {
+      "hash": "07c1e0523c76979f5fbe9c05cdc7f215ed6169bbaf6498ca6864fc2cea001eac",
+      "chars": 69,
+      "preview": "<speak>大家輪流導讀，從散文、小說到科普著作，討論的深度與廣度都明顯提升。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "85620371af1e9d6a30822a1b06fdd5af25aae4581577b3cda25dee58828b902b",
+      "chars": 110,
+      "preview": "<speak><break time=\"280ms\"/><prosody rate=\"95%\" pitch=\"-0.5st\">最受歡迎的三本書</prosody…"
+    },
+    {
+      "hash": "701c49d0a0695a7bd132a64681e2967360253d84bd3cc1e650ac73efeb7302ad",
+      "chars": 109,
+      "preview": "<speak><break time=\"220ms\"/><prosody rate=\"94%\">閱讀不是逃避生活，而是為了更清楚地回到生活。</prosody>…"
+    },
+    {
+      "hash": "96180b6ef4cdd5969eaa2576eb7497a2bbe060fc71ec66eeade6f755c966c58a",
+      "chars": 84,
+      "preview": "<speak>明年我們計畫加入朗讀分享環節，讓每位成員都能用聲音詮釋自己最喜歡的段落，也邀請社區長輩一同參與。<break time=\"320ms\"/></sp…"
+    }
+  ]
+}

@@ -96,12 +96,12 @@ export function PuaGlyphDialog({
   return (
     <Dialog open={open} onClose={onClose} title="造字辨識與替換" variant="modal">
       <div className="pua-dialog-intro">
-        <p className="hint-text" style={{ margin: 0 }}>
+        <p className="field-hint" style={{ margin: 0 }}>
           共偵測到 <strong>{glyphs.length}</strong> 種私用區（PUA）造字，已填入{' '}
           <strong>{mappedCount} / {glyphs.length}</strong> 種。套用後將同步替換全文並重算特徵與朗讀句。
         </p>
         {thumbStatus === 'loading' && (
-          <p className="hint-text" style={{ margin: '6px 0 0' }}>正在從原 PDF 繪製字形縮圖…</p>
+          <p className="field-hint" style={{ margin: '6px 0 0' }}>正在從原 PDF 繪製字形縮圖…</p>
         )}
         {thumbStatus === 'missing' && (
           <div className="alert alert-info" style={{ margin: '8px 0 0' }}>
@@ -117,7 +117,7 @@ export function PuaGlyphDialog({
           </div>
         )}
         {thumbStatus === 'error' && (
-          <p className="hint-text" style={{ margin: '6px 0 0' }}>
+          <p className="field-hint" style={{ margin: '6px 0 0' }}>
             字形縮圖繪製失敗，請參考前後文直接填入對應字元。
           </p>
         )}
@@ -148,7 +148,7 @@ export function PuaGlyphDialog({
                     </span>
                   )}
                   {g.firstPage !== undefined && (
-                    <span className="hint-text">首見 p.{g.firstPage}</span>
+                    <span className="field-hint">首見 p.{g.firstPage}</span>
                   )}
                 </div>
                 <div className="pua-glyph-samples">
@@ -158,7 +158,7 @@ export function PuaGlyphDialog({
                 </div>
                 {altOptions.length > 1 && (
                   <div className="pua-alts" role="group" aria-label={`${g.codePoint} 候選字元`}>
-                    <span className="hint-text">候選：</span>
+                    <span className="field-hint">候選：</span>
                     {altOptions.map((alt) => {
                       const active = (draft[g.char] ?? '') === alt;
                       return (

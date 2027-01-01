@@ -985,7 +985,7 @@ export function ReaderView({
 
         if (editMode) {
           return (
-            <div className="reader-toolbar-sub reader-toolbar-sub--edit" role="toolbar" aria-label="編輯工具列">
+            <div className="reader-toolbar-sub" role="toolbar" aria-label="編輯工具列">
               <select
                 className="select category-select"
                 aria-label="文章分類"
@@ -1824,7 +1824,7 @@ export function ReaderView({
               marginTop: 20,
               padding: 14,
               borderRadius: 10,
-              border: '1px solid var(--border-subtle)',
+              border: '1px solid var(--border)',
               background: 'var(--bg-surface)',
               display: 'flex',
               flexDirection: 'column',
