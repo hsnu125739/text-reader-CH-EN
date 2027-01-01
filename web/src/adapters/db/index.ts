@@ -1,3 +1,114 @@
-export * from './repository';
+import {
+  clearAllSources,
+  clearAudioCache,
+  clearLexicon,
+  clearTemplates,
+  deleteDocument,
+  deleteLexiconEntry,
+  deleteTemplate,
+  getAudio,
+  getCachedDocumentIds,
+  getCacheUsage,
+  getDocument,
+  getLibraryImportState,
+  getSettings,
+  getSourceByDocumentId,
+  getSourcesUsage,
+  importLibraryData,
+  isTombstoned,
+  listLexicon,
+  listSummaries,
+  listTemplates,
+  putAudio,
+  readLibraryForExport,
+  requestPersistentStorage,
+  saveDocument,
+  saveLexiconEntry,
+  saveSettings,
+  saveSource,
+  saveTemplate,
+  updateDocumentProgress,
+  type LibraryImportInput,
+  type LibraryImportResult,
+  type LibrarySnapshot,
+} from './repository';
+
+export { DB_NAME } from './repository';
+export type { LibraryImportInput, LibraryImportResult, LibrarySnapshot };
 export { deriveSummary, fillSettingsDefaults } from './schema';
 export { StorageError, classifyStorageError, type StorageErrorCode } from './errors';
+
+/**
+ * repository 門面（主流程階段契約設計 §7.1，M4 落地）：
+ * repository.ts 33 個扁平 export 不再直通消費端（舊 index 為 export *）；
+ * 對外只暴露依聚合分組的窄介面——消費端只 import 自己用到的 store，
+ * Persist 階段更只取其中四個操作組窄 port（app/persist PersistStore）。
+ * repository 內部拆分不在本設計範圍（§7.1），本層僅分組轉發、零行為改變；
+ * 直 import './repository' 由 eslint 禁止（adapters/db 內部除外）。
+ * deriveSummary／fillSettingsDefaults 為 schema 純函數（非儲存操作），
+ * 維持具名 export；錯誤型別同理。
+ */
+
+/** 文件兩層（摘要＋完整文件同交易；刪除寫 tombstone） */
+export const documentStore = {
+  listSummaries,
+  get: getDocument,
+  save: saveDocument,
+  updateProgress: updateDocumentProgress,
+  delete: deleteDocument,
+  isTombstoned,
+} as const;
+export type DocumentStore = typeof documentStore;
+
+/** 原始檔（source blob）與持久儲存請求 */
+export const sourceStore = {
+  save: saveSource,
+  getByDocumentId: getSourceByDocumentId,
+  usage: getSourcesUsage,
+  clearAll: clearAllSources,
+  requestPersistent: requestPersistentStorage,
+} as const;
+export type SourceStore = typeof sourceStore;
+
+/** 範本指紋（學習／失效由 core/templates 決策，此處只存取） */
+export const templateStore = {
+  list: listTemplates,
+  save: saveTemplate,
+  delete: deleteTemplate,
+  clear: clearTemplates,
+} as const;
+export type TemplateStore = typeof templateStore;
+
+/** 使用者詞典 */
+export const lexiconStore = {
+  list: listLexicon,
+  save: saveLexiconEntry,
+  delete: deleteLexiconEntry,
+  clear: clearLexicon,
+} as const;
+export type LexiconStore = typeof lexiconStore;
+
+/** 音訊快取（LRU 淘汰在 repository 內部） */
+export const audioCacheStore = {
+  get: getAudio,
+  put: putAudio,
+  usage: getCacheUsage,
+  clear: clearAudioCache,
+  cachedDocumentIds: getCachedDocumentIds,
+} as const;
+export type AudioCacheStore = typeof audioCacheStore;
+
+/** 使用者設定 */
+export const settingsStore = {
+  get: getSettings,
+  save: saveSettings,
+} as const;
+export type SettingsStore = typeof settingsStore;
+
+/** 書架匯出／匯入快照（S8 兩段式匯入的儲存面） */
+export const libraryStore = {
+  readForExport: readLibraryForExport,
+  importState: getLibraryImportState,
+  importData: importLibraryData,
+} as const;
+export type LibraryStore = typeof libraryStore;

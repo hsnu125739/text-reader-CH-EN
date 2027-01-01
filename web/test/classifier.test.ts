@@ -3,7 +3,7 @@ import {
   parseLocalFile,
   parsePastedTextAsync,
   type DocumentClassifier,
-} from '../src/core/pipeline';
+} from '../src/app/orchestrator';
 
 /**
  * 分類決策鏈測試：以注入的 fake classify 驗證 parsePastedTextAsync / parseLocalFile

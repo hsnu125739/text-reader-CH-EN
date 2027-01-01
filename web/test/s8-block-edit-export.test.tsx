@@ -30,23 +30,17 @@ import {
   type LibraryImportSelection,
 } from '../src/app/library-transfer';
 import {
-  deleteDocument,
-  getDocument,
-  getSettings,
-  importLibraryData,
-  listLexicon,
-  listSummaries,
-  listTemplates,
-  readLibraryForExport,
-  saveDocument,
-  saveLexiconEntry,
-  saveSettings,
-  saveTemplate,
-  updateDocumentProgress,
+  documentStore,
+  lexiconStore,
+  libraryStore,
+  settingsStore,
+  templateStore,
 } from '../src/adapters/db';
 import { EditBlock } from '../src/components/reader/EditBlock';
 import { LibraryTransferDialog } from '../src/components/LibraryTransfer';
-import { parsePastedText } from '../src/core/pipeline';
+import {
+  parsePastedText,
+} from '../src/app/orchestrator';
 import {
   buildSourceBlobRecord,
   collectUserCorrections,
@@ -327,11 +321,11 @@ describe('S8 Q-10 重新分析消失二次確認與 overrides 不持久化', () 
       SETTINGS,
       newId,
     )!;
-    await saveDocument(edited);
-    const loaded = await getDocument(edited.id);
+    await documentStore.save(edited);
+    const loaded = await documentStore.get(edited.id);
     expect(loaded?.blocks.filter((b) => b.origin === 'user-edit')).toHaveLength(2);
     expect(loaded?.userBlockEditCount).toBe(1);
-    const summary = (await listSummaries()).find((s) => s.id === edited.id);
+    const summary = (await documentStore.listSummaries()).find((s) => s.id === edited.id);
     expect(summary?.userBlockEditCount).toBe(1);
   });
 });
@@ -347,16 +341,16 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
   it('匯出快照：進度以摘要錨點為權威併入、已刪文件不匯出、sourceId 剝除', async () => {
     const doc = makeDoc();
     const withSource: DocumentRecord = { ...doc, sourceId: `src-${doc.id}` };
-    await saveDocument(withSource);
+    await documentStore.save(withSource);
     // 進度只寫摘要層（C-165），匯出須讀到最新進度
     const anchor = deriveProgressAnchor(withSource, 1);
-    await updateDocumentProgress(doc.id, anchor, 1);
+    await documentStore.updateProgress(doc.id, anchor, 1);
 
     const deleted = makeDoc();
-    await saveDocument(deleted);
-    await deleteDocument(deleted.id);
+    await documentStore.save(deleted);
+    await documentStore.delete(deleted.id);
 
-    const snapshot = await readLibraryForExport();
+    const snapshot = await libraryStore.readForExport();
     const exported = snapshot.documents.find((d) => d.id === doc.id);
     expect(exported?.lastSentenceIndex).toBe(1);
     expect(exported?.progressAnchor).toEqual(anchor);
@@ -372,19 +366,19 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
   it('round-trip：同 id 按書覆蓋，設定套用，句子重建，摘要衍生', async () => {
     const doc = makeDoc();
     const edited = addBlock(doc, null, { text: '備份中的手動段落。', role: 'body' }, SETTINGS, newId)!;
-    await saveDocument(edited);
-    await saveLexiconEntry({
+    await documentStore.save(edited);
+    await lexiconStore.save({
       id: 's8-lex-1', match: '測試詞', action: 'replace', value: '原值', source: 'user',
     });
-    await saveTemplate({
+    await templateStore.save({
       id: 's8-tpl-1', name: '範本', category: 'prose', hitCount: 2,
       autoCreated: true, confirmed: true,
       createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z',
       sourceKind: 'url', signature: { hostname: 'example.com', pathPrefix: '/a' },
     });
-    await saveSettings({ ...DEFAULT_SETTINGS, fontSizePx: 20 });
+    await settingsStore.save({ ...DEFAULT_SETTINGS, fontSizePx: 20 });
 
-    const snapshot = await readLibraryForExport();
+    const snapshot = await libraryStore.readForExport();
     const exportedSettings = { ...snapshot.settings, fontSizePx: 22 };
     const file = buildLibraryExport(
       { ...snapshot, settings: exportedSettings },
@@ -407,7 +401,7 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
       prepared.documents[0].sentences.some((s) => s.text.includes('備份中的手動段落')),
     ).toBe(true);
 
-    const result = await importLibraryData(prepared);
+    const result = await libraryStore.importData(prepared);
     expect(result.overwrittenDocumentCount).toBe(1);
     expect(result.revivedDocumentCount).toBe(0);
     expect(result.overwrittenLexiconCount).toBe(1);
@@ -418,32 +412,32 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
     expect(imported.userBlockEditCount).toBe(1);
 
     // 按書覆蓋：同 id 文件以備份為準，摘要已衍生
-    const original = await getDocument(edited.id);
+    const original = await documentStore.get(edited.id);
     expect(original?.title).toBe(edited.title);
-    const loadedImported = await getDocument(imported.id);
+    const loadedImported = await documentStore.get(imported.id);
     expect(loadedImported?.blocks).toHaveLength(edited.blocks.length);
-    const summaries = await listSummaries();
+    const summaries = await documentStore.listSummaries();
     expect(summaries.some((s) => s.id === imported.id)).toBe(true);
     expect(summaries.find((s) => s.id === imported.id)?.totalSentencesCount).toBe(
       imported.sentences.length,
     );
     // 設定以備份檔取代
-    expect((await getSettings()).fontSizePx).toBe(22);
+    expect((await settingsStore.get()).fontSizePx).toBe(22);
     expect(result.settings.fontSizePx).toBe(22);
     // 詞典/範本同 id 覆蓋，不新增重複筆
-    expect((await listLexicon()).filter((e) => e.match === '測試詞')).toHaveLength(1);
-    expect((await listTemplates()).filter((t) => t.name === '範本')).toHaveLength(1);
+    expect((await lexiconStore.list()).filter((e) => e.match === '測試詞')).toHaveLength(1);
+    expect((await templateStore.list()).filter((t) => t.name === '範本')).toHaveLength(1);
   });
 
   it('tombstone 同 id 被勾選匯入視為意圖復活', async () => {
     const doc = makeDoc();
-    await saveDocument(doc);
-    await deleteDocument(doc.id);
+    await documentStore.save(doc);
+    await documentStore.delete(doc.id);
     const file = buildLibraryExport(
       { documents: [doc], settings: DEFAULT_SETTINGS, lexicon: [], templates: [] },
       new Date(),
     );
-    const result = await importLibraryData(
+    const result = await libraryStore.importData(
       prepareLibraryImport(
         parseLibraryExport(JSON.stringify(file)),
         ALL_SELECTED([doc.id]),
@@ -451,7 +445,7 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
     );
     expect(result.revivedDocumentCount).toBe(1);
     expect(result.documents[0].id).toBe(doc.id);
-    expect(await getDocument(doc.id)).toBeDefined();
+    expect(await documentStore.get(doc.id)).toBeDefined();
   });
 
   it('同批重複文件 id：全檔拒絕（勾選以 id 為單位不可歧義）', () => {
@@ -466,10 +460,10 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
   it('勾選子集：未勾選書不動、設定/詞典/範本未勾選不取代', async () => {
     const keep = makeDoc();
     const overwrite = makeDoc();
-    await saveDocument(keep);
-    await saveDocument({ ...overwrite, title: '現有標題' });
-    await saveSettings({ ...DEFAULT_SETTINGS, fontSizePx: 20 });
-    await saveLexiconEntry({
+    await documentStore.save(keep);
+    await documentStore.save({ ...overwrite, title: '現有標題' });
+    await settingsStore.save({ ...DEFAULT_SETTINGS, fontSizePx: 20 });
+    await lexiconStore.save({
       id: 's8-lex-keep', match: '保留詞', action: 'replace', value: '現值', source: 'user',
     });
     const file = buildLibraryExport(
@@ -495,7 +489,7 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
     expect(preview.books.every((b) => b.overwritesExisting)).toBe(true);
     expect(preview.books[0].sentenceCount).toBe(keep.sentences.length);
 
-    const result = await importLibraryData(
+    const result = await libraryStore.importData(
       prepareLibraryImport(parsed, {
         documentIds: new Set([overwrite.id]),
         includeSettings: false,
@@ -505,11 +499,11 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
     );
     expect(result.documents).toHaveLength(1);
     expect(result.overwrittenDocumentCount).toBe(1);
-    expect((await getDocument(keep.id))?.title).toBe(keep.title);
-    expect((await getDocument(overwrite.id))?.title).toBe('備份覆蓋標題');
-    expect((await getSettings()).fontSizePx).toBe(20);
+    expect((await documentStore.get(keep.id))?.title).toBe(keep.title);
+    expect((await documentStore.get(overwrite.id))?.title).toBe('備份覆蓋標題');
+    expect((await settingsStore.get()).fontSizePx).toBe(20);
     expect(
-      (await listLexicon()).find((e) => e.id === 's8-lex-keep')?.value,
+      (await lexiconStore.list()).find((e) => e.id === 's8-lex-keep')?.value,
     ).toBe('現值');
   });
 });
@@ -581,16 +575,16 @@ describe('S8 匯入損毀檔/版本不符錯誤路徑（零寫入）', () => {
   });
 
   it('驗證失敗零寫入：書架與設定不變', async () => {
-    const before = await listSummaries();
-    const settingsBefore = await getSettings();
+    const before = await documentStore.listSummaries();
+    const settingsBefore = await settingsStore.get();
     const corrupt = JSON.parse(validFileJson()) as Record<string, unknown>;
     corrupt.version = 99;
-    // 比照 App 流程：parse 先行，throw 即不進 importLibraryData
+    // 比照 App 流程：parse 先行，throw 即不進 libraryStore.importData
     expect(() => parseLibraryExport(JSON.stringify(corrupt))).toThrowError(
       LibraryTransferError,
     );
-    expect(await listSummaries()).toHaveLength(before.length);
-    expect((await getSettings()).fontSizePx).toBe(settingsBefore.fontSizePx);
+    expect(await documentStore.listSummaries()).toHaveLength(before.length);
+    expect((await settingsStore.get()).fontSizePx).toBe(settingsBefore.fontSizePx);
   });
 });
 

@@ -1,4 +1,7 @@
 import JSZip from 'jszip';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   docxAdapter,
@@ -8,11 +11,11 @@ import {
   pasteAdapter,
   txtAdapter,
 } from '../src/adapters/formats/non-pdf';
-import { capabilitiesOf } from '../src/adapters/formats/registry';
+import { capabilitiesOf } from '../src/domain/capabilities';
 import {
   assertHardCharLimit,
   assertStorageQuotaForBytes,
-  softSizeWarning,
+  softSizeDegradation,
 } from '../src/app/input-boundary';
 import { withStorageNotice, type PipelineNotice } from '../src/app/notices';
 import {
@@ -20,7 +23,7 @@ import {
   parseLocalFile,
   parsePastedText,
   parsePastedTextAsync,
-} from '../src/core/pipeline';
+} from '../src/app/orchestrator';
 import {
   applyRulesForCategory,
   applyRulesWithContext,
@@ -30,13 +33,15 @@ import {
   expandBibleReferencesForSpeech as bibleExpand,
   isValidBibleChapter,
 } from '../src/domain/bible';
-import { expandBibleReferencesForSpeech as cleanerExpand } from '../src/core/cleaner';
 import {
   PipelineError,
   friendlyErrorMessage,
   wrapUnknownPipelineError,
 } from '../src/domain/errors';
+
 import type { TextBlock } from '@reader/shared';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 function makeFile(data: BlobPart, name: string): File {
   return new File([data], name);
@@ -121,12 +126,15 @@ describe('S3 非 PDF 管線統一', () => {
     expect(() => assertHardCharLimit(500_001, '貼上文字')).toThrow(PipelineError);
   });
 
-  it('PDF/EPUB 100MB 軟警告介面：超門檻回 notice 不 throw、未超為 null', () => {
+  it('PDF/EPUB 100MB 軟警告介面：超門檻回 degradation 不 throw、未超為 null', () => {
     const over = 100 * 1024 * 1024 + 1;
-    expect(softSizeWarning('epub', over)?.code).toBe('SOFT_SIZE_WARNING');
-    expect(softSizeWarning('pdf', over)?.kind).toBe('input');
-    expect(softSizeWarning('epub', 1024)).toBeNull();
-    expect(softSizeWarning('txt', over)).toBeNull();
+    expect(softSizeDegradation('epub', over)).toMatchObject({
+      stage: 'probe',
+      code: 'SOFT_SIZE_WARNING',
+    });
+    expect(softSizeDegradation('pdf', over)?.stage).toBe('probe');
+    expect(softSizeDegradation('epub', 1024)).toBeNull();
+    expect(softSizeDegradation('txt', over)).toBeNull();
   });
 
   it('IDB 配額檢查介面：不足明確報錯、足夠/無法估計放行', async () => {
@@ -233,8 +241,8 @@ describe('S3 非 PDF 管線統一', () => {
     expect(withCtx.blocks[0].text).toBe('正文。');
   });
 
-  it('bible.ts 單一住所：cleaner re-export 與 domain 同一實作、行為等價', () => {
-    expect(cleanerExpand).toBe(bibleExpand);
+  it('bible.ts 單一住所：M3 起 cleaner re-export 已刪，消費者直 import domain', () => {
+    expect(existsSync(path.join(HERE, '../src/core/cleaner.ts'))).toBe(false);
     expect(isValidBibleChapter('羅', 8)).toBe(true);
     expect(isValidBibleChapter('羅', 99)).toBe(false);
     expect(bibleExpand('（彼前三18）')).toContain('彼得前書');

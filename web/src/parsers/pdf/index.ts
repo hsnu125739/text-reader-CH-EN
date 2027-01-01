@@ -24,7 +24,7 @@ import type {
 import { LOW_CONFIDENCE_THRESHOLD } from '../../core/confidence';
 import type { Degradation } from '../../domain/types';
 import { loadPdfjs } from '../../core/pdfjs-loader';
-import { getPdfLayoutPolicy } from '../../core/rule-registry';
+import { getPdfLayoutPolicy } from './layout-policy';
 import { structureBlocks, type WebParseResult } from '../../core/structure/hierarchy';
 import { stripFileExtension } from '../txt';
 import type { PageLine } from './types';

@@ -2,8 +2,8 @@
  * 匯入用例（S5：LibraryView 只轉發匯入意圖，編排下沉 application 層，
  * 架構書 §8.2）。分類器／範本比對注入、進度回報、取消檢查集中於此；
  * 行為（進度文案、原始檔形狀）與移出前 LibraryView handler 逐字相同。
- * 取消：fetchUrl 真取消；本機解析無 signal 介面，於步驟間檢查 aborted
- * 並丟棄結果（不存檔、不開書），使用者面取消語意完整。
+ * 取消：fetchUrl 真取消；階段鏈（M2 非 PDF、M4 PDF 複合化）signal
+ * 逐階段邊界檢查真取消，取消不產出文件（不存檔、不開書）。
  */
 import type {
   DocumentRecord,
@@ -19,7 +19,7 @@ import {
   parsePastedTextAsync,
   type DocumentClassifier,
   type DocumentPagesClassifier,
-} from '../core/pipeline';
+} from '../app/orchestrator';
 import { matchTemplate } from '../core/templates';
 import type { MixedLangMode } from '../types/settings';
 import type { PipelineNotice } from './notices';
@@ -89,6 +89,7 @@ export async function executeImport(
         classify: classifier,
         mixedLangMode: ports.mixedLangMode,
         onNotice,
+        signal,
       });
       throwIfAborted(signal);
       return { doc, rawSource: { format: 'paste', data: intent.text } };
@@ -103,6 +104,7 @@ export async function executeImport(
         matchTemplate: templateMatcher,
         mixedLangMode: ports.mixedLangMode,
         onNotice,
+        signal,
       });
       throwIfAborted(signal);
       return {
@@ -128,6 +130,7 @@ export async function executeImport(
         matchTemplate: templateMatcher,
         mixedLangMode: ports.mixedLangMode,
         onNotice,
+        signal,
       });
       throwIfAborted(signal);
       return {

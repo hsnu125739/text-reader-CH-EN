@@ -3,8 +3,9 @@
  * a11y：tabs 補 tabpanel 關聯與方向鍵／Home／End 鍵盤流程（P29）。
  */
 import { useId, type RefObject } from 'react';
+import type { PersistedBlock } from '../../domain/types';
 import { useTabListKeyboard } from '../../hooks/useTabListKeyboard';
-import type { TextBlock } from '@reader/shared';
+import type {  } from '@reader/shared';
 import {
   BLOCK_FLAG_LABELS,
   getFlagGroup,
@@ -15,7 +16,7 @@ export type ReviewTab = 'all' | ReviewFlagGroup;
 
 interface ReviewBarProps {
   stickyRef: RefObject<HTMLDivElement | null>;
-  block: TextBlock;
+  block: PersistedBlock;
   index: number;
   queueLength: number;
   tab: ReviewTab;
@@ -24,7 +25,7 @@ interface ReviewBarProps {
   onJump: (index: number) => void;
   onClose: () => void;
   onPreviewClick: () => void;
-  onConfirm: (block: TextBlock) => void;
+  onConfirm: (block: PersistedBlock) => void;
 }
 
 const TABS: Array<{ value: ReviewTab; label: string }> = [

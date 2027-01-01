@@ -14,17 +14,19 @@ import type {
   TextBlock,
 } from '@reader/shared';
 import {
-  BIBLE_BOOK_ABBR_PATTERN,
-  BIBLE_VERSE_LINE_RE,
   CHAPTER_HEADING_RE,
   isNavLinkLine,
   isTocHeadingLine,
   isTocLeaderLine,
-} from '../../core/cleaner';
+} from '../../core/clean/predicates';
+import {
+  BIBLE_BOOK_ABBR_PATTERN,
+  BIBLE_VERSE_LINE_RE,
+} from '../../domain/bible';
 import {
   getPdfLayoutPolicy,
   type PdfLayoutPolicy,
-} from '../../core/rule-registry';
+} from './layout-policy';
 import {
   isStyleCompatible,
   mergeStyleFingerprints,

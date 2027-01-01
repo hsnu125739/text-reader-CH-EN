@@ -3,7 +3,6 @@ import {
   type DocCategory,
   type DocumentRecord,
   type FeatureId,
-  type TextBlock,
 } from '@reader/shared';
 import {
   DEFAULT_SETTINGS,
@@ -12,6 +11,7 @@ import {
 import {
   type LexiconEntry,
 } from '../../types/storage';
+import type { StructuredBlock } from '../../domain/types';
 import { detectDocumentFeatures } from '../features';
 import { getDistinctDocCategories } from '../rule-registry';
 import { resolveEffectiveLexicon } from './lexicon';
@@ -127,14 +127,14 @@ export function isPolicyOverridableSkippedRole(role: BlockRole): boolean {
 
 /** 判斷區塊或句子是否為可導航標題（heading 或有序 numbered，排除無序項目符號） */
 export function isNavigableHeading(
-  item: Pick<TextBlock, 'role' | 'numbering'>
+  item: Pick<StructuredBlock, 'role' | 'numbering'>
 ): boolean {
   return item.role === 'heading' || (item.role === 'numbered' && !item.numbering?.isBullet);
 }
 
 /** 計算閱讀頁與目錄的顯示層級（1–6）：heading 對應 L1–L6，numbered 往後延一位對應 L2–L6（L6 夾限為 6） */
 export function getDisplayHeadingLevel(
-  item: Pick<TextBlock, 'role' | 'level'>
+  item: Pick<StructuredBlock, 'role' | 'level'>
 ): number {
   const base = Math.min(Math.max(item.level ?? 1, 1), 6);
   return item.role === 'numbered' ? Math.min(base + 1, 6) : base;
@@ -142,7 +142,7 @@ export function getDisplayHeadingLevel(
 
 /** 判斷區塊在目前角色政策下是否納入朗讀句子列表（單一真相來源） */
 export function isBlockIncludedByPolicy(
-  block: Pick<TextBlock, 'role' | 'roleSource' | 'skipped' | 'numbering'>,
+  block: Pick<StructuredBlock, 'role' | 'roleSource' | 'skipped' | 'numbering'>,
   rolePolicy: Readonly<Record<BlockRole, RolePolicyAction>>
 ): boolean {
   // 速覽模式（body === 'skip'）排除無序項目符號，保留標題與有序編號

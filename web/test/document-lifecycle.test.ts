@@ -22,11 +22,13 @@ import {
 } from '../src/core/staged-loader';
 import { buildPdfBytes } from './pdf-builder';
 import {
-  applyGlyphMapToDocument,
   loadPendingSegment,
   parseLocalFile,
   parsePastedText,
-} from '../src/core/pipeline';
+} from '../src/app/orchestrator';
+import {
+  applyGlyphMapToDocument,
+} from '../src/core/rebuild';
 import {
   applyOverridesToBlocks,
   assignBlockAnchors,

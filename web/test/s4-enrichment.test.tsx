@@ -24,7 +24,9 @@ import {
   type EnrichmentNotice,
   type EnrichmentPorts,
 } from '../src/app/enrichment';
-import { parsePastedText } from '../src/core/pipeline';
+import {
+  parsePastedText,
+} from '../src/app/orchestrator';
 import { applyAiDecisions, selectAiWindow } from '../src/domain/ai-decisions';
 import { useLibrary } from '../src/hooks/useLibrary';
 import { useQuotaVoices } from '../src/hooks/useQuotaVoices';

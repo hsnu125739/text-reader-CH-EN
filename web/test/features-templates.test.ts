@@ -10,7 +10,7 @@ import {
 } from '../src/types/settings';
 import {
   expandBibleReferencesForSpeech,
-} from '../src/core/cleaner';
+} from '../src/domain/bible';
 import {
   BLOCK_FLAG_LABELS,
   detectBlockQualityFlags,
@@ -34,7 +34,7 @@ import { buildPdfBytes } from './pdf-builder';
 import {
   parseLocalFile,
   parsePastedText,
-} from '../src/core/pipeline';
+} from '../src/app/orchestrator';
 import {
   selectBlocksForAiClean,
 } from '../src/domain/ai-decisions';

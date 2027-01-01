@@ -21,7 +21,9 @@ import {
   type SourceFormat,
   type TemplateFingerprintRecord,
 } from '@reader/shared';
-import { updateDocumentReadingOptions } from '../core/pipeline';
+import {
+  updateDocumentReadingOptions,
+} from '../core/rebuild';
 import type { UserSettings } from '../types/settings';
 import type { LexiconEntry } from '../types/storage';
 

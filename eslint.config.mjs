@@ -4,13 +4,33 @@
 //   - web/src/core/**       must not import react / react-dom / components
 //   - web/src/parsers/**    must not import components / db
 //   - web/src/components/** must not import parsers directly
-//     (components go through core/pipeline instead)
+//     (components go through app/orchestrator instead)
+//   - Clean stage internals (core/clean/predicates, core/clean/steps)
+//     are not importable from app/components/hooks/adapters (M3):
+//     document-layer cleaning is reached only via the core/clean facade;
+//     legitimate predicate consumers are Extract pre-cleaning (parsers/**),
+//     Finalize sentence splitting, Enrich, and the rule engine itself
+//   - orchestration (app/orchestrator, app/import-document,
+//     app/enrichment, app/enrich-subpipeline, app/persist,
+//     domain/ai-decisions) must not branch on format names (M2 DoD):
+//     format differences live in capabilities declarations +
+//     Probe/Extract adapters only
+//   - intermediate layer must not reference the persisted block type
+//     (TextBlock/PersistedBlock, M5 D-S4): stage circulation is
+//     Raw -> Cleaned -> Structured -> Final; the persisted shape is
+//     visible only in boundary modules (domain/block-boundary,
+//     core/rebuild, domain/ai-decisions, app/edit-document,
+//     core/reanalyze, components, App) and parser internals
+//     (Extract-internal shape, design §4.1 parser internals unchanged)
+//   - repository internals (adapters/db/repository) are not importable
+//     outside adapters/db (M4): storage is reached only via the grouped
+//     facade stores in adapters/db/index (design §7.1)
 //   - web/src/parsers/pdf/** internal direction (pdf.ts 解構階段 6):
 //     types/constants are leaves, index.ts is the root, and imports only
 //     flow from higher layers to lower ones (no cycles, no same-layer
 //     imports). Layers, low to high:
 //       L0 types, constants
-//       L1 text-join, band, font-style, structure-hints
+//       L1 text-join, band, font-style, structure-hints, layout-policy (M4: PDF policy internalized)
 //       L2 layout, noise, restore, heading
 //       L3 extract, sample, assemble
 //       root index (orchestration; the only module others must not import)
@@ -35,7 +55,7 @@ const parsersImportPatterns = [
   {
     group: ['**/db/**', '../db/*', '../../db/*'],
     message:
-      'parsers/ must not import db/ (persistence belongs to core/pipeline and db/).',
+      'parsers/ must not import db/ (persistence belongs to app/persist and db/).',
   },
 ];
 const parsersSyntaxSelectors = [
@@ -46,7 +66,7 @@ const parsersSyntaxSelectors = [
   {
     selector: 'ImportExpression[source.value=/[/]db[/]/]',
     message:
-      'parsers/ must not import db/ (persistence belongs to core/pipeline and db/).',
+      'parsers/ must not import db/ (persistence belongs to app/persist and db/).',
   },
 ];
 
@@ -55,7 +75,7 @@ const parsersSyntaxSelectors = [
 // imports are banned, which also makes cycles impossible.
 const pdfLayers = [
   ['types', 'constants'],
-  ['text-join', 'band', 'font-style', 'structure-hints'],
+  ['text-join', 'band', 'font-style', 'structure-hints', 'layout-policy'],
   ['layout', 'noise', 'restore', 'heading'],
   ['extract', 'sample', 'assemble'],
 ];
@@ -150,6 +170,11 @@ export default tseslint.config(
               message:
                 'core/ must not import components/ (dependency direction is components -> core).',
             },
+            {
+              group: ['**/adapters/db/repository', '**/db/repository'],
+              message:
+                'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+            },
           ],
         },
       ],
@@ -165,6 +190,11 @@ export default tseslint.config(
           selector: 'ImportExpression[source.value=/[/]components[/]/]',
           message:
             'core/ must not import components/ (dependency direction is components -> core).',
+        },
+        {
+          selector: 'ImportExpression[source.value=/[/]db[/]repository$/]',
+          message:
+            'repository internals are not importable here; go through the adapters/db facade stores (M4).',
         },
       ],
     },
@@ -211,7 +241,17 @@ export default tseslint.config(
             {
               group: ['**/parsers/**', '../parsers/*', '../../parsers/*'],
               message:
-                'components/ must not import parsers/ directly; go through core/pipeline.',
+                'components/ must not import parsers/ directly; go through app/orchestrator.',
+            },
+            {
+              group: ['**/clean/predicates', '**/clean/steps'],
+              message:
+                'Clean stage internals are not importable from components/; go through the core/clean facade (M3).',
+            },
+            {
+              group: ['**/adapters/db/repository', '**/db/repository'],
+              message:
+                'repository internals are not importable here; go through the adapters/db facade stores (M4).',
             },
           ],
         },
@@ -221,7 +261,200 @@ export default tseslint.config(
         {
           selector: 'ImportExpression[source.value=/[/]parsers[/]/]',
           message:
-            'components/ must not import parsers/ directly; go through core/pipeline.',
+            'components/ must not import parsers/ directly; go through app/orchestrator.',
+        },
+        {
+          selector: 'ImportExpression[source.value=/[/]clean[/](predicates|steps)$/]',
+          message:
+            'Clean stage internals are not importable from components/; go through the core/clean facade (M3).',
+        },
+        {
+          selector: 'ImportExpression[source.value=/[/]db[/]repository$/]',
+          message:
+            'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+        },
+      ],
+    },
+  },
+  {
+    // M3 DoD：Clean 內部化——app/hooks/adapters 只准經 core/clean 門面
+    // （runCleanSteps），不得直 import 謂詞/步驟小模組；謂詞合法消費者
+    // 為 parsers（Extract 預清理）、core/sentences（Finalize）、
+    // domain/ai-decisions（Enrich）、core/rule-registry（規則引擎）。
+    files: [
+      'web/src/app/**/*.{ts,tsx}',
+      'web/src/hooks/**/*.{ts,tsx}',
+      'web/src/adapters/**/*.{ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/clean/predicates', '**/clean/steps'],
+              message:
+                'Clean stage internals are not importable here; go through the core/clean facade (M3).',
+            },
+            {
+              group: ['**/adapters/db/repository', '**/db/repository'],
+              message:
+                'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression[source.value=/[/]clean[/](predicates|steps)$/]',
+          message:
+            'Clean stage internals are not importable here; go through the core/clean facade (M3).',
+        },
+        {
+          selector: 'ImportExpression[source.value=/[/]db[/]repository$/]',
+          message:
+            'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+        },
+      ],
+    },
+  },
+  {
+    // M2 DoD：編排無格式名分支——格式差異只經 capabilities 宣告與
+    // Probe/Extract adapter；以格式名字面量做相等比較或 switch 分派
+    // 一律 error（型別位置的格式聯集、資料欄位值不受限）。
+    files: [
+      'web/src/app/orchestrator.ts',
+      'web/src/app/import-document.ts',
+      'web/src/app/enrichment.ts',
+      'web/src/app/persist.ts',
+      'web/src/app/enrich-subpipeline.ts',
+      'web/src/domain/ai-decisions.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "BinaryExpression[operator=/^(===|!==|==|!=)$/][left.type='Literal'][left.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
+          message:
+            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
+        },
+        {
+          selector:
+            "BinaryExpression[operator=/^(===|!==|==|!=)$/][right.type='Literal'][right.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
+          message:
+            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
+        },
+        {
+          selector:
+            'SwitchStatement[discriminant.property.name=/^(format|sourceFormat)$/]',
+          message:
+            'orchestration must not switch on format; read capabilities declarations instead (M2).',
+        },
+      ],
+    },
+  },
+  {
+    // M4 DoD：App 組裝層同樣只經門面 store 存取儲存（不再直 import 23 函數）。
+    files: ['web/src/App.tsx', 'web/src/main.tsx'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/adapters/db/repository', '**/db/repository'],
+              message:
+                'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression[source.value=/[/]db[/]repository$/]',
+          message:
+            'repository internals are not importable here; go through the adapters/db facade stores (M4).',
+        },
+      ],
+    },
+  },
+
+  {
+    // M5 DoD（D-S4）：中間層禁用持久化區塊型別——編排層與階段內部
+    // 只流通 Raw/Cleaned/Structured/Final；PersistedBlock 僅邊界模組
+    // 可見（block-boundary/rebuild/ai-decisions/edit-document/
+    // reanalyze/components/App 不在此清單），parser 內部依 §4.1 零改。
+    files: [
+      'web/src/app/orchestrator.ts',
+      'web/src/app/import-document.ts',
+      'web/src/app/enrichment.ts',
+      'web/src/app/enrich-subpipeline.ts',
+      'web/src/app/segment-loading.ts',
+      'web/src/app/classification.ts',
+      'web/src/app/input-boundary.ts',
+      'web/src/app/persist.ts',
+      'web/src/app/background-tasks.ts',
+      'web/src/app/notices.ts',
+      'web/src/core/clean/**/*.ts',
+      'web/src/core/structure/**/*.ts',
+      'web/src/core/rule-registry.ts',
+      'web/src/core/anchors.ts',
+      'web/src/core/confidence.ts',
+      'web/src/core/features.ts',
+      'web/src/core/sentences.ts',
+      'web/src/core/pua.ts',
+      'web/src/core/speech/options.ts',
+      'web/src/domain/stage.ts',
+      'web/src/domain/capabilities.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "Identifier[name='TextBlock']",
+          message:
+            'intermediate layer must not reference TextBlock; circulate Raw/Cleaned/Structured/Final and convert at domain/block-boundary (M5 D-S4).',
+        },
+        {
+          selector: "Identifier[name='PersistedBlock']",
+          message:
+            'intermediate layer must not reference PersistedBlock; circulate Raw/Cleaned/Structured/Final and convert at domain/block-boundary (M5 D-S4).',
+        },
+      ],
+    },
+  },
+  {
+    // M5：ai-decisions 為 Enrich 決策邊界（PersistedBlock 可見），
+    // 但同樣禁用 shared 原名，邊界形狀一律以 PersistedBlock 明示。
+    files: ['web/src/domain/ai-decisions.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "Identifier[name='TextBlock']",
+          message:
+            'use PersistedBlock at the Enrich decision boundary, not TextBlock (M5 D-S4).',
+        },
+        {
+          selector:
+            "BinaryExpression[operator=/^(===|!==|==|!=)$/][left.type='Literal'][left.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
+          message:
+            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
+        },
+        {
+          selector:
+            "BinaryExpression[operator=/^(===|!==|==|!=)$/][right.type='Literal'][right.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
+          message:
+            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
+        },
+        {
+          selector:
+            'SwitchStatement[discriminant.property.name=/^(format|sourceFormat)$/]',
+          message:
+            'orchestration must not switch on format; read capabilities declarations instead (M2).',
         },
       ],
     },

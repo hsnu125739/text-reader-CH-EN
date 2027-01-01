@@ -11,10 +11,8 @@ import {
   LexiconEntry,
 } from '../../types/storage';
 import {
-  bareUrlRe,
   CH_VERSE_RUN_RE,
   COLON_BIBLE_REF_RE,
-  footnoteRe,
   formatChVerseRun,
   formatColonBibleRef,
   FULL_COLON_BIBLE_REF_RE,
@@ -26,7 +24,8 @@ import {
   isValidColonBibleRef,
   parenCitationRe,
   TRAILING_DASH_CITATION_RE,
-} from '../cleaner';
+} from '../../domain/bible';
+import { bareUrlRe, footnoteRe } from './speech-text';
 import { getEffectiveCategory } from '../rule-registry';
 import { PUA_CHAR_RE, puaRunRe } from '../pua';
 import { applyReplaceLexiconToText, scanLexiconSpans } from './lexicon';

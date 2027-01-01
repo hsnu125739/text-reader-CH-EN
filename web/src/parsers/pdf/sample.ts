@@ -8,7 +8,8 @@
 // marker 判定），置於 ./constants。
 import type { FingerprintSignature } from '@reader/shared';
 import type * as PdfjsType from 'pdfjs-dist';
-import { BIBLE_VERSE_LINE_RE, collapseCjkSpaces } from '../../core/cleaner';
+import { collapseCjkSpaces } from '../../core/clean/predicates';
+import { BIBLE_VERSE_LINE_RE } from '../../domain/bible';
 import type { PdfTemplateSignature } from '../../core/templates';
 import { stripFileExtension } from '../txt';
 import { normalizeBandText } from './band';

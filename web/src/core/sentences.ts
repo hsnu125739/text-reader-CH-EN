@@ -3,12 +3,13 @@ import type {
   DocCategory,
   SentenceItem,
   SentenceLang,
-  TextBlock,
 } from '@reader/shared';
+import type { StructuredBlock } from '../domain/types';
 import type {
   MixedLangMode,
 } from '../types/settings';
-import { cleanTextForSpeech, isDecorativeSeparator } from './cleaner';
+import { isDecorativeSeparator } from './clean/predicates';
+import { cleanTextForSpeech } from './speech/speech-text';
 import { annotateText, isBlockIncludedByPolicy, type RolePolicyAction, type Span } from './speech';
 
 function cutsInsideSpan(pos: number, spans: readonly Span[]): boolean {
@@ -64,7 +65,7 @@ function countMatches(text: string, re: RegExp): number {
 /**
  * 判斷全文主語言：去除標點與數字後，CJK 佔比 >= 20% 判為 'zh'，否則 'en'。
  */
-export function detectPrimaryLang(blocks: TextBlock[]): SentenceLang {
+export function detectPrimaryLang(blocks: StructuredBlock[]): SentenceLang {
   const activeBlocks = blocks.filter((b) => !b.skipped && b.role !== 'noise');
   const source = activeBlocks.length > 0 ? activeBlocks : blocks;
 
@@ -324,10 +325,10 @@ export interface BuildSentencesOptions {
 }
 
 /**
- * 從 TextBlock[] 重建完整朗讀句子列表與預估總秒數。
+ * 從 StructuredBlock[]（Finalize／Rebuild 輸入）重建完整朗讀句子列表與預估總秒數。
  */
 export function buildSentencesFromBlocks(
-  blocks: TextBlock[],
+  blocks: StructuredBlock[],
   primaryLang: SentenceLang,
   mixedLangMode: MixedLangMode,
   rolePolicy?: Readonly<Record<BlockRole, RolePolicyAction>>,
@@ -336,11 +337,11 @@ export function buildSentencesFromBlocks(
   const sentences: SentenceItem[] = [];
   let totalSeconds = 0;
 
-  const isIncluded = (block: TextBlock): boolean =>
+  const isIncluded = (block: StructuredBlock): boolean =>
     rolePolicy ? isBlockIncludedByPolicy(block, rolePolicy) : !block.skipped;
 
   const emitBlockSentences = (
-    block: TextBlock,
+    block: StructuredBlock,
     idPrefix: string,
     sceneBreakAfter: boolean
   ): SentenceItem[] => {
@@ -376,7 +377,7 @@ export function buildSentencesFromBlocks(
 
   const repeatChorus =
     options?.category === 'sheet_music' && Boolean(options?.repeatChorus);
-  let chorusTemplate: Array<{ block: TextBlock; items: SentenceItem[] }> = [];
+  let chorusTemplate: Array<{ block: StructuredBlock; items: SentenceItem[] }> = [];
   let collectingChorus = false;
   let inLaterVerse = false;
   let repeatCount = 0;

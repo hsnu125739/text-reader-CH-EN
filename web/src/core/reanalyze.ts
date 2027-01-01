@@ -4,9 +4,9 @@ import {
   type DocCategory,
   type DocumentRecord,
   type SourceFormat,
-  type TextBlock,
   type UnmatchedOverride,
 } from '@reader/shared';
+import type { PersistedBlock } from '../domain/types';
 import {
   type MixedLangMode,
 } from '../types/settings';
@@ -14,17 +14,21 @@ import {
   type SourceBlobRecord,
 } from '../types/storage';
 import {
-  assignBlockAnchors,
   parseFetchedHtml,
   parseFetchedHtmlAsync,
   parseLocalFile,
   parsePastedText,
   parsePastedTextAsync,
-  rebuildDocument,
-  restructureBlocksForCategory,
   type DocumentClassifier,
   type DocumentPagesClassifier,
-} from './pipeline';
+} from '../app/orchestrator';
+import {
+  rebuildDocument,
+  restructureBlocksForCategory,
+} from './rebuild';
+import {
+  assignBlockAnchors,
+} from './anchors';
 import { buildDocStyleState } from './structure/hierarchy';
 import { detectPrimaryLang } from './sentences';
 import { computeSha256Hex } from './staged-loader';
@@ -78,7 +82,7 @@ async function blobToUint8Array(data: Blob | string): Promise<Uint8Array> {
 export function recordUserOverride(
   doc: DocumentRecord,
   blockId: string,
-  patch: Partial<Pick<TextBlock, 'role' | 'level' | 'skipped' | 'text'>>
+  patch: Partial<Pick<PersistedBlock, 'role' | 'level' | 'skipped' | 'text'>>
 ): BlockOverride[] {
   const existing = doc.overrides ?? [];
   const targetIdx = doc.blocks.findIndex((b) => b.id === blockId);
@@ -114,7 +118,7 @@ export function recordUserOverride(
   return [...existing, merged];
 }
 
-function overrideFromUserBlock(block: TextBlock): BlockOverride | null {
+function overrideFromUserBlock(block: PersistedBlock): BlockOverride | null {
   // S8/Q-10：user-edit 區塊不進 overrides 聯集（重新分析消失、不進 unmatched）
   if (block.origin === 'user-edit') return null;
   if (block.roleSource !== 'user' && block.levelSource !== 'user') return null;
@@ -156,7 +160,7 @@ export function describeUnmatchedOverride(item: UnmatchedOverride): string {
   return parts.join('；') || '手動修正';
 }
 
-function applyOverrideToBlock(block: TextBlock, ov: BlockOverride): void {
+function applyOverrideToBlock(block: PersistedBlock, ov: BlockOverride): void {
   if (ov.role !== undefined) {
     block.role = ov.role;
     if (ov.role !== 'heading' && ov.role !== 'numbered') {
@@ -190,9 +194,9 @@ function applyOverrideToBlock(block: TextBlock, ov: BlockOverride): void {
  * level 僅能套在 heading/numbered 上；套不進去的 level 同樣進 unmatched。
  */
 export function applyOverridesToBlocks(
-  newBlocks: TextBlock[],
+  newBlocks: PersistedBlock[],
   overrides: readonly BlockOverride[]
-): { blocks: TextBlock[]; unmatchedOverrides: UnmatchedOverride[] } {
+): { blocks: PersistedBlock[]; unmatchedOverrides: UnmatchedOverride[] } {
   const anchored = assignBlockAnchors(newBlocks);
   if (overrides.length === 0) {
     return { blocks: anchored, unmatchedOverrides: [] };
@@ -216,7 +220,7 @@ export function applyOverridesToBlocks(
       ...fields,
     });
   };
-  const levelDropped = (ov: BlockOverride, block: TextBlock): boolean =>
+  const levelDropped = (ov: BlockOverride, block: PersistedBlock): boolean =>
     ov.level !== undefined && block.level !== ov.level;
 
   // 階段 1：精準 anchor 命中

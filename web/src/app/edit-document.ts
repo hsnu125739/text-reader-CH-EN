@@ -17,14 +17,16 @@
 import type {
   BlockRole,
   DocumentRecord,
-  TextBlock,
   UnmatchedOverride,
 } from '@reader/shared';
+import type { PersistedBlock } from '../domain/types';
 import {
-  blockAnchorBaseKey,
   rebuildDocument,
   updateDocumentReadingOptions,
-} from '../core/pipeline';
+} from '../core/rebuild';
+import {
+  blockAnchorBaseKey,
+} from '../core/anchors';
 import {
   applyOverridesToBlocks,
   collectUserCorrections,
@@ -152,7 +154,7 @@ export function planReanalyze(
 }
 
 /** 為新區塊產生不與既有 anchor 衝突的 anchor（既有 anchor 不重算、不漂移） */
-function freshAnchor(block: TextBlock, existing: readonly TextBlock[]): string {
+function freshAnchor(block: PersistedBlock, existing: readonly PersistedBlock[]): string {
   const baseKey = blockAnchorBaseKey(block);
   const used = new Set(existing.map((b) => b.anchor).filter(Boolean));
   let occ = 0;
@@ -160,13 +162,13 @@ function freshAnchor(block: TextBlock, existing: readonly TextBlock[]): string {
   return `${baseKey}|${occ}`;
 }
 
-function renumber(blocks: TextBlock[]): TextBlock[] {
+function renumber(blocks: PersistedBlock[]): PersistedBlock[] {
   return blocks.map((b, i) => (b.order === i ? b : { ...b, order: i }));
 }
 
 function commitBlockEdit(
   doc: DocumentRecord,
-  blocks: TextBlock[],
+  blocks: PersistedBlock[],
   settings: EditSettings,
 ): DocumentRecord {
   return rebuildDocument(
@@ -197,7 +199,7 @@ export function addBlock(
   if (afterBlockId !== null && afterIdx === -1) return null;
   const neighbor = doc.blocks[afterIdx] ?? doc.blocks[0];
   const structural = input.role === 'heading' || input.role === 'numbered';
-  const block: TextBlock = {
+  const block: PersistedBlock = {
     id: newId(),
     order: afterIdx + 1,
     role: input.role,
@@ -264,7 +266,7 @@ export function splitBlock(
   if (!leftText.trim() || !rightText.trim()) return null;
 
   const original = doc.blocks[idx];
-  const first: TextBlock = {
+  const first: PersistedBlock = {
     ...original,
     text: leftText,
     origin: 'user-edit',
@@ -272,7 +274,7 @@ export function splitBlock(
     ...(original.level !== undefined ? { levelSource: 'user' as const } : {}),
   };
   delete first.rawText;
-  const second: TextBlock = {
+  const second: PersistedBlock = {
     ...original,
     id: newId(),
     order: idx + 1,

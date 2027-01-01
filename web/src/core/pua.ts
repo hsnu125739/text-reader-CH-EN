@@ -1,4 +1,4 @@
-import type { TextBlock } from '@reader/shared';
+import type { RawBlock, StructuredBlock } from '../domain/types';
 import { loadPdfjs } from './pdfjs-loader';
 
 /** Unicode 私用區（BMP Private Use Area） */
@@ -29,7 +29,7 @@ export function formatCodePoint(ch: string): string {
 /**
  * 掃描區塊清單（優先取 rawText）統計去重後的 PUA 造字資訊與前後文範例。
  */
-export function collectPuaGlyphs(blocks: readonly TextBlock[]): PuaGlyphInfo[] {
+export function collectPuaGlyphs(blocks: readonly RawBlock[]): PuaGlyphInfo[] {
   const map = new Map<string, PuaGlyphInfo>();
 
   for (const block of blocks) {
@@ -75,22 +75,22 @@ export function collectPuaGlyphs(blocks: readonly TextBlock[]): PuaGlyphInfo[] {
  * - 永遠從 `block.rawText ?? block.text` 重新計算，確保修改對映或還原原文皆無損冪等。
  * - 若替換後與原始文字相同，自動清除 `rawText` 避免額外記憶體負擔。
  */
-export function applyGlyphMapToBlocks(
-  blocks: readonly TextBlock[],
+export function applyGlyphMapToBlocks<T extends StructuredBlock>(
+  blocks: readonly T[],
   glyphMap: Record<string, string>
-): TextBlock[] {
+): T[] {
   const entries = Object.entries(glyphMap).filter(([k, v]) => k.length > 0 && v.length > 0);
   return blocks.map((block) => {
     const src = block.rawText ?? block.text;
     if (entries.length === 0) {
       if (block.rawText === undefined) return block;
-      const next: TextBlock = { ...block, text: src };
+      const next: T = { ...block, text: src };
       delete next.rawText;
       return next;
     }
     if (!PUA_CHAR_RE.test(src)) {
       if (block.rawText === undefined) return block;
-      const next: TextBlock = { ...block, text: src };
+      const next: T = { ...block, text: src };
       delete next.rawText;
       return next;
     }
@@ -110,7 +110,7 @@ export function applyGlyphMapToBlocks(
 
     if (!changed) {
       if (block.rawText === undefined) return block;
-      const next: TextBlock = { ...block, text: src };
+      const next: T = { ...block, text: src };
       delete next.rawText;
       return next;
     }
@@ -126,7 +126,7 @@ export function applyGlyphMapToBlocks(
  * - 若鄰近造字已在使用者 `glyphMap` 中對映，直接代入已確認字元以提供乾淨語境。
  */
 export function buildNumberedPuaContexts(
-  blocks: readonly TextBlock[],
+  blocks: readonly RawBlock[],
   targetGlyphs: readonly PuaGlyphInfo[],
   glyphMap?: Record<string, string>,
   options?: { contextRadius?: number; maxSamples?: number }

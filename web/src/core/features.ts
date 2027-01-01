@@ -1,4 +1,5 @@
-import type { DocCategory, FeatureId, TextBlock } from '@reader/shared';
+import type { DocCategory, FeatureId } from '@reader/shared';
+import type { StructuredBlock } from '../domain/types';
 import {
   BIBLE_BOOK_MAX_CHAPTERS,
   BIBLE_FULL_NAME_TO_ABBR,
@@ -45,7 +46,7 @@ const DIALOGUE_QUOTE_RE = /[「『“][^」』”]{2,}[」』”]/g;
 const LATEX_MATH_RE = /\$\$[\s\S]+?\$\$|\\(?:frac|sum|int|sqrt|alpha|beta|gamma|theta|lambda|sigma)\b|\\[()[\]]/;
 const UNICODE_MATH_RE = /[∑∏∫√∞≈≠≤≥±×÷∂∇∀∃∈∉⊂⊃∪∩]/g;
 
-function hasBibleRefsFeature(blocks: readonly TextBlock[], category?: DocCategory): boolean {
+function hasBibleRefsFeature(blocks: readonly StructuredBlock[], category?: DocCategory): boolean {
   if (category === 'bible_outline') return true;
 
   const singleCharRefs = new Set<string>();
@@ -92,7 +93,7 @@ function hasBibleRefsFeature(blocks: readonly TextBlock[], category?: DocCategor
  * 確定性偵測文件內容特徵（可並存），供特徵規則、朗讀選項與標註器使用。
  */
 export function detectDocumentFeatures(
-  blocks: readonly TextBlock[],
+  blocks: readonly StructuredBlock[],
   category?: DocCategory
 ): FeatureId[] {
   const features: FeatureId[] = [];

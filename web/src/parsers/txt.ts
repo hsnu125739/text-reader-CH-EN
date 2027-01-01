@@ -2,7 +2,7 @@ import type { BlockRole, TextBlock } from '@reader/shared';
 import {
   isDecorativeSeparator,
   parseSimpleHeading,
-} from '../core/cleaner';
+} from '../core/clean/predicates';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import { computeIndentSlot, type BlockLayoutHint } from '../core/structure/numbering';
 import { PipelineError } from '../domain/errors';

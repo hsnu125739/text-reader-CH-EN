@@ -1,6 +1,10 @@
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
-import { parseFetchedHtml, parseLocalFile, parsePastedText } from '../src/core/pipeline';
+import {
+  parseFetchedHtml,
+  parseLocalFile,
+  parsePastedText,
+} from '../src/app/orchestrator';
 
 function makeFile(data: BlobPart, name: string, type = ''): File {
   return new File([data], name, { type });

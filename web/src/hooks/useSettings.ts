@@ -4,7 +4,7 @@
  * 狀態＋ref 鏡像＋落盤，並提供「哪些變更需要重建目前文件句子」的純判斷。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { saveSettings } from '../adapters/db';
+import { settingsStore } from '../adapters/db';
 import { resolveRolePolicy } from '../core/speech';
 import { DEFAULT_SETTINGS, type UserSettings } from '../types/settings';
 
@@ -35,7 +35,7 @@ export function classifySettingsChange(
   };
 }
 
-export function useSettings(persist: (settings: UserSettings) => Promise<unknown> = saveSettings) {
+export function useSettings(persist: (settings: UserSettings) => Promise<unknown> = settingsStore.save) {
   const [settings, setSettingsState] = useState<UserSettings>(DEFAULT_SETTINGS);
   const settingsRef = useRef(settings);
   // ref 紀律（S5）：render 期不寫 ref；變更入口同步寫入、effect 兜底同步

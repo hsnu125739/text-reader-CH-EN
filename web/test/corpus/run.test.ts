@@ -19,7 +19,10 @@ import {
   MixedLangMode,
 } from '../../src/types/settings';
 import { afterAll, describe, expect, it } from 'vitest';
-import { parseFetchedHtml, parseLocalFile } from '../../src/core/pipeline';
+import {
+  parseFetchedHtml,
+  parseLocalFile,
+} from '../../src/app/orchestrator';
 import {
   buildBaseline,
   diffBaseline,

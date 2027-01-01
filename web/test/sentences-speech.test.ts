@@ -14,10 +14,12 @@ import {
 import { analyzeDocumentStructure } from '../src/core/structure/hierarchy';
 import {
   parsePastedText,
+} from '../src/app/orchestrator';
+import {
   updateDocumentBlocks,
   updateDocumentMixedLangMode,
   updateDocumentReadingOptions,
-} from '../src/core/pipeline';
+} from '../src/core/rebuild';
 import {
   applyAiDecisions,
 } from '../src/domain/ai-decisions';

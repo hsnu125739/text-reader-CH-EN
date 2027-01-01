@@ -2,8 +2,8 @@
  * 聖經領域知識單一住所（S3，架構書 v2 §7.2／P21）：
  * 書卷表（簡稱/全名/章數上限/簡繁對照）、引用解析與朗讀展開。
  * 原散落 cleaner.ts（引用 regex/展開）與 features.ts（書卷表/章數驗證），
- * 兩者互相 import；抽至 domain 後 cleaner/features 只 re-export 相容舊入口，
- * 新程式一律 import 本檔。演算法與常數逐字搬移，行為零變更（corpus 守護）。
+ * 兩者互相 import；抽至 domain 後 features 僅 re-export 相容舊入口
+ * （cleaner re-export 已於 M3 刪除），消費者一律直 import 本檔。演算法與常數逐字搬移，行為零變更（corpus 守護）。
  */
 
 /** 聖經 66 卷繁體中文簡稱（含異體字「啓」與冒號用約一／約二／約三）各書章數上限表 */

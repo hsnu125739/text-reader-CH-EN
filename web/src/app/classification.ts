@@ -1,17 +1,19 @@
 import type {
-  CategorySource,
   DocCategory,
   FingerprintSignature,
   TemplateFingerprintRecord,
 } from '@reader/shared';
-import type { Degradation } from '../domain/types';
+import type { CategoryDecision, Degradation } from '../domain/types';
+
+export type { CategoryDecision };
 
 /**
  * ClassificationService（S1 凍結、S7 PDF 接軌，架構書 v2 §5.1）：分類決策邏輯唯一實作。
  * 決策鏈：指定（specified）＞範本命中＞直接逐單位＞整份 AI＞低信心自適應升級＞降級 prose。
  * 時機由 adapter capabilities 宣告（Q-01：PDF 解析前、非 PDF 解析後），樣本來源不變。
- * PDF 以方案 A callback 反轉接入（Q-13）：pdf.ts 內部在既有分類點呼叫封裝層綁定的
- * matchTemplate／classify／classifyPages，三者分別委派 decideHead／decide／decidePages，
+ * PDF 以複合階段內部 callback 接入（Q-13／設計 §2.4）：parsers/pdf/ 在既有分類點
+ * 呼叫封裝層綁定的 matchTemplate／classify／classifyPages，三者分別委派
+ * decideHead／decide／decidePages，
  * 時機與樣本（glyph 原文＋首頁縮圖）不變；長 PDF 首段可比對範本（Q-03）由封裝層
  * 僅在首段傳入 matchTemplate、pdf.ts 閘門放行 rangeStart===1 共同執行。
  * specified/user 不計入範本學習證據（Q-09）：以 learnable 旗標明示。
@@ -50,14 +52,16 @@ export const DEFAULT_CLASSIFY_POLICY: ClassifyPolicy = {
   allowTemplateOnStagedFirstSegment: false,
 };
 
-export interface CategoryDecision {
-  category: DocCategory;
-  source: CategorySource;
-  confidence?: number;
-  templateId?: string;
-  /** 是否可計入範本學習證據（僅 ai/fingerprint 為 true） */
-  learnable: boolean;
-  degradations: Degradation[];
+/**
+ * 指定／預設決策（無 AI 分類的同步入口用，與 decide 同步段等價）：
+ * 指定類別→specified，未指定→prose/default；learnable 皆 false（Q-09）。
+ */
+export function specifiedOrDefaultDecision(
+  specifiedCategory?: DocCategory,
+): CategoryDecision {
+  return specifiedCategory
+    ? { category: specifiedCategory, source: 'specified', learnable: false, degradations: [] }
+    : { category: 'prose', source: 'default', learnable: false, degradations: [] };
 }
 
 export interface ClassifyInput {

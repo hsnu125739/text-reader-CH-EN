@@ -1,7 +1,8 @@
-import type { SourceFormat, TextBlock } from '@reader/shared';
-import { capabilitiesOf } from '../adapters/formats/registry';
+import type { SourceFormat } from '@reader/shared';
+import type { RawBlock } from '../domain/types';
+import { capabilitiesOf } from '../domain/capabilities';
 import { PipelineError } from '../domain/errors';
-import type { PipelineNotice } from './notices';
+import type { Degradation } from '../domain/types';
 
 /**
  * 輸入邊界統一（S3，C-171／Q-11／D-05）：
@@ -35,13 +36,13 @@ export function assertHardCharLimit(charCount: number, formatLabel: string): voi
 }
 
 /** 抽出文字字數（blocks text 合計；docx/網頁硬上限以此計，D-05） */
-export function extractedCharCount(blocks: readonly TextBlock[]): number {
+export function extractedCharCount(blocks: readonly Pick<RawBlock, 'text'>[]): number {
   return blocks.reduce((acc, b) => acc + b.text.length, 0);
 }
 
 export function assertExtractedWithinLimit(
   format: SourceFormat,
-  blocks: readonly TextBlock[],
+  blocks: readonly Pick<RawBlock, 'text'>[],
 ): void {
   const policy = capabilitiesOf(format).inputLimit;
   if (policy.kind !== 'hard-chars') return;
@@ -56,7 +57,7 @@ export function assertExtractedWithinLimit(
 }
 
 export function assertBlocksNonEmpty(
-  blocks: readonly TextBlock[],
+  blocks: readonly Pick<RawBlock, 'text'>[],
   formatLabel: string,
 ): void {
   const hasReadable = blocks.some((b) => b.text.trim().length > 0);
@@ -70,20 +71,22 @@ export function assertBlocksNonEmpty(
 }
 
 /**
- * 軟警告介面（PDF/EPUB，D-05）：超過門檻回傳非阻斷 notice，不 throw。
+ * 軟警告降級事實（PDF/EPUB，D-05；M2 改 degradations 形狀）：
+ * 超過門檻回傳 stage='probe' 的 Degradation，不 throw；編排層經
+ * StageOutcome 統一轉非阻斷 notice（app/notices 映射 kind='input'）。
  * S7 起 PDF 由封裝 adapter probe 呼叫（與 EPUB 一致），不觸碰 pdf.ts 解析。
  */
-export function softSizeWarning(
+export function softSizeDegradation(
   format: SourceFormat,
   byteLength: number,
-): PipelineNotice | null {
+): Degradation | null {
   const policy = capabilitiesOf(format).inputLimit;
   if (policy.kind !== 'soft-bytes') return null;
   if (byteLength <= policy.warnBytes) return null;
   const mb = (byteLength / (1024 * 1024)).toFixed(1);
   const warnMb = Math.round(policy.warnBytes / (1024 * 1024));
   return {
-    kind: 'input',
+    stage: 'probe',
     code: 'SOFT_SIZE_WARNING',
     message: `檔案大小約 ${mb} MB，超過 ${warnMb} MB 提示門檻，將佔用較多本機儲存空間；仍可繼續匯入。`,
   };

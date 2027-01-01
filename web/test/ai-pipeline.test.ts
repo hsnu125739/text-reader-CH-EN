@@ -5,11 +5,13 @@ import {
   getReviewQueueBlocks,
 } from '../src/core/confidence';
 import {
-  applyGlyphMapToDocument,
   parsePastedText,
   parsePastedTextAsync,
+} from '../src/app/orchestrator';
+import {
+  applyGlyphMapToDocument,
   updateDocumentCategory,
-} from '../src/core/pipeline';
+} from '../src/core/rebuild';
 import {
   applyAiDecisions,
   applyAiHierarchyDecisions,

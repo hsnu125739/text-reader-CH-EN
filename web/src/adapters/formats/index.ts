@@ -19,10 +19,12 @@ export {
 } from './non-pdf';
 export type {
   ExtractOutcome,
+  ExtractParams,
   FormatAdapter,
   LocalFileInput,
   ProbeResult,
   StagedPlan,
+  UnitRange,
 } from './registry';
 
 /**

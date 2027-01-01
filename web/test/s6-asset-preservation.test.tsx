@@ -12,7 +12,12 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import type { DocumentRecord, TextBlock } from '@reader/shared';
 import { ReaderNotices } from '../src/components/reader/ReaderToolbar';
-import { applyGlyphMapToDocument, parsePastedText } from '../src/core/pipeline';
+import {
+  parsePastedText,
+} from '../src/app/orchestrator';
+import {
+  applyGlyphMapToDocument,
+} from '../src/core/rebuild';
 import { planPrefetchIndices, ReaderPlayer, type PlayerAdapters, type PlayerAudioElement, type PlayerState } from '../src/core/player';
 import {
   applyOverridesToBlocks,
