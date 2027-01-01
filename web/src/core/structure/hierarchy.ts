@@ -15,6 +15,7 @@ import {
 } from './numbering';
 import { detectDocumentFeatures } from '../features';
 import { applyRulesForBlocksByPage, ensureBibleHeadingSpaces } from '../rule-registry';
+import type { Degradation } from '../../domain/types';
 import {
   alignmentRank,
   computeStyleKey,
@@ -1187,7 +1188,8 @@ export function structureBlocks(
   rawHints: readonly (BlockLayoutHint | undefined)[] | undefined,
   fallbackCategory: DocCategory = 'prose',
   pageCategories?: Record<number, DocCategory>,
-  priorStyleState?: DocStyleState
+  priorStyleState?: DocStyleState,
+  options?: { onDegradation?: (d: Degradation) => void }
 ): { blocks: TextBlock[]; alignedHints: (BlockLayoutHint | undefined)[] } {
   const hintsById = new Map<string, BlockLayoutHint>();
   const preBlocks = rawBlocks.map((b, i) => {
@@ -1205,7 +1207,9 @@ export function structureBlocks(
   const features = detectDocumentFeatures(preBlocks, fallbackCategory);
   // 若為類別切換（區塊已具 numbered/tokenType），先補齊經文綱目空白再進結構分析，避免無空白大點退回 body
   const spacedPre = ensureBibleHeadingSpaces(preBlocks, fallbackCategory, pageCategories);
-  const ruled = applyRulesForBlocksByPage(spacedPre, fallbackCategory, pageCategories, features);
+  const ruled = applyRulesForBlocksByPage(spacedPre, fallbackCategory, pageCategories, features, {
+    onDegradation: options?.onDegradation,
+  });
   const alignedHints = ruled.map((b) => hintsById.get(b.id) ?? b.style);
   const blocks = ensureBibleHeadingSpaces(
     analyzeDocumentStructure(ruled, alignedHints, fallbackCategory, pageCategories, priorStyleState),
