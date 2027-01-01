@@ -10,6 +10,11 @@
       "types": "./types.ts",
       "development": "./types.ts",
       "default": "./dist/types.js"
+    },
+    "./contract": {
+      "types": "./contract.ts",
+      "development": "./contract.ts",
+      "default": "./dist/contract.js"
     }
   },
   "scripts": {

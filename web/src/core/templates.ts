@@ -1,30 +1,14 @@
 import type {
   DocCategory,
   FingerprintSignature,
+  PdfTemplateSignature,
   TemplateFingerprintRecord,
+  UrlTemplateSignature,
 } from '@reader/shared';
 
-export interface PdfTemplateSignature {
-  pageWidth: number;
-  pageHeight: number;
-  bodyFontSize: number;
-  leftMargin: number;
-  headerFooterTokens: string[];
-  producer?: string;
-  outlineMarkers: string[];
-  [key: string]: unknown;
-}
+export type { PdfTemplateSignature, UrlTemplateSignature };
 
-export interface UrlTemplateSignature {
-  hostname: string;
-  pathPrefix: string;
-  [key: string]: unknown;
-}
-
-export interface TemplateCandidate {
-  sourceKind: 'pdf' | 'url';
-  signature: Record<string, unknown>;
-}
+export type TemplateCandidate = FingerprintSignature;
 
 function generateTemplateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -61,8 +45,8 @@ function hasIntersection(a: readonly string[], b: readonly string[]): boolean {
 }
 
 function matchesPdfSignature(
-  a: Record<string, unknown>,
-  b: Record<string, unknown>
+  a: PdfTemplateSignature,
+  b: PdfTemplateSignature
 ): boolean {
   const wA = asNumber(a.pageWidth);
   const wB = asNumber(b.pageWidth);
@@ -109,8 +93,8 @@ function matchesPdfSignature(
 }
 
 function matchesUrlSignature(
-  a: Record<string, unknown>,
-  b: Record<string, unknown>
+  a: UrlTemplateSignature,
+  b: UrlTemplateSignature
 ): boolean {
   const hostA = typeof a.hostname === 'string' ? a.hostname.toLowerCase() : '';
   const hostB = typeof b.hostname === 'string' ? b.hostname.toLowerCase() : '';
@@ -140,6 +124,21 @@ export function extractUrlTemplateSignature(sourceRef: string): FingerprintSigna
   }
 }
 
+/** matcher 註冊表（窮舉）：新增來源種類必須在此註冊，編譯期強制 */
+export const TEMPLATE_MATCHERS: Record<
+  FingerprintSignature['sourceKind'],
+  (candidate: FingerprintSignature, tpl: TemplateFingerprintRecord) => boolean
+> = {
+  pdf: (candidate, tpl) =>
+    candidate.sourceKind === 'pdf' &&
+    tpl.sourceKind === 'pdf' &&
+    matchesPdfSignature(candidate.signature, tpl.signature),
+  url: (candidate, tpl) =>
+    candidate.sourceKind === 'url' &&
+    tpl.sourceKind === 'url' &&
+    matchesUrlSignature(candidate.signature, tpl.signature),
+};
+
 /**
  * 比對候選指紋與既有本機範本清單。
  * 預設僅比對已確認生效的範本（`onlyConfirmed: true`），命中多筆時優先取命中次數較高者。
@@ -151,11 +150,8 @@ export function matchTemplate(
 ): TemplateFingerprintRecord | null {
   const onlyConfirmed = opts?.onlyConfirmed ?? true;
   const matched = templates.filter((tpl) => {
-    if (tpl.sourceKind !== candidate.sourceKind) return false;
     if (onlyConfirmed && !tpl.confirmed) return false;
-    return candidate.sourceKind === 'pdf'
-      ? matchesPdfSignature(candidate.signature, tpl.signature)
-      : matchesUrlSignature(candidate.signature, tpl.signature);
+    return TEMPLATE_MATCHERS[candidate.sourceKind](candidate, tpl);
   });
 
   if (matched.length === 0) return null;
@@ -171,27 +167,15 @@ export function matchTemplate(
  */
 export function recordTemplateObservation(
   templates: readonly TemplateFingerprintRecord[],
-  obs: {
-    sourceKind: 'pdf' | 'url';
-    name: string;
-    signature: Record<string, unknown>;
-    category: DocCategory;
-  }
+  obs: FingerprintSignature & { category: DocCategory }
 ): TemplateFingerprintRecord {
   const now = new Date().toISOString();
-  const existing = matchTemplate(
-    { sourceKind: obs.sourceKind, signature: obs.signature },
-    templates,
-    { onlyConfirmed: false }
-  );
+  const existing = matchTemplate(obs, templates, { onlyConfirmed: false });
 
   if (!existing) {
     return {
       id: generateTemplateId(),
-      name: obs.name,
-      sourceKind: obs.sourceKind,
-      category: obs.category,
-      signature: obs.signature,
+      ...obs,
       hitCount: 1,
       autoCreated: false,
       confirmed: false,
@@ -204,9 +188,8 @@ export function recordTemplateObservation(
   if (existing.category !== obs.category || existing.lastModifiedByUser) {
     return {
       ...existing,
+      ...obs,
       name: obs.name || existing.name,
-      category: obs.category,
-      signature: obs.signature,
       hitCount: 1,
       autoCreated: false,
       confirmed: false,

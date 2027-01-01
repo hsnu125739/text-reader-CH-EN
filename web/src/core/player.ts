@@ -13,7 +13,12 @@ import {
   type TtsResponse,
 } from '../api/client';
 import { getAudio, putAudio } from '../db/storage';
-import { getDocOptionContext, getReadingOption, isNavigableHeading } from './speech';
+import {
+  getDocOptionContext,
+  getReadingOption,
+  isNavigableHeading,
+  type ReadingOptionId,
+} from './speech';
 import { prepareSentenceSpeech, type PreparedSentenceSpeech } from './ssml';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'chapter';
@@ -111,7 +116,8 @@ function sameSpeechOptions(
     'bible.skipCitations',
   ]);
   for (const key of keys) {
-    if (getReadingOption(prev, key, category) !== getReadingOption(next, key, category)) {
+    if (getReadingOption(prev, key as ReadingOptionId, category) !==
+      getReadingOption(next, key as ReadingOptionId, category)) {
       return false;
     }
   }

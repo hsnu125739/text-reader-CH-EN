@@ -46,8 +46,25 @@ export interface ReadingOptionChoice {
   appliesWhen?: (ctx: ReadingOptionContext) => boolean;
 }
 
+export type ReadingOptionId =
+  | 'reading.preset'
+  | 'bible.headingStyle'
+  | 'role.verse'
+  | 'bible.skipCitations'
+  | 'sheet.repeatChorus'
+  | 'slides.announcePage'
+  | 'prose.dialogueProsody'
+  | 'speech.normalize'
+  | 'speech.lexicon'
+  | 'bible.expandRefs'
+  | 'role.caption'
+  | 'role.footnote'
+  | 'role.code'
+  | 'role.sidenote'
+  | 'role.meta';
+
 export interface ReadingOption {
-  id: string;
+  id: ReadingOptionId;
   label: string;
   hint?: string;
   type: 'toggle' | 'select';
@@ -388,7 +405,7 @@ export const DEFAULT_PROSODY_BY_ROLE: Record<BlockRole, ProsodySpec> = {
  */
 export function getReadingOption(
   settings: ReadingOptionSettings | undefined,
-  id: string,
+  id: ReadingOptionId,
   category?: DocCategory
 ): boolean | string | undefined {
   const registered = READING_OPTIONS.find((opt) => opt.id === id);
@@ -423,7 +440,7 @@ export function getSettingsReadingOptions(
 }
 
 /** 取得選項的註冊預設值 */
-export function getDefaultReadingOptionValue(id: string): boolean | string | undefined {
+export function getDefaultReadingOptionValue(id: ReadingOptionId): boolean | string | undefined {
   const registered = READING_OPTIONS.find((opt) => opt.id === id);
   return registered?.default ?? DEFAULT_SETTINGS.readingOptions[id];
 }

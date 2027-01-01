@@ -1383,7 +1383,7 @@ describe('除噪、分句、混讀、SSML 與 AI 決策還原（AC-07 / AC-08）
     // 4. 確認過的區塊在無原始檔重新分析（含切換分類）後仍保持已確認、不跳回待確認佇列
     const docWithFlag = parsePastedText(`${longHeading}\n\n正常正文段落內容。`, '確認保留測試');
     const flaggedH = docWithFlag.blocks.map((b, i) =>
-      i === 0 ? { ...b, role: 'heading' as const, ruleRole: 'heading' as const, level: 2, ruleLevel: 2, flags: ['heading_too_long'] } : b
+      i === 0 ? { ...b, role: 'heading' as const, ruleRole: 'heading' as const, level: 2, ruleLevel: 2, flags: ['heading_too_long' as const] } : b
     );
     const confirmedOverrides = recordUserOverride(
       { ...docWithFlag, blocks: flaggedH },

@@ -5,5 +5,8 @@
     "declaration": true,
     "noEmitOnError": true
   },
-  "include": ["./types.ts"]
+  "include": [
+    "./types.ts",
+    "./contract.ts"
+  ]
 }

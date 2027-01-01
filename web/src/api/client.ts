@@ -1,13 +1,50 @@
 import {
   parseRetryAfterSec,
   type ApiError,
-  type BlockRole,
   type DocCategory,
-  type PuaGlyphSuggestion,
   type QuotaStatus,
-  type TtsLanguageCode,
-  type VoiceTier,
 } from '@reader/shared';
+import {
+  isAiCleanResponse,
+  isAiClassifyPagesResponse,
+  isAiClassifyResponse,
+  isAiHierarchyResponse,
+  isAiMergeResponse,
+  isAiOcrGlyphsResponse,
+  isApiErrorBody,
+  isFetchUrlResponse,
+  isQuotaStatus,
+  isVoicesResponse,
+  type AiCleanBlockInput,
+  type AiCleanDecision,
+  type AiClassifyRequest,
+  type AiClassifyResponse,
+  type AiHierarchyDecision,
+  type AiHierarchyItemInput,
+  type AiHierarchyKind,
+  type AiMergeDecision,
+  type AiMergePairInput,
+  type AiOcrGlyphsRequest,
+  type AiOcrGlyphsResponse,
+  type FetchUrlResponse,
+  type TtsRequest,
+  type VoiceOption,
+  type VoicesResponse,
+} from '@reader/shared/contract';
+
+export type {
+  AiCleanBlockInput,
+  AiCleanDecision,
+  AiHierarchyDecision,
+  AiHierarchyItemInput,
+  AiHierarchyKind,
+  AiMergeDecision,
+  AiMergePairInput,
+  FetchUrlResponse,
+  TtsRequest,
+  VoiceOption,
+  VoicesResponse,
+};
 
 const PASSCODE_STORAGE_KEY = 'reader_passcode';
 const API_BASE = (
@@ -28,33 +65,6 @@ export class ApiClientError extends Error {
   }
 }
 
-export interface VoiceOption {
-  name: string;
-  languageCode: TtsLanguageCode;
-  ssmlGender: string;
-  tier: VoiceTier;
-}
-
-export interface VoicesResponse {
-  voices: VoiceOption[];
-  source: 'gcp' | 'fallback';
-}
-
-export interface FetchUrlResponse {
-  finalUrl: string;
-  sourceFormat: 'gdoc' | 'url';
-  contentType: string;
-  html: string;
-}
-
-export interface TtsRequest {
-  inputType: 'ssml' | 'text';
-  content: string;
-  voiceName: string;
-  languageCode: TtsLanguageCode;
-  tier: VoiceTier;
-}
-
 export interface TtsResponse {
   blob: Blob;
   mimeType: string;
@@ -62,31 +72,15 @@ export interface TtsResponse {
   tierRemaining: number;
 }
 
-export interface AiCleanBlockInput {
-  id: string;
-  preview: string;
-  charCount: number;
-  pageNumber?: number;
-  prevTail?: string;
-}
-
-export interface AiCleanDecision {
-  id: string;
-  role: BlockRole | 'none';
-  confidence?: number;
-}
-
-export interface AiMergePairInput {
-  id: string;
-  prevTail: string;
-  nextHead: string;
-  pageNumber?: number;
-}
-
-export interface AiMergeDecision {
-  id: string;
-  merge: boolean;
-  confidence?: number;
+/** 回應形狀漂移在邊界爆發（contract guard），不以 as 斷言放行 */
+function assertContract<T>(value: unknown, guard: (v: unknown) => v is T, what: string): T {
+  if (!guard(value)) {
+    throw new ApiClientError(502, {
+      code: 'UPSTREAM_ERROR',
+      message: `伺服器回應形狀不符契約（${what}）`,
+    });
+  }
+  return value;
 }
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -112,8 +106,8 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
     res.status === 429 ? parseRetryAfterSec(res.headers.get('retry-after')) : undefined;
   const ct = res.headers.get('content-type') ?? '';
   if (ct.includes('application/json')) {
-    const body = (await res.json()) as { error?: ApiError };
-    if (body.error?.code && body.error.message) {
+    const body: unknown = await res.json().catch(() => null);
+    if (isApiErrorBody(body)) {
       return new ApiClientError(res.status, body.error, retryAfterSec);
     }
   }
@@ -160,12 +154,12 @@ export async function verifyPasscode(passcode: string): Promise<void> {
 
 export async function getQuota(): Promise<QuotaStatus> {
   const res = await apiFetch('/api/quota');
-  return (await res.json()) as QuotaStatus;
+  return assertContract(await res.json(), isQuotaStatus, 'quota');
 }
 
 export async function getVoices(): Promise<VoiceOption[]> {
   const res = await apiFetch('/api/voices');
-  const data = (await res.json()) as VoicesResponse;
+  const data = assertContract(await res.json(), isVoicesResponse, 'voices');
   return data.voices;
 }
 
@@ -174,7 +168,7 @@ export async function fetchUrl(url: string): Promise<FetchUrlResponse> {
     method: 'POST',
     body: JSON.stringify({ url }),
   });
-  return (await res.json()) as FetchUrlResponse;
+  return assertContract(await res.json(), isFetchUrlResponse, 'fetch-url');
 }
 
 export async function synthesizeTts(
@@ -191,24 +185,6 @@ export async function synthesizeTts(
   const charsCharged = Number(res.headers.get('x-tts-chars-charged') ?? 0);
   const tierRemaining = Number(res.headers.get('x-tts-tier-remaining') ?? 0);
   return { blob, mimeType, charsCharged, tierRemaining };
-}
-
-export type AiHierarchyKind = 'heading' | 'numbered';
-
-export interface AiHierarchyItemInput {
-  id: string;
-  text: string;
-  prefix?: string;
-  pageNumber?: number;
-  styleHint?: string;
-  groupId?: string;
-  groupCount?: number;
-}
-
-export interface AiHierarchyDecision {
-  id: string;
-  level: number | 'none';
-  confidence?: number;
 }
 
 // Gemini Decisions API free tier TPM 為 50K：以 40K TPM 留 20% 餘裕，跨端點全域序列化 pacing
@@ -302,13 +278,15 @@ async function postJsonWithRateLimitRetry<T>(
   batchNo: number,
   totalBatches: number,
   onStatus?: (message: string) => void,
+  guard?: (value: unknown) => value is T,
 ): Promise<T> {
   let attempt = 0;
   while (true) {
     try {
       return await enqueueAiRequest(estimatedTokens, async () => {
         const res = await apiFetch(path, { method: 'POST', body: payload });
-        return (await res.json()) as T;
+        const data: unknown = await res.json();
+        return guard ? assertContract(data, guard, path) : (data as T);
       });
     } catch (err) {
       if (
@@ -359,6 +337,7 @@ export async function aiClean(
       i + 1,
       batches.length,
       onStatus,
+      isAiCleanResponse,
     );
     allDecisions.push(...data.decisions);
     if (onBatchDone) await onBatchDone(data.decisions);
@@ -391,6 +370,7 @@ export async function aiMergePairs(
       i + 1,
       batches.length,
       onStatus,
+      isAiMergeResponse,
     );
     allDecisions.push(...data.decisions);
   }
@@ -424,25 +404,26 @@ export async function aiHierarchy(
       i + 1,
       batches.length,
       onStatus,
+      isAiHierarchyResponse,
     );
     allDecisions.push(...data.decisions);
   }
   return allDecisions;
 }
 
-export async function classifyDocument(sample: {
-  sampleText: string;
-  imageBase64?: string;
-  imageMimeType?: 'image/jpeg' | 'image/png';
-}): Promise<{ category: DocCategory; confidence: number }> {
+export async function classifyDocument(
+  sample: AiClassifyRequest,
+): Promise<AiClassifyResponse> {
   const estimatedTokens =
     estimateTextTokens(sample.sampleText) + (sample.imageBase64 ? 300 : 0) + 280;
-  return postJsonWithRateLimitRetry<{ category: DocCategory; confidence: number }>(
+  return postJsonWithRateLimitRetry<AiClassifyResponse>(
     '/api/ai-classify',
     JSON.stringify(sample),
     estimatedTokens,
     1,
     1,
+    undefined,
+    isAiClassifyResponse,
   );
 }
 
@@ -468,6 +449,7 @@ export async function classifyDocumentPages(
       i + 1,
       batches.length,
       onStatus,
+      isAiClassifyPagesResponse,
     );
     for (const item of data.pages) {
       categories[item.pageNumber] = item.category;
@@ -480,17 +462,12 @@ export async function classifyDocumentPages(
 /**
  * 呼叫獨立視覺模型辨識 PUA 造字編號拼圖（不共用 gemini-decision-2 TPM 佇列）。
  */
-export async function recognizePuaGlyphs(req: {
-  imageBase64: string;
-  imageMimeType: 'image/png' | 'image/jpeg';
-  items: Array<{ num: number; samples: string[] }>;
-}): Promise<{ results: Record<string, PuaGlyphSuggestion>; modelUsed: string }> {
+export async function recognizePuaGlyphs(
+  req: AiOcrGlyphsRequest,
+): Promise<AiOcrGlyphsResponse> {
   const res = await apiFetch('/api/ai-ocr-glyphs', {
     method: 'POST',
     body: JSON.stringify(req),
   });
-  return (await res.json()) as {
-    results: Record<string, PuaGlyphSuggestion>;
-    modelUsed: string;
-  };
+  return assertContract(await res.json(), isAiOcrGlyphsResponse, 'ai-ocr-glyphs');
 }

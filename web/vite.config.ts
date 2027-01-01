@@ -90,9 +90,16 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      '@reader/shared': fileURLToPath(new URL('../shared/types.ts', import.meta.url)),
-    },
+    alias: [
+      {
+        find: '@reader/shared/contract',
+        replacement: fileURLToPath(new URL('../shared/contract.ts', import.meta.url)),
+      },
+      {
+        find: '@reader/shared',
+        replacement: fileURLToPath(new URL('../shared/types.ts', import.meta.url)),
+      },
+    ],
   },
   server: {
     port: 5173,

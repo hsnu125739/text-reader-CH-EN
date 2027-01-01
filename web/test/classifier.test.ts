@@ -61,7 +61,9 @@ describe('fake classifier 分類決策鏈', () => {
 
     expect(classify).not.toHaveBeenCalled();
     expect(doc.category).toBe('bible_outline');
-    expect(doc.categorySource).toBe('default');
+    // Q-09：使用者指定標 specified，與系統降級 default 區分
+    expect(doc.categorySource).toBe('specified');
+    expect(doc.analysis?.categorySource).toBe('specified');
   });
 
   it('未提供 classify：預設 prose', async () => {
