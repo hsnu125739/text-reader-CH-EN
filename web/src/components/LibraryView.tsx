@@ -22,6 +22,8 @@ import {
 import { getDistinctDocCategories } from '../core/rule-registry';
 import { matchTemplate } from '../core/templates';
 import type { DocumentSummary } from '../domain/types';
+import type { PipelineNotice } from '../app/notices';
+import { friendlyErrorMessage } from '../domain/errors';
 import { Dialog } from './Dialog';
 import { IconMoon, IconPlus, IconSettings, IconSun, IconTrash } from './icons';
 
@@ -68,6 +70,8 @@ interface LibraryViewProps {
   onImportComplete: (doc: DocumentRecord, rawSource?: RawSourceInput) => Promise<DocumentRecord>;
   onReanalyzeDoc: (doc: DocumentSummary) => Promise<void>;
   onDeleteDoc: (id: string) => Promise<void>;
+  /** 非阻斷提示（C-167 分類降級／D-04 規則跳過／C-171 軟警告） */
+  onNotice?: (notice: PipelineNotice) => void;
 }
 
 function formatRemaining(doc: DocumentSummary): string {
@@ -100,6 +104,7 @@ export function LibraryView({
   onImportComplete,
   onReanalyzeDoc,
   onDeleteDoc,
+  onNotice,
 }: LibraryViewProps) {
   const [importOpen, setImportOpen] = useState(false);
   const [tab, setTab] = useState<ImportTab>('paste');
@@ -164,10 +169,11 @@ export function LibraryView({
       const doc = await parsePastedTextAsync(pasteText, pasteTitle.trim() || undefined, {
         classify: classifier,
         mixedLangMode,
+        onNotice,
       });
       await finalizeImport(doc, { format: 'paste', data: pasteText });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '文字解析失敗');
+      setError(friendlyErrorMessage(err, '文字解析失敗，請確認內容後再試。'));
       setBusy(false);
       setProgress(null);
     }
@@ -184,6 +190,7 @@ export function LibraryView({
         perPageClassify,
         matchTemplate: templateMatcher,
         mixedLangMode,
+        onNotice,
       });
       await finalizeImport(doc, {
         format: doc.sourceFormat,
@@ -192,7 +199,7 @@ export function LibraryView({
         ...(file.type ? { mimeType: file.type } : {}),
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '檔案解析失敗');
+      setError(friendlyErrorMessage(err, '檔案解析失敗，請確認檔案後再試。'));
       setBusy(false);
       setProgress(null);
     }
@@ -225,6 +232,7 @@ export function LibraryView({
         classify: classifier,
         matchTemplate: templateMatcher,
         mixedLangMode,
+        onNotice,
       });
       await finalizeImport(doc, {
         format: res.sourceFormat,
@@ -233,7 +241,7 @@ export function LibraryView({
         mimeType: 'text/html;charset=utf-8',
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '連結匯入失敗');
+      setError(friendlyErrorMessage(err, '連結匯入失敗，請確認連結後再試。'));
       setBusy(false);
       setProgress(null);
     }

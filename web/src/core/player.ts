@@ -17,6 +17,7 @@ import {
   type TtsResponse,
 } from '../api/client';
 import { getAudio, putAudio } from '../adapters/db';
+import type { BackgroundTaskRunner } from '../app/background-tasks';
 import {
   getDocOptionContext,
   getReadingOption,
@@ -61,6 +62,8 @@ export interface PlayerAdapters {
   setInterval: (fn: () => void, ms: number) => number;
   clearInterval: (id: number) => void;
   mediaSession: MediaSession | null;
+  /** S4：speech 預跑共用背景任務抽象（防重入/取消/tombstone）；未注入時維持原行為 */
+  backgroundTasks?: BackgroundTaskRunner;
 }
 
 // 8-sample 靜音 WAV（8kHz 16-bit mono），於 user gesture 內同步解鎖單一 <audio> 元素
@@ -258,6 +261,7 @@ export class ReaderPlayer {
   }
 
   private abortAllInFlight(): void {
+    this.adapters.backgroundTasks?.cancel({ kind: 'speech-prefetch' });
     for (const item of this.inFlight.values()) {
       item.controller.abort();
     }
@@ -555,7 +559,8 @@ export class ReaderPlayer {
   private async fetchSentenceAudio(
     doc: DocumentRecord,
     sentence: SentenceItem,
-    prepared: PreparedSentenceSpeech
+    prepared: PreparedSentenceSpeech,
+    externalSignal?: AbortSignal
   ): Promise<Blob> {
     const cacheKey = await this.adapters.hashKey(prepared.cacheKeyInput);
 
@@ -566,6 +571,12 @@ export class ReaderPlayer {
     if (existing) return existing.promise;
 
     const controller = new AbortController();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else {
+        externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+    }
     const promise = (async () => {
       try {
         const res = await this.adapters.synthesizeTts(
@@ -612,10 +623,25 @@ export class ReaderPlayer {
       const sentence = doc.sentences[idx];
       const prepared = prepareSentenceSpeech(doc, sentence, this.settings, this.userLexicon);
       if (!prepared) continue;
-      // Silently swallow abort/prefetch errors; actual play will surface error if needed
-      this.fetchSentenceAudio(doc, sentence, prepared).catch(() => {
-        if (gen !== this.generation) return;
-      });
+      // S4：預跑經共用背景任務抽象（防重入、文件切換真取消、tombstone 不寫回）；
+      // 未注入 runner 時維持原直接預跑。錯誤一律靜默，實際播放時再浮現。
+      const runner = this.adapters.backgroundTasks;
+      if (runner) {
+        runner.tryRun({
+          id: `speech:${doc.id}:${sentence.id}`,
+          kind: 'speech-prefetch',
+          documentId: doc.id,
+          run: async (signal) => {
+            await this.fetchSentenceAudio(doc, sentence, prepared, signal).catch(() => {
+              if (gen !== this.generation) return;
+            });
+          },
+        });
+      } else {
+        this.fetchSentenceAudio(doc, sentence, prepared).catch(() => {
+          if (gen !== this.generation) return;
+        });
+      }
     }
   }
 

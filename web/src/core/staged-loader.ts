@@ -3,6 +3,7 @@ import type {
   DocumentRecord,
 } from '@reader/shared';
 import { getSourceByDocumentId, saveSource } from '../adapters/db';
+import { PipelineError } from '../domain/errors';
 
 // 依真實 20 本中文 PDF 與 6 本中文 EPUB 實測反推（單段目標 <= ~1 MB JSON）：
 // - PDF：19/20 本在 100 頁內皆 <= 0.95 MB、桌機 <= 1s；4091 PUA 呼叫由 11 次降為 2 次。
@@ -121,7 +122,7 @@ function readBlobArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
   return new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error ?? new Error('無法讀取檔案內容'));
+    reader.onerror = () => reject(reader.error ?? new PipelineError('READ_FAILED', 'acquire', '無法讀取檔案內容', { retryable: true }));
     reader.readAsArrayBuffer(blob);
   });
 }
@@ -153,13 +154,13 @@ export async function verifyAndCacheReupload(
   saveSourceLocally: boolean
 ): Promise<{ buffer: ArrayBuffer; sourceId?: string }> {
   if (!doc.sourceSha256) {
-    throw new Error('此文件缺少原始檔案雜湊紀錄，無法安全驗證重傳檔案。');
+    throw new PipelineError('SOURCE_MISMATCH', 'segment', '此文件缺少原始檔案雜湊紀錄，無法安全驗證重傳檔案。');
   }
   const buffer = await readBlobArrayBuffer(file);
   const sha256 = await computeSha256Hex(buffer);
 
   if (sha256 !== doc.sourceSha256) {
-    throw new Error('所選檔案與原本匯入的檔案不一致，請重新選擇相同檔案以保留進度與編輯結果。');
+    throw new PipelineError('SOURCE_MISMATCH', 'segment', '所選檔案與原本匯入的檔案不一致，請重新選擇相同檔案以保留進度與編輯結果。');
   }
 
   cacheRawBuffer(doc.id, buffer);

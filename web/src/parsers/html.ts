@@ -3,6 +3,7 @@ import { cleanTextForSpeech, isDecorativeSeparator } from '../core/cleaner';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockLayoutHint, NativeListInfo } from '../core/structure/numbering';
 import { extractUrlTemplateSignature } from '../core/templates';
+import { PipelineError } from '../domain/errors';
 
 const SKIP_TAGS = new Set([
   'SCRIPT',
@@ -425,7 +426,9 @@ export async function parseHtmlString(
     const effectiveChars = countEffectiveChars(blocks);
 
     if (effectiveChars === 0) {
-      throw new Error(
+      throw new PipelineError(
+        'EMPTY_CONTENT',
+        'extract',
         'Google 文件內容為空或無法讀取，請確認分享權限已設為「知道連結的任何人可檢視」。'
       );
     }
@@ -458,7 +461,9 @@ export async function parseHtmlString(
   const article = reader.parse();
 
   if (!article || !article.content) {
-    throw new Error(
+    throw new PipelineError(
+      'EXTRACT_FAILED',
+      'extract',
       '此網頁需登入或動態載入，建議手動複製內文貼上。'
     );
   }
@@ -522,7 +527,9 @@ export async function parseHtmlString(
   const effectiveChars = countEffectiveChars(extracted);
 
   if (effectiveChars < 120) {
-    throw new Error(
+    throw new PipelineError(
+      'EXTRACT_FAILED',
+      'extract',
       '此網頁需登入或動態載入，未能擷取足夠正文內容，建議手動複製內文貼上。'
     );
   }

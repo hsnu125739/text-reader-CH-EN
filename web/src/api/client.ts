@@ -40,6 +40,8 @@ export type {
   AiHierarchyKind,
   AiMergeDecision,
   AiMergePairInput,
+  AiOcrGlyphsRequest,
+  AiOcrGlyphsResponse,
   FetchUrlResponse,
   TtsRequest,
   VoiceOption,
@@ -85,8 +87,43 @@ function assertContract<T>(value: unknown, guard: (v: unknown) => v is T, what: 
 
 let unauthorizedHandler: (() => void) | null = null;
 
+/**
+ * 401 handler 注入（S4）：由 useUnlock 組裝時注入，client 不認識 UI 狀態。
+ * 回傳 dispose 僅在 handler 仍為本次注入者時清除，避免舊組裝卸載誤清新 handler。
+ */
+export function configureApiClient(options: {
+  onUnauthorized?: (() => void) | null;
+}): () => void {
+  const handler = options.onUnauthorized ?? null;
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
+/** 相容舊呼叫點的薄包裝；新程式碼用 configureApiClient。 */
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
+}
+
+/** 所有端點共用的請求選項：AbortSignal 真取消（排隊中亦取消，不耗額度）。 */
+export interface ApiRequestOptions {
+  signal?: AbortSignal;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException('The operation was aborted.', 'AbortError');
+  }
 }
 
 export function getStoredPasscode(): string {
@@ -136,6 +173,7 @@ async function apiFetch(
     headers.set('Content-Type', 'application/json');
   }
 
+  throwIfAborted(init.signal ?? undefined);
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (!res.ok) {
     const err = await parseErrorResponse(res);
@@ -147,26 +185,27 @@ async function apiFetch(
   return res;
 }
 
-export async function verifyPasscode(passcode: string): Promise<void> {
-  await apiFetch('/api/auth/verify', { method: 'POST' }, passcode, true);
+export async function verifyPasscode(passcode: string, options?: ApiRequestOptions): Promise<void> {
+  await apiFetch('/api/auth/verify', { method: 'POST', signal: options?.signal }, passcode, true);
   setStoredPasscode(passcode);
 }
 
-export async function getQuota(): Promise<QuotaStatus> {
-  const res = await apiFetch('/api/quota');
+export async function getQuota(options?: ApiRequestOptions): Promise<QuotaStatus> {
+  const res = await apiFetch('/api/quota', { signal: options?.signal });
   return assertContract(await res.json(), isQuotaStatus, 'quota');
 }
 
-export async function getVoices(): Promise<VoiceOption[]> {
-  const res = await apiFetch('/api/voices');
+export async function getVoices(options?: ApiRequestOptions): Promise<VoiceOption[]> {
+  const res = await apiFetch('/api/voices', { signal: options?.signal });
   const data = assertContract(await res.json(), isVoicesResponse, 'voices');
   return data.voices;
 }
 
-export async function fetchUrl(url: string): Promise<FetchUrlResponse> {
+export async function fetchUrl(url: string, options?: ApiRequestOptions): Promise<FetchUrlResponse> {
   const res = await apiFetch('/api/fetch-url', {
     method: 'POST',
     body: JSON.stringify({ url }),
+    signal: options?.signal,
   });
   return assertContract(await res.json(), isFetchUrlResponse, 'fetch-url');
 }
@@ -239,23 +278,42 @@ function packByTokenBudget<T>(
   return batches;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException('The operation was aborted.', 'AbortError'),
+      );
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function enqueueAiRequest<T>(
   estimatedTokens: number,
   task: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const run = async (): Promise<T> => {
+    // 排隊中被取消：不執行 task、不更新 pacing（未耗額度，Q-05 只減不增）
+    throwIfAborted(signal);
     if (lastAiEndAt > 0) {
       const requiredWaitMs = Math.max(
         AI_MIN_PACING_MS,
         Math.ceil((lastAiTokens / AI_TARGET_TPM) * 60_000),
       );
       const waitMs = requiredWaitMs - (Date.now() - lastAiEndAt);
-      if (waitMs > 0) await sleep(waitMs);
+      if (waitMs > 0) await sleep(waitMs, signal);
     }
+    throwIfAborted(signal);
     try {
       return await task();
     } finally {
@@ -279,15 +337,20 @@ async function postJsonWithRateLimitRetry<T>(
   totalBatches: number,
   onStatus?: (message: string) => void,
   guard?: (value: unknown) => value is T,
+  signal?: AbortSignal,
 ): Promise<T> {
   let attempt = 0;
   while (true) {
     try {
-      return await enqueueAiRequest(estimatedTokens, async () => {
-        const res = await apiFetch(path, { method: 'POST', body: payload });
-        const data: unknown = await res.json();
-        return guard ? assertContract(data, guard, path) : (data as T);
-      });
+      return await enqueueAiRequest(
+        estimatedTokens,
+        async () => {
+          const res = await apiFetch(path, { method: 'POST', body: payload, signal });
+          const data: unknown = await res.json();
+          return guard ? assertContract(data, guard, path) : (data as T);
+        },
+        signal,
+      );
     } catch (err) {
       if (
         err instanceof ApiClientError &&
@@ -301,7 +364,7 @@ async function postJsonWithRateLimitRetry<T>(
         onStatus?.(
           `AI 速率限制中，${Math.ceil(delayMs / 1000)} 秒後重試第 ${batchNo}/${totalBatches} 批…`,
         );
-        await sleep(delayMs);
+        await sleep(delayMs, signal);
         continue;
       }
       throw err;
@@ -313,6 +376,7 @@ export async function aiClean(
   blocks: AiCleanBlockInput[],
   onStatus?: (message: string) => void,
   onBatchDone?: (decisions: AiCleanDecision[]) => Promise<void> | void,
+  options?: ApiRequestOptions,
 ): Promise<AiCleanDecision[]> {
   const MAX_PREVIEW_CHARS = 50;
   const MAX_PREV_TAIL_CHARS = 25;
@@ -330,6 +394,7 @@ export async function aiClean(
   const allDecisions: AiCleanDecision[] = [];
 
   for (let i = 0; i < batches.length; i++) {
+    throwIfAborted(options?.signal);
     const data = await postJsonWithRateLimitRetry<{ decisions: AiCleanDecision[] }>(
       '/api/ai-clean',
       JSON.stringify({ blocks: batches[i].items }),
@@ -338,6 +403,7 @@ export async function aiClean(
       batches.length,
       onStatus,
       isAiCleanResponse,
+      options?.signal,
     );
     allDecisions.push(...data.decisions);
     if (onBatchDone) await onBatchDone(data.decisions);
@@ -348,6 +414,7 @@ export async function aiClean(
 export async function aiMergePairs(
   pairs: AiMergePairInput[],
   onStatus?: (message: string) => void,
+  options?: ApiRequestOptions,
 ): Promise<AiMergeDecision[]> {
   const normalized = pairs.map((p) => ({
     ...p,
@@ -363,6 +430,7 @@ export async function aiMergePairs(
   const allDecisions: AiMergeDecision[] = [];
 
   for (let i = 0; i < batches.length; i++) {
+    throwIfAborted(options?.signal);
     const data = await postJsonWithRateLimitRetry<{ decisions: AiMergeDecision[] }>(
       '/api/ai-merge-pairs',
       JSON.stringify({ pairs: batches[i].items }),
@@ -371,6 +439,7 @@ export async function aiMergePairs(
       batches.length,
       onStatus,
       isAiMergeResponse,
+      options?.signal,
     );
     allDecisions.push(...data.decisions);
   }
@@ -381,6 +450,7 @@ export async function aiHierarchy(
   kind: AiHierarchyKind,
   items: AiHierarchyItemInput[],
   onStatus?: (message: string) => void,
+  options?: ApiRequestOptions,
 ): Promise<AiHierarchyDecision[]> {
   const normalized = items.map((item) => ({
     ...item,
@@ -397,6 +467,7 @@ export async function aiHierarchy(
   const allDecisions: AiHierarchyDecision[] = [];
 
   for (let i = 0; i < batches.length; i++) {
+    throwIfAborted(options?.signal);
     const data = await postJsonWithRateLimitRetry<{ decisions: AiHierarchyDecision[] }>(
       '/api/ai-hierarchy',
       JSON.stringify({ kind, items: batches[i].items }),
@@ -405,6 +476,7 @@ export async function aiHierarchy(
       batches.length,
       onStatus,
       isAiHierarchyResponse,
+      options?.signal,
     );
     allDecisions.push(...data.decisions);
   }
@@ -413,6 +485,7 @@ export async function aiHierarchy(
 
 export async function classifyDocument(
   sample: AiClassifyRequest,
+  options?: ApiRequestOptions,
 ): Promise<AiClassifyResponse> {
   const estimatedTokens =
     estimateTextTokens(sample.sampleText) + (sample.imageBase64 ? 300 : 0) + 280;
@@ -424,12 +497,14 @@ export async function classifyDocument(
     1,
     undefined,
     isAiClassifyResponse,
+    options?.signal,
   );
 }
 
 export async function classifyDocumentPages(
   pages: { pageNumber: number; sampleText: string }[],
   onStatus?: (message: string) => void,
+  options?: ApiRequestOptions,
 ): Promise<{ categories: Record<number, DocCategory>; confidences: Record<number, number> }> {
   const batches = packByTokenBudget(
     pages,
@@ -440,6 +515,7 @@ export async function classifyDocumentPages(
   const categories: Record<number, DocCategory> = {};
   const confidences: Record<number, number> = {};
   for (let i = 0; i < batches.length; i++) {
+    throwIfAborted(options?.signal);
     const data = await postJsonWithRateLimitRetry<{
       pages: { pageNumber: number; category: DocCategory; confidence: number }[];
     }>(
@@ -450,6 +526,7 @@ export async function classifyDocumentPages(
       batches.length,
       onStatus,
       isAiClassifyPagesResponse,
+      options?.signal,
     );
     for (const item of data.pages) {
       categories[item.pageNumber] = item.category;
@@ -464,10 +541,12 @@ export async function classifyDocumentPages(
  */
 export async function recognizePuaGlyphs(
   req: AiOcrGlyphsRequest,
+  options?: ApiRequestOptions,
 ): Promise<AiOcrGlyphsResponse> {
   const res = await apiFetch('/api/ai-ocr-glyphs', {
     method: 'POST',
     body: JSON.stringify(req),
+    signal: options?.signal,
   });
   return assertContract(await res.json(), isAiOcrGlyphsResponse, 'ai-ocr-glyphs');
 }
