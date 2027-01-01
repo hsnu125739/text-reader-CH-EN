@@ -54,27 +54,29 @@ import {
 } from '../src/core/staged-loader';
 import { buildPdfBytes } from './pdf-builder';
 import {
-  applyAiDecisions,
-  applyAiMergeDecisions,
   applyGlyphMapToDocument,
-  buildAiPreviewKey,
-  describeNextAiAction,
   loadPendingSegment,
   parseLocalFile,
-  selectAiWindow,
-  selectCrossPageMergePairs,
-  applyAiHierarchyDecisions,
-  expandAiDecisions,
   parsePastedText,
   parsePastedTextAsync,
-  restoreRuleRoles,
-  selectBlocksForAiClean,
-  selectBlocksForAiHierarchy,
   updateDocumentBlocks,
   updateDocumentCategory,
   updateDocumentMixedLangMode,
   updateDocumentReadingOptions,
 } from '../src/core/pipeline';
+import {
+  applyAiDecisions,
+  applyAiHierarchyDecisions,
+  applyAiMergeDecisions,
+  buildAiPreviewKey,
+  describeNextAiAction,
+  expandAiDecisions,
+  restoreRuleRoles,
+  selectAiWindow,
+  selectBlocksForAiClean,
+  selectBlocksForAiHierarchy,
+  selectCrossPageMergePairs,
+} from '../src/domain/ai-decisions';
 import {
   applyOverridesToBlocks,
   assignBlockAnchors,

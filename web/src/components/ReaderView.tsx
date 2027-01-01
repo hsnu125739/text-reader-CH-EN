@@ -34,7 +34,7 @@ import {
 } from '../core/confidence';
 import type { PlayerState, SleepTimerMode } from '../core/player';
 import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
-import { describeNextAiAction, isDefaultSkippedRole } from '../core/pipeline';
+import { describeNextAiAction, isDefaultSkippedRole } from '../domain/ai-decisions';
 import { collectPuaGlyphs } from '../core/pua';
 import { getDistinctDocCategories } from '../core/rule-registry';
 import {
@@ -167,7 +167,7 @@ interface ReaderViewProps {
   onDismissAiNotice: () => void;
   onBack: () => void;
   onOpenSettings: () => void;
-  onAiClean: (options?: { auto?: boolean; fromBlockIndex?: number }) => boolean;
+  onAiClean: (options: { trigger: 'on-open' | 'near-playback' | 'manual'; fromBlockIndex?: number }) => boolean;
   onRestoreRules: () => void;
   onRestorePreviousSnapshot: () => void;
   onDismissUnmatchedOverrides: () => void;
@@ -403,7 +403,7 @@ export function ReaderView({
     if (autoAttemptedDocsRef.current.has(doc.id)) return;
     const timer = window.setTimeout(() => {
       if (autoAttemptedDocsRef.current.has(doc.id)) return;
-      if (onAiClean({ auto: true, fromBlockIndex: nextAiAction.startBlockIndex })) {
+      if (onAiClean({ trigger: 'on-open', fromBlockIndex: nextAiAction.startBlockIndex })) {
         autoAttemptedDocsRef.current.add(doc.id);
         lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
       }
@@ -612,7 +612,7 @@ export function ReaderView({
       lastAutoAiStartRef.current.get(doc.id) !== nextAiAction.startBlockIndex;
 
     if (!playbackNear && !scrollNear) return;
-    if (onAiClean({ auto: true, fromBlockIndex: nextAiAction.startBlockIndex })) {
+    if (onAiClean({ trigger: 'near-playback', fromBlockIndex: nextAiAction.startBlockIndex })) {
       lastAutoAiStartRef.current.set(doc.id, nextAiAction.startBlockIndex);
       if (playbackNear) lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
     }
@@ -1022,7 +1022,7 @@ export function ReaderView({
                     type="button"
                     className="btn btn-sm"
                     disabled={aiBusy}
-                    onClick={() => onAiClean({ fromBlockIndex: nextAiAction.startBlockIndex })}
+                    onClick={() => onAiClean({ trigger: 'manual', fromBlockIndex: nextAiAction.startBlockIndex })}
                     title={`剩餘 ${nextAiAction.remainingCount} 個待整理區塊（依 50K TPM 安全分段執行）`}
                   >
                     <IconSparkle width={15} height={15} />

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cleanTextForSpeech, isTocLeaderLine } from '../src/core/cleaner';
-import { parseLocalFile, selectCrossPageMergePairs } from '../src/core/pipeline';
+import { parseLocalFile } from '../src/core/pipeline';
+import { selectCrossPageMergePairs } from '../src/domain/ai-decisions';
 import { parsePdfFile } from '../src/parsers/pdf';
 import { buildPdfBytes, type PdfPageSpec, type PdfTextDrawOp } from './pdf-builder';
 
