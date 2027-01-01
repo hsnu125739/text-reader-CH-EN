@@ -10,12 +10,8 @@ import {
   type AudioCacheEntry,
 } from '../src/types/storage';
 import type { TtsRequest, TtsResponse } from '../src/api/client';
-import {
-  ReaderPlayer,
-  type PlayerAdapters,
-  type PlayerAudioElement,
-  type PlayerState,
-} from '../src/core/player';
+import { ReaderPlayer, type PlayerState } from '../src/core/player';
+import { type PlayerAdapters, type PlayerAudioElement } from '../src/core/player/synthesis';
 
 class FakeAudio implements PlayerAudioElement {
   preload = 'auto';
@@ -90,6 +86,7 @@ function createHarness(opts: HarnessOptions = {}) {
       return (opts.synthesizeTts ?? defaultSynthesize)(req, signal);
     },
     getAudio: async (key) => cache.get(key),
+    hasAudio: async (key) => cache.has(key),
     putAudio: async (entry) => {
       cache.set(entry.key, entry);
     },

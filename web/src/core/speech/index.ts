@@ -1,68 +1,33 @@
+/**
+ * Speech 門面（A2 收窄：原 barrel 59 符號 → 20）。
+ * 對外只有朗讀政策／呈現面：選項註冊表查詢、角色政策、標題導航、
+ * 朗讀稿預覽（不含 SSML 節點）、內建發音詞典與額度層級查詢。
+ * 合成內部（prepare／SSML 建構／標註掃描／正規化／詞典掃描）不出
+ * 門面，僅 core/player（合成）與 core/sentences（Finalize 標註）
+ * 得直引內部模組，其餘外部直引以 eslint 封鎖（測試除外）。
+ * 播放控制另經 core/player 門面（play/pause/seek/狀態訂閱）。
+ */
+export { BUILTIN_LEXICON } from './lexicon';
 export {
-  applyReplaceLexiconToText,
-  BUILTIN_LEXICON,
-  formatLexiconReason,
-  resolveEffectiveLexicon,
-  scanLexiconSpans,
-  type LexiconMatch,
-} from './lexicon';
-export { scanNormalizerSpans, type NormalizerMatch } from './normalizer';
-export {
-  DEFAULT_PROSODY_BY_ROLE,
-  DEFAULT_ROLE_POLICY,
   getApplicableReadingOptions,
   getDefaultReadingOptionValue,
   getDisplayHeadingLevel,
   getDocOptionContext,
-  getProsodyForSentence,
   getReadingOption,
   getSettingsReadingOptions,
   isBlockIncludedByPolicy,
   isNavigableHeading,
   isPolicyOverridableSkippedRole,
-  READING_OPTIONS,
-  resolveReadingProfile,
+  resolveActiveVoiceTier,
   resolveRolePolicy,
   type ReadingOption,
   type ReadingOptionId,
-  type ReadingOptionChoice,
-  type ReadingOptionContext,
-  type ReadingOptionPlacement,
-  type ReadingOptionSettings,
-  type ReadingPreset,
-  type ReadingProfile,
   type RolePolicyAction,
-  type SpanActionKind,
-  type SpanType,
 } from './options';
 export {
-  annotateText,
-  isDialogueSentence,
   renderDocumentScript,
-  renderSentenceScript,
-  resolveSentenceVoiceName,
   SPAN_TYPE_LABELS,
   type DocumentScript,
-  type RenderSentenceOptions,
-  type Span,
   type SpanEdit,
   type SpokenSentence,
 } from './script';
-export {
-  buildRoleSsmlNodes,
-  escapeXml,
-  inferVoiceTier,
-  serializeSsml,
-  TIER_SSML_CAPABILITIES,
-  validateSsmlWellFormed,
-  type ProsodySpec,
-  type SsmlNode,
-  type TierSsmlCapabilities,
-} from './ssml-builder';
-export {
-  buildSpeakingPayload,
-  prepareSentenceSpeech,
-  type PreparedSentenceSpeech,
-  type SpeakingPayload,
-  type SpeakingPayloadOptions,
-} from './prepare';

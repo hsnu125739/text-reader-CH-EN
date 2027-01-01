@@ -9,6 +9,7 @@ import {
 import {
   CURRENT_SCHEMA_VERSION,
   type AudioCacheEntry,
+  type BookmarkRecord,
   type LexiconEntry,
   type SourceBlobRecord,
   type TombstoneRecord,
@@ -177,4 +178,27 @@ export function validateTombstone(value: unknown): TombstoneRecord {
   requireString(value, 'tombstones', 'documentId');
   requireNumber(value, 'tombstones', 'deletedAt');
   return value as unknown as TombstoneRecord;
+}
+
+export function validateBookmark(value: unknown): BookmarkRecord {
+  if (!isRecord(value)) throw invalid('bookmarks', '(record)');
+  requireString(value, 'bookmarks', 'id');
+  requireString(value, 'bookmarks', 'documentId');
+  requireNumber(value, 'bookmarks', 'sentenceIndex');
+  requireString(value, 'bookmarks', 'preview');
+  requireString(value, 'bookmarks', 'createdAt');
+  if (!isRecord(value.anchor)) throw invalid('bookmarks', 'anchor');
+  if (typeof value.anchor.blockAnchor !== 'string') {
+    throw invalid('bookmarks', 'anchor.blockAnchor');
+  }
+  if (
+    typeof value.anchor.sentenceOrdinal !== 'number' ||
+    !Number.isFinite(value.anchor.sentenceOrdinal)
+  ) {
+    throw invalid('bookmarks', 'anchor.sentenceOrdinal');
+  }
+  if (typeof value.anchor.sentenceHash !== 'string') {
+    throw invalid('bookmarks', 'anchor.sentenceHash');
+  }
+  return value as unknown as BookmarkRecord;
 }

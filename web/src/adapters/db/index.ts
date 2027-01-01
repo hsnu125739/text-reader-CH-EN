@@ -1,5 +1,6 @@
 import {
   clearAllSources,
+  deleteBookmark,
   clearAudioCache,
   clearLexicon,
   clearTemplates,
@@ -14,14 +15,17 @@ import {
   getSettings,
   getSourceByDocumentId,
   getSourcesUsage,
+  hasAudio,
   importLibraryData,
   isTombstoned,
+  listBookmarks,
   listLexicon,
   listSummaries,
   listTemplates,
   putAudio,
   readLibraryForExport,
   requestPersistentStorage,
+  saveBookmark,
   saveDocument,
   saveLexiconEntry,
   saveSettings,
@@ -91,6 +95,7 @@ export type LexiconStore = typeof lexiconStore;
 /** 音訊快取（LRU 淘汰在 repository 內部） */
 export const audioCacheStore = {
   get: getAudio,
+  has: hasAudio,
   put: putAudio,
   usage: getCacheUsage,
   clear: clearAudioCache,
@@ -104,6 +109,14 @@ export const settingsStore = {
   save: saveSettings,
 } as const;
 export type SettingsStore = typeof settingsStore;
+
+/** 文件內書籤（F2；錨點語意在 app/bookmarks，此處只存取） */
+export const bookmarkStore = {
+  list: listBookmarks,
+  save: saveBookmark,
+  delete: deleteBookmark,
+} as const;
+export type BookmarkStore = typeof bookmarkStore;
 
 /** 書架匯出／匯入快照（S8 兩段式匯入的儲存面） */
 export const libraryStore = {

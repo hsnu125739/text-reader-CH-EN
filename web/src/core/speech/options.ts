@@ -3,6 +3,7 @@ import {
   type DocCategory,
   type DocumentRecord,
   type FeatureId,
+  type VoiceTier,
 } from '@reader/shared';
 import {
   DEFAULT_SETTINGS,
@@ -15,7 +16,7 @@ import type { StructuredBlock } from '../../domain/types';
 import { detectDocumentFeatures } from '../features';
 import { getDistinctDocCategories } from '../rule-registry';
 import { resolveEffectiveLexicon } from './lexicon';
-import type { ProsodySpec } from './ssml-builder';
+import { inferVoiceTier, type ProsodySpec } from './ssml-builder';
 
 export type SpanType =
   | 'citation_paren'
@@ -118,6 +119,18 @@ export function getDocOptionContext(
     ? Array.from(new Set(doc.blocks.map((b) => b.role)))
     : [];
   return { category, features, roles };
+}
+
+/**
+ * 目前聲線的額度層級（A2 門面）：供 UI 顯示對應 tier 用量；
+ * 聲線名→層級的判定規則封裝在 speech 內部（與後端共用真相），
+ * UI 不接觸 SSML 能力表與 tier 推斷細節。
+ */
+export function resolveActiveVoiceTier(
+  voiceName: string,
+  fallback: VoiceTier,
+): VoiceTier {
+  return inferVoiceTier(voiceName, fallback);
 }
 
 /** 判斷預設跳過且允許由 rolePolicy 覆寫開啟的角色（不含 noise） */

@@ -1,9 +1,9 @@
 /**
- * ReaderView 本體（S5 拆分後）：只剩模式組裝、渲染視窗、捲動跟隨與
- * 背景觸發 effect；呈現拆至 reader/ 子組件（Toolbar/ReviewBar/PuaBanner/
- * ScriptView/ReaderBlock/EditBlock/SegmentLoaderFooter），props 分組傳遞。
- * 穩定回呼經 ref 讀最新 props（ref 紀律：render 期不寫 ref），
- * 使 memo 子組件不因父層重渲染而連帶重渲染。
+ * ReaderView 本體（A3 session controller 後）：只呈現——吃 session
+ * snapshot＋單一 intents 介面（app/session），本地僅剩呈現狀態
+ * （渲染視窗、捲動跟隨、抽屜／草稿）；模式、AI 進度、自動觸發
+ * 政策與編輯邏輯皆在 controller。呈現拆至 reader/ 子組件，
+ * intents identity 穩定，memo 子組件不因父層重渲染連帶更新。
  */
 import {
   useCallback,
@@ -14,18 +14,15 @@ import {
   useRef,
   useState,
 } from 'react';
+import type { DocumentRecord, QuotaStatus } from '@reader/shared';
 import type { PersistedBlock } from '../domain/types';
-import type { SentenceItem } from '@reader/shared';
-import { getBlockFlagGroup, getReviewQueueBlocks } from '../core/confidence';
-import { playerIsPlaying } from '../core/player';
-import { assignBlockAnchors, recordUserOverride } from '../core/reanalyze';
+import { playerIsPlaying, type PlayerState } from '../core/player';
 import { describeNextAiAction } from '../domain/ai-decisions';
-import { collectPuaGlyphs } from '../core/pua';
 import {
   getApplicableReadingOptions,
   getDocOptionContext,
   getReadingOption,
-  inferVoiceTier,
+  resolveActiveVoiceTier,
   isBlockIncludedByPolicy,
   renderDocumentScript,
   resolveRolePolicy,
@@ -35,16 +32,39 @@ import { MiniPlayer } from './MiniPlayer';
 import { PuaGlyphDialog } from './PuaGlyphDialog';
 import { TocDrawer } from './TocDrawer';
 import { AddBlockForm, EditBlock } from './reader/EditBlock';
-import type { BlockEditOp } from '../app/edit-document';
+import {
+  deriveCurrentBlockIndex,
+  derivePuaGlyphs,
+  derivePuaSummary,
+  deriveReviewQueues,
+  deriveSegmentProgress,
+  deriveSentencesByBlock,
+  type ReaderSessionIntents,
+  type ReaderSessionState,
+} from '../app/session';
+import type { ReaderSettingsSlice } from '../types/settings';
 import { PuaBanner } from './reader/PuaBanner';
 import { ReaderBlock } from './reader/ReaderBlock';
 import { ReaderNotices, ReaderSubToolbar, ReaderTopBar } from './reader/ReaderToolbar';
 import { ReviewBar, type ReviewTab } from './reader/ReviewBar';
 import { ScriptView, type ScriptEditSelection, type ScriptFixDraft } from './reader/ScriptView';
 import { SegmentLoaderFooter } from './reader/SegmentLoaderFooter';
-import type { PuaSummary, ReaderModeState, ReaderViewProps } from './reader/types';
+import { ReaderPanels } from './reader/ReaderPanels';
+import { findVisibleAnchorBlock } from './reader/visible-anchor';
+import { useReaderSearch } from '../hooks/useReaderSearch';
+import { useReaderBookmarks } from '../hooks/useReaderBookmarks';
+import { useReaderPreload } from '../hooks/useReaderPreload';
+import type { ReaderAiProps, ReaderSegmentsProps } from './reader/types';
 
-export type { ReaderViewProps } from './reader/types';
+export interface ReaderViewProps {
+  /** session 快照（doc 已由 App 確認非 null 才掛載） */
+  session: ReaderSessionState & { doc: DocumentRecord };
+  playerState: PlayerState;
+  settings: ReaderSettingsSlice;
+  userLexicon: readonly LexiconEntry[];
+  quota: QuotaStatus | null;
+  intents: ReaderSessionIntents;
+}
 
 const TOC_WIDE_QUERY = '(min-width: 1120px)';
 const RENDER_WINDOW_THRESHOLD = 120;
@@ -58,21 +78,38 @@ const TIER_LABELS = {
 } as const;
 
 export function ReaderView(props: ReaderViewProps) {
-  const { doc, settings, userLexicon, quota, playback, ai, segments, editing } = props;
-  const playerState = playback.state;
+  const { session, playerState, settings, userLexicon, quota, intents } = props;
+  const doc = session.doc;
+  const mode = session.mode;
   const isPlaying = playerIsPlaying(playerState);
 
-  // 最新 props ref（effect 內寫入，render 期不寫）：穩定回呼讀此 ref
-  const propsRef = useRef(props);
-  useEffect(() => {
-    propsRef.current = props;
-  });
+  // 工具列／footer 呈現分組：snapshot＋intents 轉接（子組件純呈現）
+  const ai: ReaderAiProps = {
+    enabled: settings.aiAssistEnabled,
+    busy: session.ai.busy,
+    notice: session.ai.notice,
+    onDismissNotice: intents.dismissAiNotice,
+    onClean: intents.cleanAi,
+    onRestoreRules: () => intents.requestRestore('rules'),
+    onRestorePreviousSnapshot: () => intents.requestRestore('snapshot'),
+    onDismissUnmatchedOverrides: intents.dismissUnmatchedOverrides,
+    puaBusy: session.ai.puaBusyDocId === doc.id,
+    puaError: session.ai.puaError?.docId === doc.id ? session.ai.puaError.message : null,
+  };
+  const segments: ReaderSegmentsProps = {
+    busy: session.segments.busy,
+    missingSource: session.segments.missingSourceDocId === doc.id,
+    error: session.segments.error,
+    saveSourceLocally: settings.saveSourceLocally,
+    onLoadNext: intents.loadNextSegment,
+    onReuploadSource: intents.reuploadSource,
+    onDismissError: intents.dismissSegmentError,
+  };
 
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(TOC_WIDE_QUERY).matches : false,
   );
   const [tocOpen, setTocOpen] = useState(false);
-  const [mode, setMode] = useState<ReaderModeState>({ kind: 'read' });
   const [selectedEdit, setSelectedEdit] = useState<ScriptEditSelection | null>(null);
   const [fixSentenceId, setFixSentenceId] = useState<string | null>(null);
   const [fixDraft, setFixDraft] = useState<ScriptFixDraft>({
@@ -117,10 +154,6 @@ export function ReaderView(props: ReaderViewProps) {
   const playerRef = useRef<HTMLDivElement>(null);
   const reviewStickyRef = useRef<HTMLDivElement>(null);
   const reviewBarHeightRef = useRef(0);
-  const autoAttemptedDocsRef = useRef(new Set<string>());
-  const lastAutoBlockRef = useRef(new Map<string, number>());
-  const lastAutoAiStartRef = useRef(new Map<string, number>());
-  const autoChunkRequestedRef = useRef(new Set<string>());
   const bottomSentinelRef = useRef<HTMLDivElement>(null);
   const reuploadInputRef = useRef<HTMLInputElement>(null);
   const prevWideRef = useRef(isWide);
@@ -153,15 +186,10 @@ export function ReaderView(props: ReaderViewProps) {
 
   const inertTargets = useMemo(() => [headerRef, mainRef, playerRef], []);
 
-  const sentencesByBlock = useMemo(() => {
-    const map = new Map<string, Array<{ item: SentenceItem; pos: number }>>();
-    doc.sentences.forEach((item, pos) => {
-      const list = map.get(item.blockId);
-      if (list) list.push({ item, pos });
-      else map.set(item.blockId, [{ item, pos }]);
-    });
-    return map;
-  }, [doc.sentences]);
+  const sentencesByBlock = useMemo(
+    () => deriveSentencesByBlock(doc.sentences),
+    [doc.sentences],
+  );
 
   const applicableOptions = useMemo(() => getApplicableReadingOptions(doc), [doc]);
   const optionCategory = useMemo(() => getDocOptionContext(doc).category, [doc]);
@@ -176,52 +204,13 @@ export function ReaderView(props: ReaderViewProps) {
   const rolePolicy = useMemo(() => resolveRolePolicy(settings), [settings]);
   const isSkimMode = getReadingOption(settings, 'reading.preset') === 'skim';
 
-  const reviewQueue = useMemo(() => getReviewQueueBlocks(doc.blocks), [doc.blocks]);
-  const puaGlyphs = useMemo(() => collectPuaGlyphs(doc.blocks), [doc.blocks]);
-  const puaSummary = useMemo<PuaSummary>(() => {
-    let total = 0;
-    let unmappedTotal = 0;
-    let mapped = 0;
-    let autoApplied = 0;
-    let suggested = 0;
-    const allCodes: string[] = [];
-    const unmappedCodes: string[] = [];
-    for (const g of puaGlyphs) {
-      total += g.count;
-      allCodes.push(g.codePoint);
-      const mappedVal = doc.glyphMap?.[g.char]?.trim();
-      const sugBest = doc.glyphSuggestions?.[g.char]?.best;
-      if (mappedVal) {
-        mapped++;
-        if (sugBest) autoApplied++;
-      } else {
-        unmappedTotal += g.count;
-        unmappedCodes.push(g.codePoint);
-        if (sugBest) suggested++;
-      }
-    }
-    allCodes.sort();
-    unmappedCodes.sort();
-    return {
-      total,
-      unmappedTotal,
-      mapped,
-      autoApplied,
-      unmapped: puaGlyphs.length - mapped,
-      suggested,
-      unmappedKey: unmappedCodes.join(','),
-      appliedKey: `applied:${allCodes.join(',')}`,
-    };
-  }, [puaGlyphs, doc.glyphMap, doc.glyphSuggestions]);
-  const reviewIdSet = useMemo(() => new Set(reviewQueue.map((b) => b.id)), [reviewQueue]);
-  const judgmentReviewQueue = useMemo(
-    () => reviewQueue.filter((b) => getBlockFlagGroup(b) === 'judgment'),
-    [reviewQueue],
-  );
-  const structureReviewQueue = useMemo(
-    () => reviewQueue.filter((b) => getBlockFlagGroup(b) === 'structure'),
-    [reviewQueue],
-  );
+  const reviewQueues = useMemo(() => deriveReviewQueues(doc.blocks), [doc.blocks]);
+  const reviewQueue = reviewQueues.all;
+  const puaGlyphs = useMemo(() => derivePuaGlyphs(doc), [doc]);
+  const puaSummary = useMemo(() => derivePuaSummary(doc), [doc]);
+  const reviewIdSet = reviewQueues.idSet;
+  const judgmentReviewQueue = reviewQueues.judgment;
+  const structureReviewQueue = reviewQueues.structure;
   const effectiveReviewTab: ReviewTab =
     reviewTab === 'judgment' && judgmentReviewQueue.length === 0
       ? 'all'
@@ -238,33 +227,23 @@ export function ReaderView(props: ReaderViewProps) {
   const reviewBlock = editMode && reviewOpen ? (activeReviewQueue[safeReviewIndex] ?? null) : null;
 
   const currentSentence = doc.sentences[playerState.currentIndex] ?? null;
-  const currentBlockIndex = useMemo(() => {
-    if (!currentSentence) return 0;
-    const idx = doc.blocks.findIndex((b) => b.id === currentSentence.blockId);
-    return idx >= 0 ? idx : 0;
-  }, [currentSentence, doc.blocks]);
+  const currentBlockIndex = useMemo(
+    () => deriveCurrentBlockIndex(doc, playerState.currentIndex),
+    [doc, playerState.currentIndex],
+  );
   const nextAiAction = useMemo(
     () => describeNextAiAction(doc, currentBlockIndex),
     [doc, currentBlockIndex],
   );
 
-  // 穩定意圖回呼（讀 propsRef 最新值）：memo 子組件不因父層重渲染連帶更新
-  const handleAiClean = useCallback(
-    (options: { trigger: 'on-open' | 'near-playback' | 'manual'; fromBlockIndex?: number }) =>
-      propsRef.current.ai.onClean(options),
-    [],
+  // 穩定意圖回呼（intents identity 由 controller 保證）：memo 子組件不連帶更新
+  const handlePlaySentence = useCallback(
+    (pos: number) => {
+      setAutoFollow(true);
+      intents.playSentence(pos);
+    },
+    [intents],
   );
-  const handleLoadNextChunk = useCallback(
-    () => propsRef.current.segments.onLoadNext(),
-    [],
-  );
-  const handlePlaySentence = useCallback((pos: number) => {
-    setAutoFollow(true);
-    propsRef.current.playback.onPlaySentence(pos);
-  }, []);
-  const handleScriptPlaySentence = useCallback((pos: number) => {
-    propsRef.current.playback.onPlaySentence(pos);
-  }, []);
   const registerBlockRef = useCallback((blockId: string, el: HTMLElement | null) => {
     if (el) blockRefs.current.set(blockId, el);
     else blockRefs.current.delete(blockId);
@@ -273,6 +252,19 @@ export function ReaderView(props: ReaderViewProps) {
     if (el) sentenceRefs.current.set(pos, el);
     else sentenceRefs.current.delete(pos);
   }, []);
+  const handleUpdateBlock = useCallback(
+    (blockId: string, patch: Partial<PersistedBlock>) =>
+      intents.updateBlock(doc.id, blockId, patch),
+    [intents, doc.id],
+  );
+  const handleConfirmReviewBlock = useCallback(
+    (block: PersistedBlock) => intents.confirmReviewBlock(doc.id, block),
+    [intents, doc.id],
+  );
+  const handleBlockEdit = useCallback(
+    (op: Parameters<ReaderSessionIntents['blockEdit']>[1]) => intents.blockEdit(doc.id, op),
+    [intents, doc.id],
+  );
   const toggleSkippedPeek = useCallback((blockId: string) => {
     setExpandedSkipped((prev) => {
       const next = new Set(prev);
@@ -282,83 +274,20 @@ export function ReaderView(props: ReaderViewProps) {
     });
   }, []);
 
-  const updateBlock = useCallback((blockId: string, patch: Partial<PersistedBlock>) => {
-    const currentDoc = propsRef.current.doc;
-    // 舊版文件若尚無 anchor，先於首次編輯時固定基準錨點，避免每次輸入產生不同覆寫
-    const baseBlocks = currentDoc.blocks.every((b) => b.anchor)
-      ? currentDoc.blocks
-      : assignBlockAnchors(currentDoc.blocks);
-    const nextBlocks = baseBlocks.map((b) => {
-      if (b.id !== blockId) return b;
-      const next: PersistedBlock = { ...b, ...patch };
-      if (patch.role !== undefined && patch.role !== 'heading' && patch.role !== 'numbered') {
-        delete next.level;
-        delete next.levelSource;
-        delete next.levelConfidence;
-        delete next.numbering;
-      } else if (patch.role === 'heading') {
-        delete next.numbering;
-        if (next.level === undefined) next.level = 1;
-      } else if (patch.role === 'numbered' && next.level === undefined) {
-        next.level = 1;
-      }
-      return next;
-    });
-    const overridePatch: Partial<Pick<PersistedBlock, 'role' | 'level' | 'skipped' | 'text'>> = {};
-    if (patch.role !== undefined) overridePatch.role = patch.role;
-    if (patch.level !== undefined) overridePatch.level = patch.level;
-    if (patch.skipped !== undefined) overridePatch.skipped = patch.skipped;
-    if (patch.text !== undefined) overridePatch.text = patch.text;
-    const nextOverrides =
-      Object.keys(overridePatch).length > 0
-        ? recordUserOverride({ ...currentDoc, blocks: baseBlocks }, blockId, overridePatch)
-        : currentDoc.overrides;
-    propsRef.current.editing.onUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides);
-  }, []);
-
-  const confirmReviewBlock = useCallback((block: PersistedBlock) => {
-    const currentDoc = propsRef.current.doc;
-    const baseBlocks = currentDoc.blocks.every((b) => b.anchor)
-      ? currentDoc.blocks
-      : assignBlockAnchors(currentDoc.blocks);
-    const isStructural = block.role === 'heading' || block.role === 'numbered';
-    const nextBlocks = baseBlocks.map((b) => {
-      if (b.id !== block.id) return b;
-      const next: PersistedBlock = { ...b, roleSource: 'user' as const };
-      if (isStructural && next.level !== undefined) next.levelSource = 'user';
-      delete next.flags;
-      return next;
-    });
-    const nextOverrides = recordUserOverride(
-      { ...currentDoc, blocks: baseBlocks },
-      block.id,
-      {
-        role: block.role,
-        skipped: block.skipped,
-        ...(isStructural && block.level !== undefined ? { level: block.level } : {}),
-      },
-    );
-    propsRef.current.editing.onUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides);
-  }, []);
-
-  // S8 區塊編輯意圖轉發（用例在 App/edit-document，穩定回呼保 memo）
-  const handleBlockEdit = useCallback((op: BlockEditOp) => {
-    propsRef.current.editing.onBlockEdit(propsRef.current.doc.id, op);
-  }, []);
-
-  // 載入文章且設定開啟 AI 時，只要仍有未檢查區塊／配對／層級，延後至首幀繪製後自動觸發一次（保留手動暫停與冷卻防重試）
+  // 載入文章且設定開啟 AI 時，延後至首幀繪製後餵入觀察（政策與去重在 controller）
   useEffect(() => {
-    if (!ai.enabled || doc.aiAutoPaused || ai.busy || nextAiAction.mode === 'done') return;
-    if (autoAttemptedDocsRef.current.has(doc.id)) return;
     const timer = window.setTimeout(() => {
-      if (autoAttemptedDocsRef.current.has(doc.id)) return;
-      if (handleAiClean({ trigger: 'on-open', fromBlockIndex: nextAiAction.startBlockIndex })) {
-        autoAttemptedDocsRef.current.add(doc.id);
-        lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
-      }
+      intents.observeAutoAiOnOpen({
+        docId: doc.id,
+        enabled: ai.enabled,
+        busy: ai.busy,
+        aiAutoPaused: doc.aiAutoPaused,
+        currentBlockIndex,
+        nextAiAction,
+      });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [ai.enabled, doc.id, doc.aiAutoPaused, ai.busy, nextAiAction.mode, nextAiAction.startBlockIndex, currentBlockIndex, handleAiClean]);
+  }, [ai.enabled, doc.id, doc.aiAutoPaused, ai.busy, nextAiAction, currentBlockIndex, intents]);
 
   const scrollToElement = useCallback((el: HTMLElement | undefined): void => {
     if (!el) return;
@@ -453,13 +382,57 @@ export function ReaderView(props: ReaderViewProps) {
     [isWindowed, doc.blocks, visibleStart, visibleEnd],
   );
 
+  // F1 搜尋／F2 書籤（狀態／跳轉編排在各自 hook，本體只注入呈現相依）
+  const panelDeps = {
+    doc,
+    isScriptMode: scriptMode,
+    exitScriptMode: intents.toggleScriptMode,
+    locate: intents.locate,
+    expandWindowToBlock: (blockIndex: number) => {
+      if (!isWindowed || (blockIndex >= visibleStart && blockIndex < visibleEnd)) return;
+      setRenderWindow({
+        docId: doc.id,
+        start: Math.max(0, blockIndex - RENDER_WINDOW_HALF),
+        end: Math.min(doc.blocks.length, blockIndex + RENDER_WINDOW_HALF + 20),
+      });
+    },
+    onJump: () => setAutoFollow(true),
+    scrollToTarget: (sentenceIndex: number | null, blockId: string) => {
+      const el =
+        (sentenceIndex !== null ? sentenceRefs.current.get(sentenceIndex) : undefined) ??
+        blockRefs.current.get(blockId);
+      if (!el) return false;
+      requestAnimationFrame(() => scrollToElement(el));
+      return true;
+    },
+    visibleStart,
+    visibleEnd,
+  };
+  const search = useReaderSearch({
+    ...panelDeps,
+    isSkippedBlock: (block) =>
+      block.role === 'noise' || !isBlockIncludedByPolicy(block, rolePolicy) ||
+      rolePolicy[block.role] === 'skip',
+    expandSkippedBlock: (blockId) =>
+      setExpandedSkipped((prev) => (prev.has(blockId) ? prev : new Set(prev).add(blockId))),
+  });
+  const bookmarks = useReaderBookmarks({ ...panelDeps, currentSentenceIndex: playerState.currentIndex });
+  const preload = useReaderPreload({
+    doc,
+    currentSentenceIndex: playerState.currentIndex,
+    quota,
+    estimatePreload: intents.estimatePreload,
+    preload: intents.preload,
+    refreshQuota: intents.refreshQuota,
+  });
+
   const script = useMemo(
     () => (scriptMode ? renderDocumentScript(doc, settings, userLexicon) : null),
     [scriptMode, doc, settings, userLexicon],
   );
 
   const activeVoice = doc.primaryLang === 'en' ? settings.enVoiceName : settings.zhVoiceName;
-  const activeTier = inferVoiceTier(activeVoice, settings.defaultTier);
+  const activeTier = resolveActiveVoiceTier(activeVoice, settings.defaultTier);
   const tierUsage = quota?.tiers[activeTier];
   const remainingChars = tierUsage
     ? Math.max(0, tierUsage.hardLimitChars - tierUsage.usedChars)
@@ -467,12 +440,9 @@ export function ReaderView(props: ReaderViewProps) {
   const exceedsQuota =
     script !== null && remainingChars !== null && script.totalBillableChars > remainingChars;
 
-  const pendingChunks = useMemo(
-    () => (doc.segments ?? []).filter((c) => c.parseStatus === 'pending'),
-    [doc.segments],
-  );
-  const nextPendingChunk = pendingChunks[0] ?? null;
-  const parsedChunkCount = (doc.segments?.length ?? 0) - pendingChunks.length;
+  const segmentProgress = useMemo(() => deriveSegmentProgress(doc), [doc]);
+  const nextPendingChunk = segmentProgress.nextPending;
+  const parsedChunkCount = segmentProgress.parsedCount;
 
   // 偵測視窗捲動靠近底部（距底部 800px 內）以驅動三層自動續載
   useEffect(() => {
@@ -508,12 +478,13 @@ export function ReaderView(props: ReaderViewProps) {
       }));
       return;
     }
-    if (!nextPendingChunk || segments.busy || segments.missingSource || segments.error) return;
-    const key = `${doc.id}:${nextPendingChunk.index}`;
-    if (autoChunkRequestedRef.current.has(key)) return;
-    if (handleLoadNextChunk()) {
-      autoChunkRequestedRef.current.add(key);
-    }
+    intents.observeAutoSegmentNearBottom({
+      docId: doc.id,
+      nextPendingIndex: nextPendingChunk?.index ?? null,
+      busy: segments.busy,
+      missingSource: segments.missingSource,
+      error: segments.error,
+    });
   }, [
     nearBottom,
     mode.kind,
@@ -526,20 +497,21 @@ export function ReaderView(props: ReaderViewProps) {
     segments.busy,
     segments.missingSource,
     segments.error,
-    handleLoadNextChunk,
+    intents,
   ]);
 
-  // 播放進度靠近目前最後一句（剩餘 <= 15 句，且非剛開書尚未播放）時，自動預載下一個 pending Chunk
+  // 播放進度靠近目前最後一句時自動預載下一分段（門檻與去重在 controller）
   useEffect(() => {
-    if (!nextPendingChunk || segments.busy || segments.missingSource || segments.error) return;
-    if (playerState.currentIndex === 0 && !isPlaying) return;
-    const remaining = doc.sentences.length - playerState.currentIndex;
-    if (remaining > 15) return;
-    const key = `${doc.id}:${nextPendingChunk.index}`;
-    if (autoChunkRequestedRef.current.has(key)) return;
-    if (handleLoadNextChunk()) {
-      autoChunkRequestedRef.current.add(key);
-    }
+    intents.observeAutoSegmentNearPlayback({
+      docId: doc.id,
+      nextPendingIndex: nextPendingChunk?.index ?? null,
+      busy: segments.busy,
+      missingSource: segments.missingSource,
+      error: segments.error,
+      currentIndex: playerState.currentIndex,
+      isPlaying,
+      sentenceCount: doc.sentences.length,
+    });
   }, [
     doc.id,
     doc.sentences.length,
@@ -549,32 +521,21 @@ export function ReaderView(props: ReaderViewProps) {
     segments.busy,
     segments.missingSource,
     segments.error,
-    handleLoadNextChunk,
+    intents,
   ]);
 
-  // 播放進度或捲動靠近未整理區段時，自動續跑下一安全 Decision AI 視窗（去重防連鎖／防失敗重打）
+  // 播放進度或捲動靠近未整理區段時自動續跑 AI（判定與去重在 controller）
   useEffect(() => {
-    if (!ai.enabled || doc.aiAutoPaused || ai.busy || nextAiAction.mode === 'done') {
-      return;
-    }
-    const playbackNear =
-      nextAiAction.startBlockIndex >= currentBlockIndex &&
-      nextAiAction.startBlockIndex <= currentBlockIndex + 10 &&
-      (() => {
-        const lastBlock = lastAutoBlockRef.current.get(doc.id);
-        return lastBlock === undefined || currentBlockIndex > lastBlock;
-      })();
-    const scrollNear =
-      nearBottom &&
-      mode.kind === 'read' &&
-      nextAiAction.startBlockIndex <= visibleEnd + 15 &&
-      lastAutoAiStartRef.current.get(doc.id) !== nextAiAction.startBlockIndex;
-
-    if (!playbackNear && !scrollNear) return;
-    if (handleAiClean({ trigger: 'near-playback', fromBlockIndex: nextAiAction.startBlockIndex })) {
-      lastAutoAiStartRef.current.set(doc.id, nextAiAction.startBlockIndex);
-      if (playbackNear) lastAutoBlockRef.current.set(doc.id, currentBlockIndex);
-    }
+    intents.observeAutoAiNear({
+      docId: doc.id,
+      enabled: ai.enabled,
+      busy: ai.busy,
+      aiAutoPaused: doc.aiAutoPaused,
+      currentBlockIndex,
+      nextAiAction,
+      nearBottom,
+      visibleEnd,
+    });
   }, [
     ai.enabled,
     doc.id,
@@ -585,7 +546,7 @@ export function ReaderView(props: ReaderViewProps) {
     nearBottom,
     mode.kind,
     visibleEnd,
-    handleAiClean,
+    intents,
   ]);
 
   // 視窗掛載完成後補執行跨視窗待捲動目標（統一處理目錄跳轉與待確認跳轉）
@@ -609,49 +570,25 @@ export function ReaderView(props: ReaderViewProps) {
     if (el) scrollToElement(el);
   }, [playerState.currentIndex, autoFollow, mode.kind, visibleStart, visibleEnd, scrollToElement]);
 
-  function findVisibleAnchorBlock(): { blockId: string; offsetTop: number } | null {
-    const clampOffset = (top: number) =>
-      Math.max(72, Math.min(Math.max(72, window.innerHeight - 180), top));
-
-    if (!editMode && autoFollow && currentSentence) {
-      const currentEl = blockRefs.current.get(currentSentence.blockId);
-      if (currentEl) {
-        const rect = currentEl.getBoundingClientRect();
-        if (rect.bottom > 54 && rect.top < window.innerHeight) {
-          return { blockId: currentSentence.blockId, offsetTop: clampOffset(rect.top) };
-        }
-      }
-    }
-
-    const threshold = Math.max(72, window.innerHeight * 0.25);
-    let lastValid: { blockId: string; offsetTop: number } | null = null;
-    for (const block of visibleBlocks) {
-      const el = blockRefs.current.get(block.id);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      lastValid = { blockId: block.id, offsetTop: clampOffset(rect.top) };
-      if (rect.bottom >= threshold) {
-        return lastValid;
-      }
-    }
-    return lastValid;
-  }
-
   function handleToggleEditMode() {
     if (!scriptMode) {
-      pendingAnchorRef.current = findVisibleAnchorBlock();
+      pendingAnchorRef.current = findVisibleAnchorBlock({
+        visibleBlocks,
+        blockRefs: blockRefs.current,
+        currentBlockId: currentSentence?.blockId ?? null,
+        autoFollow,
+        editMode,
+      });
     }
     if (editMode) {
       skipAutoFollowOnceRef.current = true;
-      setMode({ kind: 'read' });
-    } else {
-      setMode({ kind: 'edit' });
     }
+    intents.toggleEditMode();
   }
 
   function handleToggleScriptMode() {
     setSelectedEdit(null);
-    setMode((prev) => (prev.kind === 'script' ? { kind: 'read' } : { kind: 'script' }));
+    intents.toggleScriptMode();
   }
 
   // 切換閱讀／編輯模式後，於繪製前立即對齊同一區塊位置
@@ -700,7 +637,7 @@ export function ReaderView(props: ReaderViewProps) {
     const first = sentencesByBlock.get(blockId)?.[0];
     if (first) {
       setAutoFollow(true);
-      playback.onPlaySentence(first.pos);
+      intents.playSentence(first.pos);
     }
     const el = blockRefs.current.get(blockId);
     if (el) {
@@ -760,10 +697,10 @@ export function ReaderView(props: ReaderViewProps) {
       value,
       source: 'user',
     };
-    propsRef.current.editing.onSaveLexiconEntry(entry);
+    intents.saveLexiconEntry(entry);
     setFixSentenceId(null);
     setFixDraft({ match: '', action: 'replace', value: '' });
-  }, []);
+  }, [intents]);
   const handleFixCancel = useCallback(() => setFixSentenceId(null), []);
 
   return (
@@ -775,11 +712,17 @@ export function ReaderView(props: ReaderViewProps) {
         tocOpen={tocOpen}
         title={doc.title}
         mode={mode}
-        onBack={props.onBack}
+        onBack={intents.back}
         onToggleToc={() => setTocOpen((v) => !v)}
         onToggleScript={handleToggleScriptMode}
         onToggleEdit={handleToggleEditMode}
-        onOpenSettings={props.onOpenSettings}
+        searchOpen={search.open}
+        onToggleSearch={() => { bookmarks.close(); preload.close(); search.toggle(); }}
+        bookmarksOpen={bookmarks.open}
+        onToggleBookmarks={() => { search.close(); preload.close(); bookmarks.toggle(); }}
+        preloadOpen={preload.open}
+        onTogglePreload={() => { search.close(); bookmarks.close(); preload.toggle(); }}
+        onOpenSettings={intents.openSettings}
       />
 
       <div className={`reader-workspace${isWide && tocOpen ? ' reader-workspace--toc-open' : ''}`}>
@@ -796,6 +739,12 @@ export function ReaderView(props: ReaderViewProps) {
         />
 
         <main ref={mainRef} className="reader-main">
+          <ReaderPanels
+            search={search}
+            bookmarks={bookmarks}
+            preload={preload}
+            hasPendingSegments={Boolean(nextPendingChunk)}
+          />
           <ReaderSubToolbar
             doc={doc}
             mode={mode}
@@ -808,8 +757,8 @@ export function ReaderView(props: ReaderViewProps) {
             nextAiAction={nextAiAction}
             reviewCount={reviewQueue.length}
             reviewOpen={reviewOpen}
-            onChangeReadingOption={editing.onChangeReadingOption}
-            onChangeCategory={editing.onChangeCategory}
+            onChangeReadingOption={intents.changeReadingOption}
+            onChangeCategory={intents.changeCategory}
             onToggleReview={() => {
               const nextOpen = !reviewOpen;
               setReviewOpen(nextOpen);
@@ -825,7 +774,7 @@ export function ReaderView(props: ReaderViewProps) {
             aiBusy={ai.puaBusy}
             aiError={ai.puaError}
             onOpen={() => setPuaOpen(true)}
-            onDismiss={editing.onDismissPuaBanner}
+            onDismiss={intents.dismissPuaBanner}
           />
 
           {reviewBlock && (
@@ -844,7 +793,7 @@ export function ReaderView(props: ReaderViewProps) {
               onJump={(idx) => jumpToReviewBlock(idx)}
               onClose={() => setReviewOpen(false)}
               onPreviewClick={() => scrollToElement(blockRefs.current.get(reviewBlock.id))}
-              onConfirm={confirmReviewBlock}
+              onConfirm={handleConfirmReviewBlock}
             />
           )}
 
@@ -861,7 +810,7 @@ export function ReaderView(props: ReaderViewProps) {
               exceedsQuota={exceedsQuota}
               selectedEdit={selectedEdit}
               onSelectEdit={setSelectedEdit}
-              onPlaySentence={handleScriptPlaySentence}
+              onPlaySentence={intents.playSentence}
               fixSentenceId={fixSentenceId}
               fixDraft={fixDraft}
               onToggleFix={handleToggleFix}
@@ -917,8 +866,8 @@ export function ReaderView(props: ReaderViewProps) {
                     needsReview={reviewIdSet.has(block.id)}
                     isFocusedReview={reviewBlock?.id === block.id}
                     canDelete={doc.blocks.length > 1}
-                    onUpdateBlock={updateBlock}
-                    onConfirmReview={confirmReviewBlock}
+                    onUpdateBlock={handleUpdateBlock}
+                    onConfirmReview={handleConfirmReviewBlock}
                     onBlockEdit={handleBlockEdit}
                     registerBlockRef={registerBlockRef}
                   />
@@ -938,6 +887,7 @@ export function ReaderView(props: ReaderViewProps) {
                     expanded={expandedSkipped.has(block.id)}
                     onToggleSkipped={toggleSkippedPeek}
                     onPlaySentence={handlePlaySentence}
+                    searchSpans={search.highlights?.get(block.id)}
                     registerBlockRef={registerBlockRef}
                     registerSentenceRef={registerSentenceRef}
                   />
@@ -966,7 +916,7 @@ export function ReaderView(props: ReaderViewProps) {
                 <SegmentLoaderFooter
                   nextPending={nextPendingChunk}
                   parsedCount={parsedChunkCount}
-                  totalCount={doc.segments?.length ?? 0}
+                  totalCount={segmentProgress.totalCount}
                   segments={segments}
                   onRequestReupload={() => reuploadInputRef.current?.click()}
                 />
@@ -1012,7 +962,7 @@ export function ReaderView(props: ReaderViewProps) {
         doc={doc}
         glyphs={puaGlyphs}
         onClose={() => setPuaOpen(false)}
-        onApply={editing.onApplyGlyphMap}
+        onApply={intents.applyGlyphMap}
         onRequestReupload={() => {
           setPuaOpen(false);
           reuploadInputRef.current?.click();
@@ -1023,12 +973,12 @@ export function ReaderView(props: ReaderViewProps) {
         <MiniPlayer
           state={playerState}
           totalSentences={doc.sentences.length}
-          onTogglePlay={playback.onTogglePlay}
-          onPrev={playback.onPrev}
-          onNext={playback.onNext}
-          onRateChange={playback.onRateChange}
-          onSleepTimerChange={playback.onSleepTimerChange}
-          onDismissError={playback.onDismissError}
+          onTogglePlay={intents.togglePlay}
+          onPrev={intents.prevSentence}
+          onNext={intents.nextSentence}
+          onRateChange={intents.changeRate}
+          onSleepTimerChange={intents.changeSleepTimer}
+          onDismissError={intents.dismissPlaybackError}
         />
       </div>
     </div>

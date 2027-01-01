@@ -434,7 +434,7 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
     await documentStore.save(doc);
     await documentStore.delete(doc.id);
     const file = buildLibraryExport(
-      { documents: [doc], settings: DEFAULT_SETTINGS, lexicon: [], templates: [] },
+      { documents: [doc], settings: DEFAULT_SETTINGS, lexicon: [], templates: [], bookmarks: [] },
       new Date(),
     );
     const result = await libraryStore.importData(
@@ -451,7 +451,7 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
   it('同批重複文件 id：全檔拒絕（勾選以 id 為單位不可歧義）', () => {
     const doc = makeDoc();
     const file = buildLibraryExport(
-      { documents: [doc, doc], settings: DEFAULT_SETTINGS, lexicon: [], templates: [] },
+      { documents: [doc, doc], settings: DEFAULT_SETTINGS, lexicon: [], templates: [], bookmarks: [] },
       new Date(),
     );
     expect(() => parseLibraryExport(JSON.stringify(file))).toThrowError(/重複/);
@@ -477,6 +477,7 @@ describe('S8 C-163/C-164 匯出/匯入 round-trip（勾選選書＋按書覆蓋�
           { id: 's8-lex-keep', match: '保留詞', action: 'replace', value: '備份值', source: 'user' },
         ],
         templates: [],
+        bookmarks: [],
       },
       new Date(),
     );
@@ -513,7 +514,7 @@ describe('S8 匯入損毀檔/版本不符錯誤路徑（零寫入）', () => {
     const doc = makeDoc();
     return JSON.stringify(
       buildLibraryExport(
-        { documents: [doc], settings: DEFAULT_SETTINGS, lexicon: [], templates: [] },
+        { documents: [doc], settings: DEFAULT_SETTINGS, lexicon: [], templates: [], bookmarks: [] },
         new Date(),
       ),
     );
@@ -801,12 +802,12 @@ describe('S8 UI：書架備份對話框明示與錯誤路徑', () => {
       exportedAt: '2027-01-01T00:00:00.000Z',
       books: [
         {
-          id: 'book-a', title: '甲書', sentenceCount: 10,
+          id: 'book-a', title: '甲書', sentenceCount: 10, bookmarkCount: 2,
           updatedAt: '2027-01-01T00:00:00.000Z',
           overwritesExisting: true, revivesDeleted: false,
         },
         {
-          id: 'book-b', title: '乙書', sentenceCount: 5,
+          id: 'book-b', title: '乙書', sentenceCount: 5, bookmarkCount: 0,
           updatedAt: '2027-01-01T00:00:00.000Z',
           overwritesExisting: false, revivesDeleted: true,
         },
@@ -820,6 +821,7 @@ describe('S8 UI：書架備份對話框明示與錯誤路徑', () => {
       revivedDocumentCount: 0,
       lexiconCount: 2,
       templateCount: 1,
+      bookmarkCount: 2,
       settingsApplied: true,
     }));
     mount(

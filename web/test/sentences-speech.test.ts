@@ -29,22 +29,11 @@ import {
   recordUserOverride,
 } from '../src/core/reanalyze';
 import { splitTextIntoSentences } from '../src/core/sentences';
-import {
-  annotateText,
-  getApplicableReadingOptions,
-  getReadingOption,
-  getSettingsReadingOptions,
-  renderDocumentScript,
-  renderSentenceScript,
-  resolveReadingProfile,
-  serializeSsml,
-  validateSsmlWellFormed,
-} from '../src/core/speech';
-import {
-  buildSpeakingPayload,
-  escapeXml,
-  prepareSentenceSpeech,
-} from '../src/core/speech';
+import { getApplicableReadingOptions, getReadingOption, getSettingsReadingOptions, renderDocumentScript } from '../src/core/speech';
+import { annotateText, renderSentenceScript } from '../src/core/speech/script';
+import { resolveReadingProfile } from '../src/core/speech/options';
+import { escapeXml, serializeSsml, validateSsmlWellFormed } from '../src/core/speech/ssml-builder';
+import { buildSpeakingPayload, prepareSentenceSpeech } from '../src/core/speech/prepare';
 
 describe('分句與朗讀稿（sentences / speech）', () => {
   it('中英文分句：閉合引號黏著、保護縮寫與小數點、單句超長上限切分', () => {

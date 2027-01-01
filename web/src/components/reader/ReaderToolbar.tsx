@@ -16,7 +16,7 @@ import {
   type ReadingOption,
 } from '../../core/speech';
 import type { ReaderSettingsSlice } from '../../types/settings';
-import { IconBack, IconEdit, IconFileText, IconList, IconSettings, IconSparkle } from '../icons';
+import { IconBack, IconBookmark, IconDownload, IconEdit, IconFileText, IconList, IconSearch, IconSettings, IconSparkle } from '../icons';
 import type { ReaderAiProps, ReaderModeState } from './types';
 
 function formatPageRanges(pages: number[]): string {
@@ -60,6 +60,12 @@ interface ReaderTopBarProps {
   onToggleToc: () => void;
   onToggleScript: () => void;
   onToggleEdit: () => void;
+  searchOpen: boolean;
+  onToggleSearch: () => void;
+  bookmarksOpen: boolean;
+  onToggleBookmarks: () => void;
+  preloadOpen: boolean;
+  onTogglePreload: () => void;
   onOpenSettings: () => void;
 }
 
@@ -74,6 +80,12 @@ export function ReaderTopBar({
   onToggleToc,
   onToggleScript,
   onToggleEdit,
+  searchOpen,
+  onToggleSearch,
+  bookmarksOpen,
+  onToggleBookmarks,
+  preloadOpen,
+  onTogglePreload,
   onOpenSettings,
 }: ReaderTopBarProps) {
   const editMode = mode.kind === 'edit';
@@ -107,6 +119,36 @@ export function ReaderTopBar({
         <h1 className="topbar-title">{title}</h1>
       </div>
       <div className="topbar-actions">
+        <button
+          type="button"
+          className={`btn btn-icon${searchOpen ? ' btn-active' : ' btn-ghost'}`}
+          onClick={onToggleSearch}
+          aria-label="文件內搜尋"
+          aria-expanded={searchOpen}
+          title="文件內搜尋（Ctrl+F）"
+        >
+          <IconSearch width={18} height={18} />
+        </button>
+        <button
+          type="button"
+          className={`btn btn-icon${bookmarksOpen ? ' btn-active' : ' btn-ghost'}`}
+          onClick={onToggleBookmarks}
+          aria-label="文件內書籤"
+          aria-expanded={bookmarksOpen}
+          title="書籤：加於目前句、清單跳轉"
+        >
+          <IconBookmark width={18} height={18} />
+        </button>
+        <button
+          type="button"
+          className={`btn btn-icon${preloadOpen ? ' btn-active' : ' btn-ghost'}`}
+          onClick={onTogglePreload}
+          aria-label="離線預載"
+          aria-expanded={preloadOpen}
+          title="離線預載：預先合成音訊進快取（先估算額度）"
+        >
+          <IconDownload width={18} height={18} />
+        </button>
         <button
           type="button"
           className={`btn btn-sm${scriptMode ? ' btn-active' : ' btn-ghost'}`}

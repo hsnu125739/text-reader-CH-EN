@@ -24,10 +24,7 @@ import {
   ensureBibleHeadingSpaces,
 } from '../src/core/rule-registry';
 import { analyzeDocumentStructure } from '../src/core/structure/hierarchy';
-import {
-  buildSpeakingPayload,
-  prepareSentenceSpeech,
-} from '../src/core/speech';
+import { buildSpeakingPayload, prepareSentenceSpeech } from '../src/core/speech/prepare';
 
 describe('除噪與規則（cleaner / rule-registry / bible）', () => {
   it('cleanTextForSpeech 移除長裸網址（>30 字）與註腳標記', () => {

@@ -8,7 +8,10 @@ import type { DocumentRecord } from '@reader/shared';
 import type { BackgroundTaskRunner } from '../app/background-tasks';
 import {
   ReaderPlayer,
+  type PlayerFacade,
+  type PlayerPreloadPort,
   type PlayerState,
+  type PreloadRange,
   type SleepTimerMode,
 } from '../core/player';
 import { DEFAULT_SETTINGS, type UserSettings } from '../types/settings';
@@ -31,7 +34,7 @@ export interface UsePlayerPorts {
 
 export function usePlayer(ports: UsePlayerPorts) {
   const [playerState, setPlayerState] = useState<PlayerState>(INITIAL_PLAYER_STATE);
-  const playerRef = useRef<ReaderPlayer | null>(null);
+  const playerRef = useRef<(PlayerFacade & PlayerPreloadPort) | null>(null);
   const portsRef = useRef(ports);
   useEffect(() => {
     portsRef.current = ports;
@@ -41,13 +44,17 @@ export function usePlayer(ports: UsePlayerPorts) {
   useEffect(() => {
     const player = new ReaderPlayer(
       DEFAULT_SETTINGS,
-      (nextState) => setPlayerState(nextState),
+      null,
       (docId, index) => portsRef.current.onProgress(docId, index),
       (docId) => portsRef.current.onCacheChange(docId),
       { backgroundTasks: portsRef.current.backgroundTasks },
     );
     playerRef.current = player;
+    // A2 門面狀態訂閱：先取初值再訂閱（建構與訂閱間無狀態變化）
+    setPlayerState(player.getState());
+    const unsubscribe = player.subscribe(setPlayerState);
     return () => {
+      unsubscribe();
       player.destroy();
       playerRef.current = null;
     };
@@ -63,7 +70,10 @@ export function usePlayer(ports: UsePlayerPorts) {
     playerRef.current?.setDocument(doc);
   }, []);
   const playFrom = useCallback((index: number) => {
-    void playerRef.current?.playFrom(index);
+    void playerRef.current?.seek(index);
+  }, []);
+  const positionAt = useCallback((index: number) => {
+    playerRef.current?.positionAt(index);
   }, []);
   const togglePlay = useCallback(() => playerRef.current?.togglePlay(), []);
   const pause = useCallback(() => playerRef.current?.pause(), []);
@@ -76,6 +86,33 @@ export function usePlayer(ports: UsePlayerPorts) {
     playerRef.current?.setSleepTimer(mode);
   }, []);
   const clearError = useCallback(() => playerRef.current?.clearError(), []);
+  // F3 離線預載門面轉發（估算／批次執行；player 未建立時回空結果）
+  const estimatePreload = useCallback(async (range: PreloadRange) => {
+    const player = playerRef.current;
+    if (!player) {
+      return {
+        range: { fromIndex: 0, toIndex: -1 },
+        total: 0, skipped: 0, cached: 0, inFlight: 0,
+        pending: 0, pendingChars: 0, pendingCharsByTier: {},
+      };
+    }
+    return player.estimatePreload(range);
+  }, []);
+  const preload = useCallback(
+    (range: PreloadRange, onProgress?: Parameters<PlayerPreloadPort['preload']>[1]) => {
+      const player = playerRef.current;
+      if (!player) {
+        const empty = {
+          total: 0, completed: 0, cached: 0, synthesized: 0,
+          synthesizedChars: 0, failed: 0, cancelled: false, fatalError: null,
+        };
+        onProgress?.({ ...empty });
+        return { done: Promise.resolve(empty), cancel: () => {} };
+      }
+      return player.preload(range, onProgress);
+    },
+    [],
+  );
 
   return {
     playerState,
@@ -83,6 +120,7 @@ export function usePlayer(ports: UsePlayerPorts) {
     updateLexicon,
     setDocument,
     playFrom,
+    positionAt,
     togglePlay,
     pause,
     prev,
@@ -90,5 +128,7 @@ export function usePlayer(ports: UsePlayerPorts) {
     setPlaybackRate,
     setSleepTimer,
     clearError,
+    estimatePreload,
+    preload,
   };
 }

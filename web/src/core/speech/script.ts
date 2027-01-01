@@ -70,6 +70,7 @@ export interface SpanEdit {
   reason?: string;
 }
 
+/** 朗讀稿呈現形狀（A2 門面）：不含 SSML 節點樹，UI 只見文字與差異 */
 export interface SpokenSentence {
   sentenceId: string;
   blockId: string;
@@ -77,7 +78,10 @@ export interface SpokenSentence {
   spoken: string;
   edits: SpanEdit[];
   billableChars: number;
-  /** 已組裝完成之 SSML 節點樹（含韻律與 phoneme/sub，供 ssml.ts 直接序列化） */
+}
+
+/** speech 內部渲染結果：另帶已組裝之 SSML 節點樹供 prepare 序列化，不出門面 */
+export interface RenderedSentence extends SpokenSentence {
   ssmlNodes?: SsmlNode[];
 }
 
@@ -459,7 +463,7 @@ export function renderSentenceScript(
   sentence: SentenceItem,
   profile: ReadingProfile,
   options?: RenderSentenceOptions
-): SpokenSentence {
+): RenderedSentence {
   const ssmlEnabled = options?.ssmlEnabled ?? true;
   const tier: VoiceTier = options?.tier ?? 'wavenet';
   const roleAction = profile.rolePolicy[sentence.role] ?? 'read';
@@ -795,7 +799,8 @@ export function renderDocumentScript(
       slidePageNumber: pageNumber,
       isSlidePageStart,
     });
-    sentences.push(rendered);
+    const { ssmlNodes: _ssmlNodes, ...spokenSentence } = rendered;
+    sentences.push(spokenSentence);
     totalBillableChars += rendered.billableChars;
 
     if (rendered.spoken) {

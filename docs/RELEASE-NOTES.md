@@ -188,3 +188,70 @@ pdf 快照零差異、能力 superset、原文不可改寫、AI 漸進省額度�
   merge 前不部署，書架/IDB schema 不變、無遷移。
 - 殘餘：speech barrel 收窄與 ReaderView session controller
   明示不在本設計範圍（§7.3）；private corpus 缺席警告同 §4.3。
+
+## 7. 架構收尾 A1：orchestrator 拆分（2027-01-01，本機分支未發布）
+
+`web/src/app/orchestrator.ts`（986 行）拆為 `app/orchestrator/` 目錄
+深模組，呼叫端 import 路徑與行為零改變：`index.ts` 門面（對外
+7 入口函數＋7 參數型別，原 24 export 中階段輸入型別與內部鏈函數
+10 個內部化）、`graph.ts` 階段圖宣告（Acquire?→Probe→Extract
+複合｜通用→Classify?→Clean?→Structure?→Finalize＋同步子圖，
+新增階段／改順序只改圖）、`executor.ts` 讀圖執行器（取消／降級
+彙總統一語意，不識格式）、`routing.ts` 格式路由表（adapter 分派
+與 capabilities 解讀唯一住所）、`stages.ts` 階段實作（逐字搬移）、
+`entries.ts` 公開入口組裝、`segment.ts` 分段續載。內部模組直引
+以 eslint 禁令封鎖（探針驗證），格式名分支與 D-S4 禁令涵蓋整個
+目錄。`PipelineStage` 補 `'clean'`（型別對齊階段圖，無行為改變）。
+
+- 護欄：corpus baseline／pdf 快照零差異未更新；typecheck／lint／
+  全測試綠（新增 a1 測試 13 項：圖宣告、執行器通用性、路由表、
+  門面收窄）。未 push、未部署；後續 A2 speech 門面、A3 session
+  controller 不在本項範圍。
+
+## 8. 架構收尾 A2：speech barrel 收窄＋播放器門面（2027-01-02，本機分支未發布）
+
+疊加於 A1 分支。`core/speech/index.ts` barrel 59 符號收窄為 20
+（14 runtime＋6 型別）：對外只有朗讀政策／呈現面（選項查詢、
+角色政策、標題導航、朗讀稿預覽、內建詞典、額度層級查詢
+`resolveActiveVoiceTier`）；合成內部（prepare／SSML 建構／標註／
+正規化／詞典掃描）不出門面，朗讀稿預覽形狀移除未被 UI 使用的
+SSML 節點樹欄位（內部 `RenderedSentence` 保留）。`core/player.ts`
+拆為 `core/player/` 深模組：`facade`（`PlayerFacade` 介面：
+play/pause/seek/狀態訂閱＋F3 離線預載接口型別預留，只定型別
+不實作）、`reader-player`（播放狀態機，新增 getState/subscribe/
+seek，playFrom 相容別名保留）、`synthesis`（合成／音訊快取／
+快取鍵／in-flight 去重封裝，adapters 內部化）、`index` 門面
+（runtime 4 export）。UI 不再接觸 SSML／快取鍵／tier 推斷；
+usePlayer 改經門面訂閱。speech/player 內部直引以 eslint 禁令
+封鎖（探針驗證；合法消費者 core/player 與 core/sentences 除外，
+speech-text 維持共享葉）。
+
+- 護欄：行為零改變（播放、句序推進、暫停、額度保護、快取語意
+  不變）；corpus baseline／pdf 快照零差異未更新；typecheck／
+  lint／全測試綠（新增 a2 測試 13 項）。未 push、未部署；後續
+  A3 session controller、F1 搜尋、F2 書籤、F3 離線預載（實作
+  `PlayerPreloadPort`）不在本項範圍。
+
+## 9. 架構收尾 A3：閱讀 session controller（2027-01-02，本機分支未發布）
+
+疊加於 A2 分支。閱讀 session 狀態（目前文件、模式、AI 整理進度、
+分段續載狀態、還原／重新分析待確認、自動觸發去重）自 App／
+ReaderView 抽至 `app/session/` 深模組：`controller`（狀態機＋意圖
+實作＋自動觸發政策，commit 進度同步／錨點權威／docId 守衛逐字
+複刻）、`types`（快照／意圖／ports 契約）、`derive`（句↔區塊
+對照、待確認佇列、PUA 彙總等衍生純函數）、`locate`（F1 搜尋
+跳轉／F2 書籤錨點定位接口型別預留，只定型別不實作，比照 A2 F3）、
+`index` 門面（runtime 7 export，內部直引 eslint 禁令封鎖）。
+App 只組裝 ports＋殼層渲染（1,166→699 行、useState 18→6），
+ReaderView 只呈現 snapshot＋單一 intents 介面（1,036→946 行，
+25 callback 收斂為 controller 意圖；本地僅剩渲染視窗／捲動／
+草稿等呈現狀態）。React 綁定在 `hooks/useReaderSession`
+（useSyncExternalStore）。
+
+- 護欄：行為零改變（模式切換、播放、編輯、AI 整理進度、還原
+  提示、自動觸發時機與去重不變）；能力 superset、原文不可
+  改寫；corpus baseline／pdf 快照零差異未更新、PDF 零觸碰；
+  typecheck／lint／全測試綠（新增 a3 測試 17 項，s5 harness 改
+  真 controller＋fake ports 驅動）。未 push、未部署；後續 F1
+  搜尋、F2 書籤（實作 `SessionLocatePort`）、F3 離線預載不在
+  本項範圍。

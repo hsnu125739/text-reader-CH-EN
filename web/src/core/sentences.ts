@@ -10,7 +10,9 @@ import type {
 } from '../types/settings';
 import { isDecorativeSeparator } from './clean/predicates';
 import { cleanTextForSpeech } from './speech/speech-text';
-import { annotateText, isBlockIncludedByPolicy, type RolePolicyAction, type Span } from './speech';
+import { isBlockIncludedByPolicy, type RolePolicyAction } from './speech';
+// Finalize 句切需標註跨度避開切點：speech 內部直引的合法消費者（A2）
+import { annotateText, type Span } from './speech/script';
 
 function cutsInsideSpan(pos: number, spans: readonly Span[]): boolean {
   return spans.some((span) => span.start < pos && pos < span.end);

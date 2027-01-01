@@ -9,8 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentRecord, TextBlock } from '@reader/shared';
 import { LibraryView } from '../src/components/LibraryView';
 import { ReaderView } from '../src/components/ReaderView';
+import { ReaderSessionController } from '../src/app/session';
 import { SettingsDrawer } from '../src/components/SettingsDrawer';
-import { prepareSentenceSpeech } from '../src/core/speech';
+import { prepareSentenceSpeech } from '../src/core/speech/prepare';
 import { useAsyncTask, type AsyncTask } from '../src/hooks/useAsyncTask';
 import { DEFAULT_SETTINGS } from '../src/types/settings';
 
@@ -297,39 +298,83 @@ describe('S5 ScriptView 渲染視窗', () => {
       lastSentenceIndex: 0, totalEstimatedSeconds: 400,
       createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z',
     } as DocumentRecord;
-    const { container, root } = mount(
-      <ReaderView
-        doc={doc}
-        settings={DEFAULT_SETTINGS}
-        userLexicon={[]}
-        quota={null}
-        playback={{
-          state: {
+    const settings = { ...DEFAULT_SETTINGS, aiAssistEnabled: false };
+    const controller = new ReaderSessionController({
+      getSettings: () => settings,
+      getTemplates: () => [],
+      getLexicon: () => [],
+      upsertSummary: vi.fn(),
+      removeSummary: vi.fn(),
+      applyProgressToSummary: vi.fn(),
+      upsertTemplate: vi.fn(),
+      upsertLexiconEntry: vi.fn(),
+      onAppNotice: vi.fn(),
+      patchSettings: vi.fn(),
+      openSettings: vi.fn(),
+      refreshCacheStats: vi.fn(),
+      cancelBackgroundExcept: vi.fn(),
+      cancelBackgroundDocument: vi.fn(),
+      triggerAi: vi.fn(() => false),
+      triggerPua: vi.fn(),
+      loadNextSegment: vi.fn(() => false),
+      reuploadSource: vi.fn(async () => {}),
+      pausePlayback: vi.fn(),
+      playSentence: vi.fn(),
+      positionSentence: vi.fn(),
+      togglePlay: vi.fn(),
+      prevSentence: vi.fn(),
+      nextSentence: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      setSleepTimer: vi.fn(),
+      clearPlaybackError: vi.fn(),
+      refreshQuota: vi.fn(),
+      estimatePreload: vi.fn(async () => ({
+        range: { fromIndex: 0, toIndex: -1 },
+        total: 0, skipped: 0, cached: 0, inFlight: 0,
+        pending: 0, pendingChars: 0, pendingCharsByTier: {},
+      })),
+      preload: vi.fn(() => ({
+        done: Promise.resolve({
+          total: 0, completed: 0, cached: 0, synthesized: 0,
+          synthesizedChars: 0, failed: 0, cancelled: false, fatalError: null,
+        }),
+        cancel: vi.fn(),
+      })),
+      stores: {
+        document: {
+          get: vi.fn(async () => doc),
+          save: vi.fn(async () => true),
+          delete: vi.fn(async () => {}),
+          isTombstoned: vi.fn(async () => false),
+          updateProgress: vi.fn(async () => {}),
+        },
+        source: { getByDocumentId: vi.fn(async () => undefined) },
+        template: { save: vi.fn(async () => {}) },
+        lexicon: { save: vi.fn(async () => {}) },
+      },
+    });
+    void controller.commitDocument(doc, { forceActivate: true });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = () => {
+      const state = controller.getState();
+      root.render(
+        <ReaderView
+          session={{ ...state, doc: state.doc! }}
+          playerState={{
             documentId: doc.id, currentIndex: 0, status: { kind: 'paused' },
             playbackRate: 1, sleepTimer: 'off', sleepRemainingSec: null,
-          },
-          onPlaySentence: vi.fn(), onTogglePlay: vi.fn(), onPrev: vi.fn(),
-          onNext: vi.fn(), onRateChange: vi.fn(), onSleepTimerChange: vi.fn(),
-          onDismissError: vi.fn(),
-        }}
-        ai={{
-          enabled: false, busy: false, notice: null, onDismissNotice: vi.fn(),
-          onClean: vi.fn(() => false), onRestoreRules: vi.fn(),
-          onRestorePreviousSnapshot: vi.fn(), onDismissUnmatchedOverrides: vi.fn(),
-          puaBusy: false, puaError: null,
-        }}
-        segments={{
-          busy: false, missingSource: false, error: null, saveSourceLocally: true,
-          onLoadNext: vi.fn(() => false), onReuploadSource: vi.fn(), onDismissError: vi.fn(),
-        }}
-        editing={{
-          onUpdateBlocks: vi.fn(), onBlockEdit: vi.fn(), onApplyGlyphMap: vi.fn(), onDismissPuaBanner: vi.fn(),
-          onChangeCategory: vi.fn(), onChangeReadingOption: vi.fn(), onSaveLexiconEntry: vi.fn(),
-        }}
-        onBack={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
+          }}
+          settings={settings}
+          userLexicon={[]}
+          quota={null}
+          intents={controller.intents}
+        />,
+      );
+    };
+    const unsubscribe = controller.subscribe(render);
+    act(() => render());
     click(buttonByText(container, '朗讀稿'));
     const items = container.querySelectorAll('.script-item');
     expect(items.length).toBeLessThan(200);
@@ -337,6 +382,7 @@ describe('S5 ScriptView 渲染視窗', () => {
     const before = items.length;
     click(buttonByText(container, '顯示後段'));
     expect(container.querySelectorAll('.script-item').length).toBeGreaterThan(before);
+    unsubscribe();
     act(() => root.unmount());
   });
 });

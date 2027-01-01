@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -72,8 +72,12 @@ describe('S7 PDF 封裝：registry 與編排層', () => {
     }
   });
 
-  it('編排層（orchestrator，M5 pipeline 解散後住所）無格式名分支、無 specified 補正碼', () => {
-    const src = readFileSync(path.join(HERE, '../src/app/orchestrator.ts'), 'utf8');
+  it('編排層（orchestrator 目錄，A1 拆分後住所）無格式名分支、無 specified 補正碼', () => {
+    const dir = path.join(HERE, '../src/app/orchestrator');
+    const src = readdirSync(dir)
+      .filter((f) => f.endsWith('.ts'))
+      .map((f) => readFileSync(path.join(dir, f), 'utf8'))
+      .join('\n');
     expect(src).not.toMatch(/=== '(pdf|epub|txt|md|docx)'/);
     expect(src).not.toMatch(/sourceFormat ===/);
     expect(src).not.toContain('編排層補正');
