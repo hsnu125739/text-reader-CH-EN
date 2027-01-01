@@ -438,6 +438,7 @@ export function LibraryView({
                 onChange={(e) => setPasteText(e.target.value)}
                 disabled={busy}
                 autoFocus
+                data-autofocus
               />
             </div>
             <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
@@ -499,6 +500,7 @@ export function LibraryView({
                 onChange={(e) => setUrlInput(e.target.value)}
                 disabled={busy}
                 autoFocus
+                data-autofocus
               />
               <p className="field-hint">
                 匯入 Google Docs 時，請先將分享權限設為「知道連結的任何人可檢視」。
@@ -524,6 +526,7 @@ export function LibraryView({
             type="button"
             className="btn"
             autoFocus
+            data-autofocus
             onClick={() => setDeleteTarget(null)}
           >
             取消

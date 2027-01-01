@@ -1,4 +1,5 @@
 {
+  "version": 2,
   "blockCount": 7,
   "roleCounts": {
     "body": 4,
@@ -15,5 +16,146 @@
     "092a85ca9965690cbff6d434da36382c43a8d3a99c9da2231e3f2882af3926a6",
     "68366e0a4b90d23c2ed82601871dc9d46db212259f209bd34648bc8ae4765f43",
     "6f134d0c1ef527b9aabf264ee96e268f7a9ef51594bda62fdc1f2635c7b94a49"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "46909fcf27ed3461605e16a813c92470899b8df87c340045a647d35aeabfadbd",
+      "textPreview": "A Study on Reliable Layout Parsing"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "31f9c62b16cc2b18c53b0757467b96084d19b890bd3c62c9d3ea9be5c7400778",
+      "textPreview": "doi:10.1000/xyz123"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "40e1ab888e7b099261790a927990d1f7c4bfadc94631c948f83bf7c2187fe897",
+      "textPreview": "Abstract. We evaluate local information extracti…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "817252e47dc36db773137be1d80f6b4954661e8d24833de814e2ec7c5eb63147",
+      "textPreview": "Left section confirms reading order stays intact…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "c6b36e3d593f015b8527b6c646f1c5481afd0af6bd26d1c1b360789685e4e5dc",
+      "textPreview": "Introduction. Robust communication between parsi…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "b2da03df84447b0aa76320b11e4493a01b0ddfe03e5f00c8e1c7466c621a10de",
+      "textPreview": "Right section closes the initial benchmark descr…"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "8614e0109a55c8fe4131676e59fc3e37bf5f75d3004bfa27a99b3d2c37c442c1",
+      "textPreview": "arXiv:2501.00001v1 [cs.CL] 1 Jan 2025"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "en",
+      "textHash": "46909fcf27ed3461605e16a813c92470899b8df87c340045a647d35aeabfadbd",
+      "textPreview": "A Study on Reliable Layout Parsing"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "en",
+      "textHash": "1f664b15ba8f2583fd70fc6406165fb6e23d966da53162f83e76774074b158f4",
+      "textPreview": "Abstract."
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "en",
+      "textHash": "d41aadf6edc13fa2ce031d0cbe844b679276a0983aa52b60d1c78d6bc076894d",
+      "textPreview": "We evaluate local information extraction across diverse document…"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "en",
+      "textHash": "817252e47dc36db773137be1d80f6b4954661e8d24833de814e2ec7c5eb63147",
+      "textPreview": "Left section confirms reading order stays intact end to end."
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "en",
+      "textHash": "768c923f30ee489e2208988b4b9df0ccab1d38e6e27fc5d6dfaea37535ae98ea",
+      "textPreview": "Introduction."
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "en",
+      "textHash": "130715b9fa052a89ec32db03c275daa145178ab55dd34265ccd02b315aee72c2",
+      "textPreview": "Robust communication between parsing and speech rendering requir…"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "en",
+      "textHash": "b2da03df84447b0aa76320b11e4493a01b0ddfe03e5f00c8e1c7466c621a10de",
+      "textPreview": "Right section closes the initial benchmark description cleanly."
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "c3435620a2d648c08f393c5da1b7db205e1e5a0d5de115baf8f8dbc4488ad95a",
+      "chars": 134,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">A Study on Reliable…"
+    },
+    {
+      "hash": "845ba477d073911ddfa00dd8f4a343432fb3a885727906696b28a1cb5a6cc7b9",
+      "chars": 24,
+      "preview": "<speak>Abstract.</speak>"
+    },
+    {
+      "hash": "4a88dc9e2ea27215dead02badde33cdac2ff052d2a343d3e524ff492e6f484bc",
+      "chars": 147,
+      "preview": "<speak>We evaluate local information extraction across diverse document layouts …"
+    },
+    {
+      "hash": "a82af986ceab064811b58eb39c240786faf3f0ebf59b4b4599b0cbc270e3c6c2",
+      "chars": 96,
+      "preview": "<speak>Left section confirms reading order stays intact end to end.<break time=\"…"
+    },
+    {
+      "hash": "092a85ca9965690cbff6d434da36382c43a8d3a99c9da2231e3f2882af3926a6",
+      "chars": 28,
+      "preview": "<speak>Introduction.</speak>"
+    },
+    {
+      "hash": "68366e0a4b90d23c2ed82601871dc9d46db212259f209bd34648bc8ae4765f43",
+      "chars": 141,
+      "preview": "<speak>Robust communication between parsing and speech rendering requires stable…"
+    },
+    {
+      "hash": "6f134d0c1ef527b9aabf264ee96e268f7a9ef51594bda62fdc1f2635c7b94a49",
+      "chars": 99,
+      "preview": "<speak>Right section closes the initial benchmark description cleanly.<break tim…"
+    }
   ]
 }

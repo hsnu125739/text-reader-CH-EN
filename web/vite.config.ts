@@ -43,12 +43,52 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Precache 僅限 app shell（index.html、主 JS/CSS、圖示、manifest）：
+        // pdf.js（含 worker）、mammoth、jszip、Readability 與各格式 parser
+        // 皆為匯入時才需要的 lazy chunk，排除於 precache 以縮小首次安裝體積。
+        // 離線匯入取捨：這些 chunk 首次需連網載入；載入後由下方 runtime
+        // CacheFirst 快取，之後離線匯入同格式才可用。若從未連網載入過，
+        // 離線匯入 PDF/DOCX/EPUB/網頁會失敗（已匯入書籍的離線閱讀不受影響）。
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globIgnores: [
+          '**/assets/vendor-*.js',
+          '**/assets/pdf-*.js',
+          '**/assets/docx-*.js',
+          '**/assets/epub-*.js',
+          '**/assets/pdf.worker.*',
+          '**/assets/jszip*',
+        ],
         navigateFallback: `${base}index.html`,
         navigateFallbackDenylist: [/^\/api\//],
+        runtimeCaching: [
+          {
+            // lazy chunk 檔名含 hash，CacheFirst 安全；上限避免舊版累積。
+            urlPattern: /\/assets\/.*\.(?:js|mjs)$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'lazy-chunks',
+              expiration: { maxEntries: 32, maxAgeSeconds: 60 * 60 * 24 * 90 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+        ],
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        // 給大型 lazy 依賴穩定 chunk 名，供上方 workbox globIgnores 排除 precache。
+        manualChunks(id: string) {
+          if (id.includes('node_modules/pdfjs-dist/')) return 'vendor-pdfjs';
+          if (id.includes('node_modules/mammoth/')) return 'vendor-mammoth';
+          if (id.includes('node_modules/jszip/')) return 'vendor-jszip';
+          if (id.includes('node_modules/@mozilla/readability/')) return 'vendor-readability';
+          return undefined;
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       '@reader/shared': fileURLToPath(new URL('../shared/types.ts', import.meta.url)),

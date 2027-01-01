@@ -9,7 +9,6 @@ import {
   type FingerprintSignature,
   type ImportProgress,
   type MixedLangMode,
-  type ParseResult,
   type TemplateFingerprintRecord,
   type TextBlock,
 } from '@reader/shared';
@@ -40,7 +39,6 @@ import {
 import {
   detectNumberings,
   toBlockNumberingMeta,
-  type BlockLayoutHint,
 } from './structure/numbering';
 import {
   computeStyleKey,
@@ -581,15 +579,16 @@ export function mergeChunkIntoDocument(
 }
 
 /**
- * 解析由後端 /api/fetch-url 抓回的公開網頁或 Google Docs HTML（同步，僅套用通用規則或指定 category）。
+ * 解析由後端 /api/fetch-url 抓回的公開網頁或 Google Docs HTML（僅套用通用規則或指定 category）。
+ * 非同步：一般網頁路徑需動態載入 Readability。
  */
-export function parseFetchedHtml(
+export async function parseFetchedHtml(
   html: string,
   sourceFormat: 'url' | 'gdoc',
   sourceRef: string,
   options?: Pick<ParseOptions, 'category' | 'mixedLangMode'>
-): DocumentRecord {
-  const parsed = parseHtmlString(html, sourceFormat, sourceRef);
+): Promise<DocumentRecord> {
+  const parsed = await parseHtmlString(html, sourceFormat, sourceRef);
   return finalizeDocument(
     parsed,
     { category: options?.category ?? 'prose', categorySource: 'default' },
@@ -606,7 +605,7 @@ export async function parseFetchedHtmlAsync(
   sourceRef: string,
   options?: ParseOptions
 ): Promise<DocumentRecord> {
-  const parsed = parseHtmlString(html, sourceFormat, sourceRef);
+  const parsed = await parseHtmlString(html, sourceFormat, sourceRef);
   const matchedTemplate =
     !options?.category && parsed.fingerprintSignature && options?.matchTemplate
       ? options.matchTemplate(parsed.fingerprintSignature)

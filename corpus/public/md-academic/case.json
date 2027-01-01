@@ -1,0 +1,33 @@
+{
+  "category": "academic",
+  "expect": {
+    "category": "academic",
+    "mustNotSpeak": [
+      "https://"
+    ],
+    "roles": [
+      {
+        "role": "heading",
+        "startsWith": "本地優先閱讀工具的可用性研究"
+      },
+      {
+        "role": "heading",
+        "startsWith": "摘要"
+      },
+      {
+        "role": "heading",
+        "startsWith": "研究方法"
+      },
+      {
+        "role": "heading",
+        "startsWith": "結論"
+      }
+    ],
+    "spoken": [
+      "本地優先閱讀工具的可用性研究",
+      "本地組在隱私信心與離線可用性上評分較高"
+    ]
+  },
+  "id": "md-academic",
+  "license": "synthetic"
+}

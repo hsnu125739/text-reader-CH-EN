@@ -506,7 +506,6 @@ export function renderSentenceScript(
 
   const spans = annotateText(sentence.text, profile.spanPolicy, profile.lexicon);
 
-  let cursor = 0;
   const chunks: string[] = [];
   const rawInlineNodes: SsmlNode[] = [];
   const edits: SpanEdit[] = [];
@@ -578,7 +577,7 @@ export function renderSentenceScript(
   } else if (prefixText) {
     pushPlain(prefixText);
   }
-  cursor = bodyStartOffset;
+  let cursor = bodyStartOffset;
 
   for (const span of spans) {
     if (span.end <= bodyStartOffset) continue;

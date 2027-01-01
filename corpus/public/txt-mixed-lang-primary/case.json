@@ -1,0 +1,25 @@
+{
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "features": [
+      "latin_dense"
+    ],
+    "sentenceLangs": [
+      "zh",
+      "zh",
+      "zh",
+      "zh",
+      "zh",
+      "zh",
+      "zh"
+    ],
+    "spoken": [
+      "The quick brown fox jumps over the lazy dog",
+      "Reading aloud helps many learners"
+    ]
+  },
+  "id": "txt-mixed-lang-primary",
+  "license": "synthetic",
+  "mixedLangMode": "document_primary"
+}

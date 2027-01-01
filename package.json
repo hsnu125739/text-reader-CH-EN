@@ -9,9 +9,16 @@
   ],
   "scripts": {
     "dev": "node -e \"const {spawn}=require('node:child_process');const ps=['server','web'].map(w=>spawn('npm run dev -w '+w,{stdio:'inherit',shell:true}));process.on('SIGINT',()=>{ps.forEach(p=>p.kill());process.exit(0)})\"",
-    "build": "npm run build -w shared && npm run build -w server && npm run build -w web",
+    "build": "npm run typecheck && npm run build -w shared && npm run build -w server && npm run build -w web",
     "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w web",
     "test": "npm run test -w server && npm run test -w web",
-    "corpus": "npm run test -w web -- test/corpus/run.test.ts"
+    "corpus": "npm run test -w web -- test/corpus/run.test.ts",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript-eslint": "^8.79.0"
   }
 }

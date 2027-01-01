@@ -1,0 +1,27 @@
+{
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      {
+        "role": "numbered",
+        "startsWith": "第一章 海霧"
+      },
+      {
+        "role": "numbered",
+        "startsWith": "第二章 來信"
+      },
+      {
+        "role": "quote",
+        "startsWith": "燈光所到之處"
+      }
+    ],
+    "spoken": [
+      "第一章 海霧",
+      "第二章 來信",
+      "窗外的海浪輕輕拍打著礁石"
+    ]
+  },
+  "id": "epub-prose",
+  "license": "synthetic"
+}

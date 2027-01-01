@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import type { SQLInputValue } from 'node:sqlite';
 import { createApp } from '../src/app.js';
 import { verifyPasscode } from '../src/auth.js';
 import { FileQuotaStore } from '../src/file-quota-store.js';
@@ -598,14 +599,14 @@ describe('AC-07: Gemini AI clean proxy', () => {
     });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { category: 'sheet_music', confidence: 0.96 });
-    assert.equal(capturedBody?.model, 'gemini-decision-2');
-    assert.deepEqual(capturedBody?.input, [
+    assert.equal(capturedBody!.model, 'gemini-decision-2');
+    assert.deepEqual(capturedBody!.input, [
       { type: 'image', data: 'ZmFrZS1qcGVn', mime_type: 'image/jpeg' },
       { type: 'text', text: '合一進美地 G 大調 3/4 G D Em Bm' },
     ]);
-    assert.equal(capturedBody?.questions?.doc_category?.type, 'choice');
+    assert.equal(capturedBody!.questions?.doc_category?.type, 'choice');
     assert.deepEqual(
-      Object.keys(capturedBody?.questions?.doc_category?.criteria ?? {}).sort(),
+      Object.keys(capturedBody!.questions?.doc_category?.criteria ?? {}).sort(),
       ['academic', 'bible_outline', 'prose', 'sheet_music', 'slides']
     );
     assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
@@ -664,11 +665,11 @@ describe('AC-07: Gemini AI clean proxy', () => {
         { id: 'b-3', level: 'none', confidence: 0.3 },
       ],
     });
-    assert.equal(capturedBody?.model, 'gemini-decision-2');
-    assert.ok((capturedBody?.input ?? '').includes('群組g1(共10筆)'));
-    assert.ok((capturedBody?.input ?? '').includes('前綴：壹'));
+    assert.equal(capturedBody!.model, 'gemini-decision-2');
+    assert.ok((capturedBody!.input ?? '').includes('群組g1(共10筆)'));
+    assert.ok((capturedBody!.input ?? '').includes('前綴：壹'));
     assert.deepEqual(
-      Object.keys(capturedBody?.questions?.q_0?.criteria ?? {}).sort(),
+      Object.keys(capturedBody!.questions?.q_0?.criteria ?? {}).sort(),
       ['1', '2', '3', '4', '5', '6', 'none']
     );
     assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
@@ -718,13 +719,13 @@ describe('AC-07: Gemini AI clean proxy', () => {
         { pageNumber: 3, category: 'bible_outline', confidence: 0.97 },
       ],
     });
-    assert.equal(capturedBody?.model, 'gemini-decision-2');
-    assert.deepEqual(Object.keys(capturedBody?.questions ?? {}).sort(), [
+    assert.equal(capturedBody!.model, 'gemini-decision-2');
+    assert.deepEqual(Object.keys(capturedBody!.questions ?? {}).sort(), [
       'page_1',
       'page_2',
       'page_3',
     ]);
-    assert.equal(capturedBody?.questions?.page_2?.type, 'choice');
+    assert.equal(capturedBody!.questions?.page_2?.type, 'choice');
     assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
 
     const invalidRes = await app.request('/api/ai-classify-pages', {
@@ -784,9 +785,9 @@ describe('AC-07: Gemini AI clean proxy', () => {
         { id: 'b-3|b-4', merge: false, confidence: 0.88 },
       ],
     });
-    assert.equal(capturedBody?.model, 'gemini-decision-2');
-    assert.ok((capturedBody?.input ?? '').includes('前段尾：我們還沒有 | 後段頭：開始實行神命定的路。'));
-    assert.deepEqual(Object.keys(capturedBody?.questions?.q_0?.criteria ?? {}).sort(), ['merge', 'split']);
+    assert.equal(capturedBody!.model, 'gemini-decision-2');
+    assert.ok((capturedBody!.input ?? '').includes('前段尾：我們還沒有 | 後段頭：開始實行神命定的路。'));
+    assert.deepEqual(Object.keys(capturedBody!.questions?.q_0?.criteria ?? {}).sort(), ['merge', 'split']);
     assert.equal((await quotaStore.getStatus()).aiRequestsToday, 1);
   });
 
@@ -1110,16 +1111,15 @@ describe('AC-08: GCP TTS JWT signing, Chirp 3: HD pitch stripping & voices', () 
 
 function createSqliteD1(sqlSchema: string): Promise<{ db: D1DatabaseLike; close: () => void }> {
   return (async () => {
-    // @ts-expect-error node:sqlite types are absent in @types/node v22
     const { DatabaseSync } = await import('node:sqlite');
     const sqlite = new DatabaseSync(':memory:');
     sqlite.exec(sqlSchema);
     const db: D1DatabaseLike = {
       prepare(query: string): D1PreparedStatementLike {
-        let params: unknown[] = [];
+        let params: SQLInputValue[] = [];
         const stmt: D1PreparedStatementLike = {
           bind(...values: unknown[]) {
-            params = values;
+            params = values as SQLInputValue[];
             return stmt;
           },
           async run() {

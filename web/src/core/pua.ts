@@ -1,4 +1,5 @@
 import type { TextBlock } from '@reader/shared';
+import { loadPdfjs } from './pdfjs-loader';
 
 /** Unicode 私用區（BMP Private Use Area） */
 export const PUA_CHAR_RE = /[\uE000-\uF8FF]/;
@@ -206,11 +207,7 @@ async function renderPageGlyphCanvases(
 
   const { thumbSize, renderScale, pad } = options;
 
-  const pdfjs = await import('pdfjs-dist');
-  const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-  if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-    pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
-  }
+  const pdfjs = await loadPdfjs();
 
   const pdfDoc = await pdfjs.getDocument({
     data: new Uint8Array(buffer.slice(0)),

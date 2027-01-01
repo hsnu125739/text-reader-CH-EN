@@ -8,5 +8,5 @@
       "@reader/shared": ["../shared/types.ts"]
     }
   },
-  "include": ["src"]
+  "include": ["src", "test"]
 }

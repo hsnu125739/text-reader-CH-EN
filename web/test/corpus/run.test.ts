@@ -1,17 +1,31 @@
-import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  DEFAULT_SETTINGS,
-  type BlockRole,
-  type DocCategory,
-  type DocumentRecord,
-  type FeatureId,
+import type {
+  BlockRole,
+  DocCategory,
+  DocumentRecord,
+  FeatureId,
+  MixedLangMode,
 } from '@reader/shared';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { parseFetchedHtml, parseLocalFile } from '../../src/core/pipeline';
-import { prepareSentenceSpeech } from '../../src/core/ssml';
+import {
+  buildBaseline,
+  diffBaseline,
+  isPrivateCase,
+  renderDiffReport,
+  type DiffReportEntry,
+  type StoredBaseline,
+} from './baseline';
 
 interface RoleExpectation {
   startsWith?: string;
@@ -23,7 +37,10 @@ interface CorpusCase {
   id: string;
   license: string;
   category: DocCategory;
+  /** 明確指定時覆寫類別預設（bible_outline 預設略過）；未指定沿用預設 */
   skipBibleCitations?: boolean;
+  /** 分句混讀模式（未指定沿用 DEFAULT_SETTINGS.mixedLangMode） */
+  mixedLangMode?: MixedLangMode;
   sourceFormat?: 'url' | 'gdoc';
   sourceRef?: string;
   expect?: {
@@ -33,15 +50,9 @@ interface CorpusCase {
     noise?: string[];
     spoken?: string[];
     mustNotSpeak?: string[];
+    /** 句子 lang 的完整序列（混讀模式對照案例用） */
+    sentenceLangs?: string[];
   };
-}
-
-interface CorpusBaseline {
-  blockCount: number;
-  roleCounts: Record<string, number>;
-  sentenceCount: number;
-  totalBillableChars: number;
-  sentenceHashes: (string | null)[];
 }
 
 interface LoadedCase {
@@ -54,6 +65,7 @@ interface LoadedCase {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS_ROOT = path.resolve(HERE, '../../../corpus');
+const DIFF_REPORT_PATH = path.join(CORPUS_ROOT, '.diff-report.md');
 const UPDATE_BASELINE = process.env.UPDATE_CORPUS_BASELINE === '1';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -64,6 +76,15 @@ const MIME_BY_EXT: Record<string, string> = {
   '.md': 'text/markdown',
   '.html': 'text/html',
 };
+
+// 合成二進位案例（docx/epub）不提交 git，缺檔時由產生器重建（位元組一致）
+function ensureGeneratedSources(): void {
+  const needed = ['docx-prose/source.docx', 'epub-prose/source.epub'];
+  if (needed.every((rel) => existsSync(path.join(CORPUS_ROOT, 'public', rel)))) return;
+  execFileSync(process.execPath, [path.join(CORPUS_ROOT, 'tools/generate-synthetic-cases.mjs')], {
+    stdio: 'inherit',
+  });
+}
 
 function discoverCases(scope: 'public' | 'private'): LoadedCase[] {
   const scopeDir = path.join(CORPUS_ROOT, scope);
@@ -99,15 +120,15 @@ function discoverCases(scope: 'public' | 'private'): LoadedCase[] {
 
 async function parseCaseDocument(entry: LoadedCase): Promise<DocumentRecord> {
   const ext = path.extname(entry.sourcePath).toLowerCase();
-  const { category, sourceFormat, sourceRef } = entry.caseData;
+  const { category, mixedLangMode, sourceFormat, sourceRef } = entry.caseData;
 
   if (ext === '.html') {
     const html = readFileSync(entry.sourcePath, 'utf8');
-    return parseFetchedHtml(
+    return await parseFetchedHtml(
       html,
       sourceFormat ?? 'url',
       sourceRef ?? `https://example.com/corpus/${entry.caseData.id}`,
-      { category }
+      { category, mixedLangMode }
     );
   }
 
@@ -117,56 +138,7 @@ async function parseCaseDocument(entry: LoadedCase): Promise<DocumentRecord> {
   const file = new File([bytes], fileName, {
     type: MIME_BY_EXT[ext] ?? 'application/octet-stream',
   });
-  return parseLocalFile(file, undefined, { category, stagedLoading: false });
-}
-
-function sha256(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
-}
-
-function computeBaseline(doc: DocumentRecord, skipBibleCitations: boolean): {
-  baseline: CorpusBaseline;
-  spokenContents: string[];
-} {
-  const counts = new Map<string, number>();
-  for (const block of doc.blocks) {
-    counts.set(block.role, (counts.get(block.role) ?? 0) + 1);
-  }
-  const roleCounts: Record<string, number> = {};
-  for (const role of [...counts.keys()].sort()) {
-    roleCounts[role] = counts.get(role)!;
-  }
-
-  const settings = {
-    ...DEFAULT_SETTINGS,
-    skipBibleCitations,
-  };
-
-  let totalBillableChars = 0;
-  const sentenceHashes: (string | null)[] = [];
-  const spokenContents: string[] = [];
-
-  for (const sentence of doc.sentences) {
-    const prepared = prepareSentenceSpeech(doc, sentence, settings);
-    if (!prepared) {
-      sentenceHashes.push(null);
-      continue;
-    }
-    totalBillableChars += prepared.content.length;
-    sentenceHashes.push(sha256(prepared.cacheKeyInput));
-    spokenContents.push(prepared.content);
-  }
-
-  return {
-    baseline: {
-      blockCount: doc.blocks.length,
-      roleCounts,
-      sentenceCount: doc.sentences.length,
-      totalBillableChars,
-      sentenceHashes,
-    },
-    spokenContents,
-  };
+  return parseLocalFile(file, undefined, { category, mixedLangMode, stagedLoading: false });
 }
 
 function assertHardExpectations(
@@ -218,84 +190,104 @@ function assertHardExpectations(
   for (const needle of rules.mustNotSpeak ?? []) {
     expect(joinedSpoken, `[${entry.caseData.id}] 朗讀稿不應包含：${needle}`).not.toContain(needle);
   }
+
+  if (rules.sentenceLangs) {
+    expect(
+      doc.sentences.map((s) => s.lang),
+      `[${entry.caseData.id}] 句子 lang 序列不符`
+    ).toEqual(rules.sentenceLangs);
+  }
 }
 
-function diffBaseline(id: string, actual: CorpusBaseline, expected: CorpusBaseline): string[] {
-  const diffs: string[] = [];
-  if (actual.blockCount !== expected.blockCount) {
-    diffs.push(`blockCount: ${expected.blockCount} -> ${actual.blockCount}`);
-  }
-  if (JSON.stringify(actual.roleCounts) !== JSON.stringify(expected.roleCounts)) {
-    diffs.push(
-      `roleCounts: ${JSON.stringify(expected.roleCounts)} -> ${JSON.stringify(actual.roleCounts)}`
-    );
-  }
-  if (actual.sentenceCount !== expected.sentenceCount) {
-    diffs.push(`sentenceCount: ${expected.sentenceCount} -> ${actual.sentenceCount}`);
-  }
-  if (actual.totalBillableChars !== expected.totalBillableChars) {
-    diffs.push(
-      `totalBillableChars: ${expected.totalBillableChars} -> ${actual.totalBillableChars}`
-    );
-  }
-  if (actual.sentenceHashes.length !== expected.sentenceHashes.length) {
-    diffs.push(
-      `sentenceHashes.length: ${expected.sentenceHashes.length} -> ${actual.sentenceHashes.length}`
-    );
-  } else {
-    const changedIndexes: number[] = [];
-    for (let i = 0; i < actual.sentenceHashes.length; i++) {
-      if (actual.sentenceHashes[i] !== expected.sentenceHashes[i]) {
-        changedIndexes.push(i);
-      }
-    }
-    if (changedIndexes.length > 0) {
-      const sample = changedIndexes.slice(0, 5).join(', ');
-      diffs.push(
-        `sentenceHashes 異動 ${changedIndexes.length} 句（前 5 筆索引：${sample}）`
-      );
-    }
-  }
-  if (diffs.length > 0) {
-    diffs.push(`[${id}] 若此變更符合預期，請執行 UPDATE_CORPUS_BASELINE=1 npm run corpus 更新基準。`);
-  }
-  return diffs;
-}
-
+ensureGeneratedSources();
 const publicCases = discoverCases('public');
 const privateCases = discoverCases('private');
 
 if (privateCases.length === 0) {
-  console.info('略過私有案例（本機未配置 corpus/private）');
+  // CI / 未配置本機私人樣本時不失敗，但必須明確警告覆蓋不完整，避免誤以為全覆蓋
+  console.warn(
+    '⚠ private 案例缺席，覆蓋不完整：本機未配置 corpus/private，' +
+      '私人回歸樣本未被驗證（CI 不因此失敗；本機開發請確認 corpus/private 已就位）。'
+  );
 }
 
+const reportEntries: DiffReportEntry[] = [];
+
+afterAll(() => {
+  const hasDiff = reportEntries.some((e) => e.diff.hasDiff || e.note);
+  if (UPDATE_BASELINE || hasDiff) {
+    writeFileSync(
+      DIFF_REPORT_PATH,
+      renderDiffReport(reportEntries, UPDATE_BASELINE ? 'update' : 'check'),
+      'utf8'
+    );
+    console.warn(
+      `⚠ corpus 差異報告已寫入 ${DIFF_REPORT_PATH}，請逐案例人審（Q-18：未分類差異＝失敗，禁止無腦更新）。`
+    );
+  } else if (existsSync(DIFF_REPORT_PATH)) {
+    // 全綠時清掉舊報告，避免誤讀過期差異
+    unlinkSync(DIFF_REPORT_PATH);
+  }
+});
+
 describe('黃金測試集（Golden Test Corpus）', () => {
-  it('公開案例應至少涵蓋 5 個檔案', () => {
-    expect(publicCases.length).toBeGreaterThanOrEqual(5);
+  it('公開案例應至少涵蓋 13 個檔案（格式×類別矩陣，見 corpus/README.md）', () => {
+    expect(publicCases.length).toBeGreaterThanOrEqual(13);
   });
 
   for (const entry of [...publicCases, ...privateCases]) {
     it(`[${entry.scope}] ${entry.caseData.id}`, async () => {
       const doc = await parseCaseDocument(entry);
-      const { baseline, spokenContents } = computeBaseline(
-        doc,
-        Boolean(entry.caseData.skipBibleCitations)
-      );
+      const { baseline, spokenContents } = buildBaseline(doc, {
+        skipBibleCitations: entry.caseData.skipBibleCitations,
+        includeText: !isPrivateCase(entry.scope, entry.caseData.license),
+      });
 
       assertHardExpectations(entry, doc, spokenContents);
 
+      const stored = existsSync(entry.baselinePath)
+        ? (JSON.parse(readFileSync(entry.baselinePath, 'utf8')) as StoredBaseline)
+        : undefined;
+
       if (UPDATE_BASELINE) {
+        reportEntries.push({
+          caseId: entry.caseData.id,
+          scope: entry.scope,
+          diff: stored
+            ? diffBaseline(baseline, stored)
+            : { hasDiff: true, summary: ['baseline 原本不存在，新建 v2'], detailLines: [] },
+          updated: true,
+        });
         writeFileSync(entry.baselinePath, `${JSON.stringify(baseline, null, 2)}\n`, 'utf8');
         return;
       }
 
+      if (!stored) {
+        reportEntries.push({
+          caseId: entry.caseData.id,
+          scope: entry.scope,
+          diff: { hasDiff: true, summary: [], detailLines: [] },
+          note: '缺少 baseline.json，無法比對',
+        });
+        expect(
+          stored,
+          `[${entry.caseData.id}] 缺少 baseline.json，請先執行 UPDATE_CORPUS_BASELINE=1 npm run corpus`
+        ).toBeDefined();
+        return;
+      }
+
+      const diff = diffBaseline(baseline, stored);
+      if (diff.hasDiff) {
+        reportEntries.push({ caseId: entry.caseData.id, scope: entry.scope, diff });
+      }
       expect(
-        existsSync(entry.baselinePath),
-        `[${entry.caseData.id}] 缺少 baseline.json，請先執行 UPDATE_CORPUS_BASELINE=1 npm run corpus`
-      ).toBe(true);
-      const expected = JSON.parse(readFileSync(entry.baselinePath, 'utf8')) as CorpusBaseline;
-      const diffs = diffBaseline(entry.caseData.id, baseline, expected);
-      expect(diffs, diffs.join('\n')).toEqual([]);
+        diff.summary,
+        [
+          `[${entry.caseData.id}] baseline 差異（明細見 corpus/.diff-report.md）：`,
+          ...diff.summary,
+          '若此變更符合預期，請先人審差異報告，再執行 UPDATE_CORPUS_BASELINE=1 npm run corpus 更新基準。',
+        ].join('\n')
+      ).toEqual([]);
     }, 30_000);
   }
 });

@@ -1,4 +1,5 @@
 {
+  "version": 2,
   "blockCount": 6,
   "roleCounts": {
     "heading": 1,
@@ -11,5 +12,95 @@
     "3d149e6354a9a4f5f6522b656a1b9345ea07484dc815c0412ef1215c3a26e9e3",
     "38620db4d594f4552f58708fa32b9073d8340bb317786afbecfd8bf5752cc115",
     "97694a21442f32af5bf304e127ec0698581046aaffcc64538241de155f0eb971"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "5d544ea3188d1316f7aabf2938b4501d81a0b241fe0a4fbd7e1665edae4d4905",
+      "textPreview": "Morning Light Hymn"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "e6f301ed9654740f8eb981d7152d9079a20ceb72c01c71829f28c54257091735",
+      "textPreview": "G 大調 3/4"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "b782e27d5942420305844aa805711a69ace0877aefeabcb4721aef39f6c1081b",
+      "textPreview": "G D Em Bm"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "78a81941e5067d33b0d4eaa921c96381065091b1326edb7bcdc4ba296093bdb9",
+      "textPreview": "（一）晨光初現，微風輕吹。"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "fe75f83953aa7d98ae931dd1ba3a5a4e65c85efc5e21456f082ed9ea23b85eea",
+      "textPreview": "C Am"
+    },
+    {
+      "role": "numbered",
+      "level": 2,
+      "skipped": false,
+      "page": 1,
+      "textHash": "6e3cd1b9fece707147219d55b5379b12fdc6a383ca7ce8742c941b9dd8e4a1ea",
+      "textPreview": "（副）心靈平靜，步履安穩。"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "en",
+      "textHash": "5d544ea3188d1316f7aabf2938b4501d81a0b241fe0a4fbd7e1665edae4d4905",
+      "textPreview": "Morning Light Hymn"
+    },
+    {
+      "block": 3,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "78a81941e5067d33b0d4eaa921c96381065091b1326edb7bcdc4ba296093bdb9",
+      "textPreview": "（一）晨光初現，微風輕吹。"
+    },
+    {
+      "block": 5,
+      "role": "numbered",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "6e3cd1b9fece707147219d55b5379b12fdc6a383ca7ce8742c941b9dd8e4a1ea",
+      "textPreview": "（副）心靈平靜，步履安穩。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "3d149e6354a9a4f5f6522b656a1b9345ea07484dc815c0412ef1215c3a26e9e3",
+      "chars": 118,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">Morning Light Hymn<…"
+    },
+    {
+      "hash": "38620db4d594f4552f58708fa32b9073d8340bb317786afbecfd8bf5752cc115",
+      "chars": 80,
+      "preview": "<speak><prosody rate=\"92%\">第一節，晨光初現，微風輕吹。</prosody><break time=\"550ms\"/></speak>"
+    },
+    {
+      "hash": "97694a21442f32af5bf304e127ec0698581046aaffcc64538241de155f0eb971",
+      "chars": 79,
+      "preview": "<speak><prosody rate=\"92%\">副歌，心靈平靜，步履安穩。</prosody><break time=\"550ms\"/></speak>"
+    }
   ]
 }

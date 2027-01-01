@@ -7,12 +7,47 @@
 | 目錄 | 是否提交 git | 內容與授權 |
 | --- | --- | --- |
 | `corpus/public/<case>/` | 是 | **僅限公開／合成／公有領域內容**（本 repo 為公開儲存庫，嚴禁放入私人或受版權保護文件）。 |
-| `corpus/private/<case>/` | 否（`.gitignore`） | 本機私人回歸樣本。CI 或未配置此目錄的環境會自動略過且不視為失敗。 |
+| `corpus/private/<case>/` | 否（`.gitignore`） | 本機私人回歸樣本。CI 或未配置此目錄的環境會自動略過且不視為失敗，但測試會明確警告「private 案例缺席，覆蓋不完整」，避免誤以為全覆蓋。 |
 
 每個案例資料夾包含：
 - `source.<ext>`：原始檔（支援 `.pdf`、`.docx`、`.epub`、`.txt`、`.md`、`.html`）。
 - `case.json`：稀疏硬斷言定義。
-- `baseline.json`：軟基準快照（由更新指令自動產生）。
+- `baseline.json`：軟基準快照（由更新指令自動產生，見 baseline v2）。
+
+合成二進位案例（`docx-prose`、`epub-prose`）的 `source.docx` / `source.epub` 由
+`corpus/tools/generate-synthetic-cases.mjs` 產生（固定 zip 時間戳、STORE 壓縮，重跑位元組一致）：
+`node corpus/tools/generate-synthetic-cases.mjs`。
+
+## 覆蓋矩陣（格式 × 類別）
+
+✓ = 已有 public 案例；N/A = 不適用（附理由）；缺口 = 適用但尚未補（待補，非 N/A）。
+
+| 格式＼類別 | prose | academic | sheet_music | slides | bible_outline |
+| --- | --- | --- | --- | --- | --- |
+| pdf | 缺口 | ✓ `academic-pdf` | ✓ `sheet-music-pdf` | ✓ `slides-pdf` | ✓ `bible-outline-pdf` |
+| docx | ✓ `docx-prose` | 缺口 | N/A：歌譜以 PDF 排版／掃描為主，docx 語意樣式與歌譜偵測（調號、和弦）無交集 | N/A：slides 為投影片轉 PDF 匯入路徑，docx 無逐頁投影片概念 | 缺口 |
+| epub | ✓ `epub-prose` | 缺口 | N/A：同 docx，電子書歌譜非目前匯入情境 | N/A：同 docx，無投影片頁面概念 | 缺口 |
+| txt | ✓ `txt-prose`（＋混讀對照，見下） | 缺口 | 缺口（純文字歌詞適用，待補） | N/A：純文字無投影片頁面概念 | 缺口 |
+| md | 缺口（與 txt-prose 規則高度重疊，低優先） | ✓ `md-academic`（含標題層級與表格；表格目前解析為 body 段落，baseline 鎖定現況，未來支援 table role 時差異報告會呈現） | N/A：同 txt，md 歌詞與 txt 歌詞規則重疊，待 txt 案例先行 | N/A：同 txt | 缺口 |
+| html | ✓ `prose-web` | 缺口 | N/A：網頁歌譜非目前匯入情境，歌譜偵測由 pdf 案例覆蓋 | N/A：網頁投影片非匯入路徑 | ✓ `html-bible-citations-skip` / `-keep`（設定對照，見下） |
+
+### 關鍵設定對照
+
+| 設定 | 覆蓋方式 |
+| --- | --- |
+| `skipBibleCitations` 開／關 | `html-bible-citations-skip`（`true`，朗讀稿不得含展開出處）與 `html-bible-citations-keep`（`false`，朗讀稿須含「羅馬書八章28節」等）同源內容對照。注意：`bible_outline` 類別預設略過出處，case 明確指定 `false` 時 harness 會寫入 `readingOptions['bible.skipCitations']` 覆寫預設。 |
+| `mixedLangMode` | `txt-mixed-lang-auto`（`auto_per_sentence`，英文句 lang=`en`）與 `txt-mixed-lang-primary`（`document_primary`，全句 lang=`zh`）同源內容對照，以 `expect.sentenceLangs` 硬斷言 lang 序列，baseline 明細亦記錄每句 lang。 |
+| 指定類別（跳過 AI 分類） | 所有 corpus 案例皆以 `category` 指定；AI 分類決策鏈另由 fake classifier 測試覆蓋（見下）。 |
+
+### corpus 外的相關覆蓋（不在本目錄重複建案例）
+
+| 主題 | 覆蓋位置 |
+| --- | --- |
+| fake classifier 決策鏈（AI 命中、失敗降級 prose、指定類別優先，不打真 AI） | `web/test/classifier.test.ts`（`parsePastedTextAsync` / `parseLocalFile` 注入假 `classify`） |
+| 儲存 round-trip（save/get/list、分塊文件 >120 blocks、delete 級聯、settings） | `web/test/storage.test.ts`（fake-indexeddb） |
+| staged 分段解析 | `web/test/core.test.ts`「Phase 3 分段解析：PDF 固定 100 頁、EPUB 動態字數預算切段與 SHA-256 重傳核對」 |
+| 重新分析 reanalyze（完整重跑、覆寫轉移、一鍵還原、rules_only 退回） | `web/test/core.test.ts`「來源保留與重跑（P3）：reanalyzeDocument 有 PDF 原始檔完整重跑＋保留覆寫＋一鍵還原；無原始檔退回 rules_only」 |
+| baseline v2 / 差異報告函數 | `web/test/corpus/baseline.test.ts` |
 
 ## `case.json` 欄位說明
 
@@ -24,33 +59,57 @@
   "skipBibleCitations": true,
   "expect": {
     "features": ["bible_refs"],
-    "roles": [{ "startsWith": "壹 ", "role": "h1" }],
+    "roles": [{ "startsWith": "壹 ", "role": "numbered" }],
     "noise": ["© 2026"],
-    "spoken": ["羅馬書5章12節"],
+    "spoken": ["羅馬書一章1節"],
     "mustNotSpeak": ["——四25"]
   }
 }
 ```
 
 - `id`：案例識別碼（與資料夾名稱一致）。
-- `license`：來源授權說明（如 `synthetic`、`synthetic-public-domain`、`private`）。
+- `license`：來源授權說明（如 `synthetic`、`synthetic-public-domain`、`private`）。含 `private` 時 baseline 明細不存原文預覽（只存 hash）。
 - `category`：指定解析類別（`prose` / `academic` / `sheet_music` / `slides` / `bible_outline`）。
-- `skipBibleCitations`（選填）：呼叫 `prepareSentenceSpeech` 時是否啟用略過經文出處。
-- `sourceFormat` / `sourceRef`（選填，`.html` 使用）：預設 `'url'` / `'https://example.com/corpus'`。
+- `skipBibleCitations`（選填）：是否略過經文出處。未指定沿用類別預設（`bible_outline` 預設略過、其他照唸）；明確指定（含 `false`）時覆寫預設。
+- `mixedLangMode`（選填）：`auto_per_sentence` / `document_primary`，未指定沿用 `DEFAULT_SETTINGS.mixedLangMode`。
+- `sourceFormat` / `sourceRef`（選填，`.html` 使用）：預設 `'url'` / `'https://example.com/corpus/<id>'`。
 - `expect`（硬斷言，皆為選填）：
   - `features`：檢查 `doc.features` 包含指定的特徵（如 `bible_refs`、`code`、`tables`、`footnotes`）。
   - `roles`：檢查符合 `startsWith` 或 `contains` 的區塊是否為指定 `role`。
   - `noise`：檢查該子字串出現在 `role === 'noise'` 且 `skipped === true` 的區塊。
   - `spoken`：檢查渲染後送往 TTS 的內容（含純文字或 SSML）包含指定子字串。
   - `mustNotSpeak`：檢查所有可朗讀內容皆不包含指定子字串。
+  - `sentenceLangs`：檢查句子 `lang` 的完整序列（混讀模式對照案例用）。
 
-## `baseline.json` 欄位說明
+## `baseline.json` 欄位說明（v2）
 
+v2 保留全部 v1 彙總欄位（相容），另加可讀明細，讓差異能逐項審查而非只看 hash：
+
+- `version`：固定 `2`。讀到 v1（無 `version`）時比對會報差異，要求更新至 v2。
 - `blockCount`：解析後的 `TextBlock` 總數。
 - `roleCounts`：各角色區塊數量。
 - `sentenceCount`：分句後的 `SentenceItem` 總數。
 - `totalBillableChars`：所有可朗讀句送出內容（含 SSML 標籤）的字元總數。
 - `sentenceHashes`：每句 `cacheKeyInput` 的 SHA-256 雜湊（無法朗讀時為 `null`，保留 1:1 對齊）。
+- `blocks[]` 明細：`role` / `level` / `skipped` / `page` / `textHash`，public 案例另有 `textPreview`（前 48 字）。
+- `sentences[]` 明細：所屬 `block` 索引、`role` / `level` / `lang` / `textHash`，public 案例另有 `textPreview`（前 64 字）。
+- `spoken[]` 明細：與 `sentenceHashes` 對齊的 `hash` / `chars`，public 案例另有 `preview`（前 80 字）；不可朗讀為 `null`。
+
+**隱私**：private 案例（`corpus/private/` 目錄或 `license` 含 `private`）的明細**只存 hash，不存任何原文預覽**。
+
+## 差異報告與 Q-18 更新流程
+
+corpus 比對失敗、或執行更新指令時，會產出 `corpus/.diff-report.md`（已 gitignore），
+逐案例列出彙總差異與 blocks / sentences / spoken 的增（+）／刪（-）／改明細；
+全綠時舊報告會被清除，避免誤讀過期差異。
+
+更新 baseline 的強制流程（Q-18）：
+
+1. 先跑 `npm run corpus`，開啟 `corpus/.diff-report.md` 逐案例人審每一項差異。
+2. 每一項差異都必須能分類為「預期行為變更」（附理由，如修 bug、支援新 role）或「回歸」（修程式，不要更新 baseline）。
+3. **未分類差異＝失敗**：說不清為什麼變，就不准更新 baseline。
+4. 分類完成後才執行更新指令；更新時產出的差異報告要隨變更一併檢視（PR 描述附上或貼出重點）。
+5. **禁止無腦更新**：不看報告直接 `UPDATE_CORPUS_BASELINE=1` 讓測試變綠，視同繞過回歸防線。
 
 ## 常用指令
 
@@ -58,7 +117,7 @@
 # 執行公開與本機私有案例驗證（與 baseline.json 比對）
 npm run corpus
 
-# 更新 baseline.json（Linux / macOS）
+# 更新 baseline.json（Linux / macOS）——先讀上方 Q-18 流程
 UPDATE_CORPUS_BASELINE=1 npm run corpus
 ```
 
