@@ -1,0 +1,21 @@
+{
+  "id": "prose-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      { "startsWith": "清晨的河畔", "role": "heading" },
+      { "startsWith": "橋邊的市集", "role": "heading" },
+      { "startsWith": "把日子過慢一點", "role": "heading" },
+      { "startsWith": "清晨的河面浮著薄霧", "role": "body" }
+    ],
+    "noise": ["河畔散步手記", "- 1 -", "- 2 -", "- 3 -"],
+    "spoken": [
+      "清晨的河面浮著薄霧，岸邊的草葉沾滿露水。",
+      "豆漿的香氣飄過街角，她笑著問我要不要茶葉蛋。",
+      "我把散步寫進筆記，提醒自己慢慢走路。"
+    ],
+    "mustNotSpeak": ["河畔散步手記", "- 1 -", "- 2 -", "- 3 -"]
+  }
+}

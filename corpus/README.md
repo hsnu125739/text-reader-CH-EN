@@ -14,9 +14,16 @@
 - `case.json`：稀疏硬斷言定義。
 - `baseline.json`：軟基準快照（由更新指令自動產生，見 baseline v2）。
 
-合成二進位案例（`docx-prose`、`epub-prose`）的 `source.docx` / `source.epub` 由
-`corpus/tools/generate-synthetic-cases.mjs` 產生（固定 zip 時間戳、STORE 壓縮，重跑位元組一致）：
-`node corpus/tools/generate-synthetic-cases.mjs`。
+合成二進位案例由 `corpus/tools/generate-synthetic-cases.mjs` 產生（重跑位元組一致）：
+`node corpus/tools/generate-synthetic-cases.mjs`（需 Node >= 22.18）。
+`docx-prose` / `epub-prose` 用固定 zip 時間戳＋STORE 壓縮（source 不提交 git，缺檔時 harness 自動重建）；
+`prose-pdf` / `vertical-pdf` 以 `web/test/pdf-builder.ts` 程式產生 PDF（source.pdf 提交 git）。
+兩者皆為原創合成內容（license `synthetic`）：真實 prose／直排 PDF 為已知缺口，
+待使用者提供真實檔後替換，屆時依 Q-18 人審 baseline 差異。
+
+PDF 案例另有 `pdf-snapshot.json`（pdf.ts 解構階段 0 T3/T4）：中間層 PageLine 序列
+（band/colId/layout/isNoise/文字摘要）＋ FingerprintSignature 黃金快照，
+由 `web/test/corpus/pdf-golden.test.ts` 驗證；更新指令與人審紀律見該檔檔頭。
 
 ## 覆蓋矩陣（格式 × 類別）
 
@@ -24,12 +31,15 @@
 
 | 格式＼類別 | prose | academic | sheet_music | slides | bible_outline |
 | --- | --- | --- | --- | --- | --- |
-| pdf | 缺口 | ✓ `academic-pdf` | ✓ `sheet-music-pdf` | ✓ `slides-pdf` | ✓ `bible-outline-pdf` |
+| pdf | ✓ `prose-pdf`（合成，見上） | ✓ `academic-pdf` | ✓ `sheet-music-pdf` | ✓ `slides-pdf` | ✓ `bible-outline-pdf` |
 | docx | ✓ `docx-prose` | 缺口 | N/A：歌譜以 PDF 排版／掃描為主，docx 語意樣式與歌譜偵測（調號、和弦）無交集 | N/A：slides 為投影片轉 PDF 匯入路徑，docx 無逐頁投影片概念 | 缺口 |
 | epub | ✓ `epub-prose` | 缺口 | N/A：同 docx，電子書歌譜非目前匯入情境 | N/A：同 docx，無投影片頁面概念 | 缺口 |
 | txt | ✓ `txt-prose`（＋混讀對照，見下） | 缺口 | 缺口（純文字歌詞適用，待補） | N/A：純文字無投影片頁面概念 | 缺口 |
 | md | 缺口（與 txt-prose 規則高度重疊，低優先） | ✓ `md-academic`（含標題層級與表格；表格目前解析為 body 段落，baseline 鎖定現況，未來支援 table role 時差異報告會呈現） | N/A：同 txt，md 歌詞與 txt 歌詞規則重疊，待 txt 案例先行 | N/A：同 txt | 缺口 |
 | html | ✓ `prose-web` | 缺口 | N/A：網頁歌譜非目前匯入情境，歌譜偵測由 pdf 案例覆蓋 | N/A：網頁投影片非匯入路徑 | ✓ `html-bible-citations-skip` / `-keep`（設定對照，見下） |
+
+直排（vertical layout，非類別軸）：✓ `vertical-pdf`（合成兩頁直排書信，prose 類別；
+右至左欄序、段落大欄距、橫排頁碼除噪）。真實直排檔待使用者提供後替換。
 
 ### 關鍵設定對照
 

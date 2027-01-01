@@ -71,7 +71,8 @@ export function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-function preview(text: string, max: number): string {
+/** 文字預覽（壓平空白、截斷加省略號）；pdf-golden 快照共用同一格式 */
+export function preview(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }

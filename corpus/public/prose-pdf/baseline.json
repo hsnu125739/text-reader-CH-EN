@@ -1,0 +1,390 @@
+{
+  "version": 2,
+  "blockCount": 15,
+  "roleCounts": {
+    "body": 6,
+    "heading": 3,
+    "noise": 6
+  },
+  "sentenceCount": 20,
+  "totalBillableChars": 1022,
+  "sentenceHashes": [
+    "62154091ac0b829988380125d3c72fdf77c2d5509470054afb67451b3535df06",
+    "5aa362d9020e7faecf2614b7b782da02a9f9fa19bb222b7f77494b652494cb11",
+    "d2814a9fe047c06a7aa252bb7e6eb977f6652b65b8281ba8056dfd2540a24e46",
+    "615e829b4c7f1720111294dcbc2103e1b8766abb2d0582012bb6d19cfcd1a8da",
+    "17668b56a0d37f9a354a85077c2289a94c321f11395859798e21c168247ef0f7",
+    "04413e8876be8300cfd36b444316eb0b784eab0ac8457580fa07ed7968a7df63",
+    "4d0c08b736948cbde1d72337ed03ae7c4015aa2f45f6a05c06cead0e07e6fd66",
+    "37a0c5407544f1173172b9d65f9f60a2698e43b12af2f3136926314cace6ae3e",
+    "0a78a847fef9cbf5f1b64d928f9629964bb5c0157557a172735b31e9bea01a18",
+    "78e27c7b0794d6f458830e712c24044872753f1b9cd482141f082882f7ca09ce",
+    "aaaa47bb828df24f784b31e8bd52041085cba96f52cd2d7ca122d867b82b29c1",
+    "5a0737457d106f171e5a0f3324e710b87b74267d5eea22f562fcb237955de55b",
+    "d6589d86aec8fd96c74656335f61a8a62e65ccbf6babba413a7dba14d6e3ffbe",
+    "8ebe72c2accba0ec7e84baa53dd0444aa6be972eb6f0329a24f4be3dc21f136b",
+    "550bad11c76d48509336e93713e27bacef7f6a27841356cd30834d90a86ff5a0",
+    "019781d12bc6c26ab884100890c4075f23172be883fd7c03726038105f63e774",
+    "bdc6bde71256555ea6e6b18cff548837f1fefaf26768ea9a356539f36cff36e8",
+    "350ad3dc3819face97ff7f452693f3fbed3093070b53ef52ff5847e5f2367699",
+    "756531d9b6f0995865db70b27ac220e183ee40a5dfdb535596313c84f31d1609",
+    "c1f95a3b44c467598a35fcacf4261441491616b3af474753bde7aa7b0b79cba4"
+  ],
+  "blocks": [
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "02290d18d05a8ca7533f56ec72f0981a0aff45c12689f04ce76ab65842b7c452",
+      "textPreview": "河畔散步手記"
+    },
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "9eab3aa4dea9fecae3386c344f68690dff5abbd836d27f42e08c0d92a6568fc3",
+      "textPreview": "清晨的河畔"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "09bb7222ca85ed67956a7c7f4a2a55552f897f8c8613c8cc8d7b53eb9280c1e7",
+      "textPreview": "清晨的河面浮著薄霧，岸邊的草葉沾滿露水。我沿著小路慢慢走，聽水鳥在蘆葦間輕聲鳴叫。橋影倒映在水裡…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "b7296edb81e1852e6dd4df061aa05c0b6d23224d756fb4838ced4e1b616a04e9",
+      "textPreview": "賣早餐的阿姨擺好攤位，蒸籠冒著白煙。豆漿的香氣飄過街角，她笑著問我要不要茶葉蛋。我點點頭，在小桌…"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "5caa20fc8aca407b7b3304906db065408e3e548e4b44b6ac79607c22b3030ceb",
+      "textPreview": "- 1 -"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 2,
+      "textHash": "02290d18d05a8ca7533f56ec72f0981a0aff45c12689f04ce76ab65842b7c452",
+      "textPreview": "河畔散步手記"
+    },
+    {
+      "role": "heading",
+      "level": 2,
+      "skipped": false,
+      "page": 2,
+      "textHash": "8bafc869b1524fe1e763f3381a813bcee7605d4d6e7e6f350e6a9c113ae3fda3",
+      "textPreview": "橋邊的市集"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 2,
+      "textHash": "7a4fb53017764d2e08f8dcfdaa10dde193ec0178880a6a06173ff7ebf6a5e48d",
+      "textPreview": "週末市集很熱鬧，農夫帶來新鮮蔬菜。孩子圍著賣花的人，我買了一束向日葵。攤販說今年雨水充足，瓜果長…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 2,
+      "textHash": "3252fab4ef35345abfe00f493c17a7f2a5c7b4d3e58d3cf7260ff71098e7d914",
+      "textPreview": "回家路上遇見陳伯伯，他牽著小狗走過石橋。我們聊起河岸步道，希望秋天前能整理完成。"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 2,
+      "textHash": "63d72cdd11971ba939714f7b3ced015096b37d021fdf971c814e3765dbecb1b0",
+      "textPreview": "- 2 -"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 3,
+      "textHash": "02290d18d05a8ca7533f56ec72f0981a0aff45c12689f04ce76ab65842b7c452",
+      "textPreview": "河畔散步手記"
+    },
+    {
+      "role": "heading",
+      "level": 2,
+      "skipped": false,
+      "page": 3,
+      "textHash": "6e97a3766c1d86c7bbf6aac371d37cd16e7979ec165c3edaf344038b7f84f860",
+      "textPreview": "把日子過慢一點"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 3,
+      "textHash": "310715e1f8cf79e482d35031ed7145a708504c770c6cb1c313176d3675ba0ec1",
+      "textPreview": "午後坐在窗邊讀書，陽光落在書頁上。讀到喜歡的段落，我停下來望著窗外的雲。生活留一點空白，反而能看…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 3,
+      "textHash": "758ed942577b380f9831ca8c8f8ab577a60c31f3489156a74011f8cfe952bb1b",
+      "textPreview": "傍晚走到河邊，天空染成橘紅色。我把散步寫進筆記，提醒自己慢慢走路。"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 3,
+      "textHash": "261a44f5289c1fee9376ea5977cb78f89ac70cd2f170a895231dc242382d65cb",
+      "textPreview": "- 3 -"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 1,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "9eab3aa4dea9fecae3386c344f68690dff5abbd836d27f42e08c0d92a6568fc3",
+      "textPreview": "清晨的河畔"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "59b52562b9b5dee33a6c9cf5b61bdf77dea7cd1b500b0d58abecb9dca0d53e4c",
+      "textPreview": "清晨的河面浮著薄霧，岸邊的草葉沾滿露水。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "79fa0d225135b1b566185ffa782d79a01fb650154c45f4631f0d1b6ef893e28d",
+      "textPreview": "我沿著小路慢慢走，聽水鳥在蘆葦間輕聲鳴叫。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "a06e15fe27f12f7b2be2f6a25f41619fde0dd98df489aa9c13f05a71d357e518",
+      "textPreview": "橋影倒映在水裡，隨著微風輕輕晃動。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "ba01688fd71935efcb6fc5a4848716e742f7649f1f7ceb813891d53320b73134",
+      "textPreview": "這樣的早晨不需要趕路，心也會慢慢安靜下來。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6cf8749af3b85bc0009b8efa1edaf5d37ea7c7ea89d47840ea2fdb802726439b",
+      "textPreview": "賣早餐的阿姨擺好攤位，蒸籠冒著白煙。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "f54f0e1a6053f63781e6cd11c097b8b66b286d02f3cc3fc8a131717185b59735",
+      "textPreview": "豆漿的香氣飄過街角，她笑著問我要不要茶葉蛋。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "fdd45f67a9edc38d26ae4e65c1d7a16407b64b7fb23d4e738f9c117689ceba3f",
+      "textPreview": "我點點頭，在小桌邊坐下，慢慢吃早餐。"
+    },
+    {
+      "block": 6,
+      "role": "heading",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "8bafc869b1524fe1e763f3381a813bcee7605d4d6e7e6f350e6a9c113ae3fda3",
+      "textPreview": "橋邊的市集"
+    },
+    {
+      "block": 7,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "18aefedce1a74d217503b65e9b475fc34612e2d98538251961060b90f685d47f",
+      "textPreview": "週末市集很熱鬧，農夫帶來新鮮蔬菜。"
+    },
+    {
+      "block": 7,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "2ce68ba7a70236022278838efa810a20bd729fbf3488b1d2efbb63c6033a06bf",
+      "textPreview": "孩子圍著賣花的人，我買了一束向日葵。"
+    },
+    {
+      "block": 7,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "2ef34acd97e86f727e0a6d10a128cb0453999db6c6671cbb92b507a1974cb596",
+      "textPreview": "攤販說今年雨水充足，瓜果長得特別好。"
+    },
+    {
+      "block": 8,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "5d65c37298a410ad87fa3ea44ae5c8fc4636458354c17bceb3cddb0aa41e6b35",
+      "textPreview": "回家路上遇見陳伯伯，他牽著小狗走過石橋。"
+    },
+    {
+      "block": 8,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "e4a77f8f222c26e183da26bc3a85fe6e94731338fc8e443865a61239183f8f81",
+      "textPreview": "我們聊起河岸步道，希望秋天前能整理完成。"
+    },
+    {
+      "block": 11,
+      "role": "heading",
+      "level": 2,
+      "lang": "zh",
+      "textHash": "6e97a3766c1d86c7bbf6aac371d37cd16e7979ec165c3edaf344038b7f84f860",
+      "textPreview": "把日子過慢一點"
+    },
+    {
+      "block": 12,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "0c66a9f07fbb3ced9b617ee52f1bc1300e1a3fa37a2db82ea733724f98f1c7ff",
+      "textPreview": "午後坐在窗邊讀書，陽光落在書頁上。"
+    },
+    {
+      "block": 12,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "b1fc841308eb93e23ac7117eddd2e5887fbb63312f65b2fad1672cb03bf21466",
+      "textPreview": "讀到喜歡的段落，我停下來望著窗外的雲。"
+    },
+    {
+      "block": 12,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "83f3ed566f321fdfd812a58c8a2acf0625a6d0bb79d377dfca1c70c2229ebb54",
+      "textPreview": "生活留一點空白，反而能看見平常忽略的風景。"
+    },
+    {
+      "block": 13,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "1966acd299cbc0db6198d413f9ea661818bb5354e81ea345b0337a2962b5a9ad",
+      "textPreview": "傍晚走到河邊，天空染成橘紅色。"
+    },
+    {
+      "block": 13,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6911b25ca257281e4b6c2e778d3b5abd65d839e8ac17b64da5e65f9c43a4d65a",
+      "textPreview": "我把散步寫進筆記，提醒自己慢慢走路。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "62154091ac0b829988380125d3c72fdf77c2d5509470054afb67451b3535df06",
+      "chars": 105,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">清晨的河畔</prosody><bre…"
+    },
+    {
+      "hash": "5aa362d9020e7faecf2614b7b782da02a9f9fa19bb222b7f77494b652494cb11",
+      "chars": 35,
+      "preview": "<speak>清晨的河面浮著薄霧，岸邊的草葉沾滿露水。</speak>"
+    },
+    {
+      "hash": "d2814a9fe047c06a7aa252bb7e6eb977f6652b65b8281ba8056dfd2540a24e46",
+      "chars": 36,
+      "preview": "<speak>我沿著小路慢慢走，聽水鳥在蘆葦間輕聲鳴叫。</speak>"
+    },
+    {
+      "hash": "615e829b4c7f1720111294dcbc2103e1b8766abb2d0582012bb6d19cfcd1a8da",
+      "chars": 32,
+      "preview": "<speak>橋影倒映在水裡，隨著微風輕輕晃動。</speak>"
+    },
+    {
+      "hash": "17668b56a0d37f9a354a85077c2289a94c321f11395859798e21c168247ef0f7",
+      "chars": 57,
+      "preview": "<speak>這樣的早晨不需要趕路，心也會慢慢安靜下來。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "04413e8876be8300cfd36b444316eb0b784eab0ac8457580fa07ed7968a7df63",
+      "chars": 33,
+      "preview": "<speak>賣早餐的阿姨擺好攤位，蒸籠冒著白煙。</speak>"
+    },
+    {
+      "hash": "4d0c08b736948cbde1d72337ed03ae7c4015aa2f45f6a05c06cead0e07e6fd66",
+      "chars": 37,
+      "preview": "<speak>豆漿的香氣飄過街角，她笑著問我要不要茶葉蛋。</speak>"
+    },
+    {
+      "hash": "37a0c5407544f1173172b9d65f9f60a2698e43b12af2f3136926314cace6ae3e",
+      "chars": 54,
+      "preview": "<speak>我點點頭，在小桌邊坐下，慢慢吃早餐。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "0a78a847fef9cbf5f1b64d928f9629964bb5c0157557a172735b31e9bea01a18",
+      "chars": 107,
+      "preview": "<speak><break time=\"280ms\"/><prosody rate=\"95%\" pitch=\"-0.5st\">橋邊的市集</prosody><b…"
+    },
+    {
+      "hash": "78e27c7b0794d6f458830e712c24044872753f1b9cd482141f082882f7ca09ce",
+      "chars": 32,
+      "preview": "<speak>週末市集很熱鬧，農夫帶來新鮮蔬菜。</speak>"
+    },
+    {
+      "hash": "aaaa47bb828df24f784b31e8bd52041085cba96f52cd2d7ca122d867b82b29c1",
+      "chars": 33,
+      "preview": "<speak>孩子圍著賣花的人，我買了一束向日葵。</speak>"
+    },
+    {
+      "hash": "5a0737457d106f171e5a0f3324e710b87b74267d5eea22f562fcb237955de55b",
+      "chars": 54,
+      "preview": "<speak>攤販說今年雨水充足，瓜果長得特別好。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "d6589d86aec8fd96c74656335f61a8a62e65ccbf6babba413a7dba14d6e3ffbe",
+      "chars": 35,
+      "preview": "<speak>回家路上遇見陳伯伯，他牽著小狗走過石橋。</speak>"
+    },
+    {
+      "hash": "8ebe72c2accba0ec7e84baa53dd0444aa6be972eb6f0329a24f4be3dc21f136b",
+      "chars": 56,
+      "preview": "<speak>我們聊起河岸步道，希望秋天前能整理完成。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "550bad11c76d48509336e93713e27bacef7f6a27841356cd30834d90a86ff5a0",
+      "chars": 109,
+      "preview": "<speak><break time=\"280ms\"/><prosody rate=\"95%\" pitch=\"-0.5st\">把日子過慢一點</prosody>…"
+    },
+    {
+      "hash": "019781d12bc6c26ab884100890c4075f23172be883fd7c03726038105f63e774",
+      "chars": 32,
+      "preview": "<speak>午後坐在窗邊讀書，陽光落在書頁上。</speak>"
+    },
+    {
+      "hash": "bdc6bde71256555ea6e6b18cff548837f1fefaf26768ea9a356539f36cff36e8",
+      "chars": 34,
+      "preview": "<speak>讀到喜歡的段落，我停下來望著窗外的雲。</speak>"
+    },
+    {
+      "hash": "350ad3dc3819face97ff7f452693f3fbed3093070b53ef52ff5847e5f2367699",
+      "chars": 57,
+      "preview": "<speak>生活留一點空白，反而能看見平常忽略的風景。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "756531d9b6f0995865db70b27ac220e183ee40a5dfdb535596313c84f31d1609",
+      "chars": 30,
+      "preview": "<speak>傍晚走到河邊，天空染成橘紅色。</speak>"
+    },
+    {
+      "hash": "c1f95a3b44c467598a35fcacf4261441491616b3af474753bde7aa7b0b79cba4",
+      "chars": 54,
+      "preview": "<speak>我把散步寫進筆記，提醒自己慢慢走路。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

@@ -120,5 +120,14 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // pdf.ts 解構階段 0 T6：coverage 僅量測、不設門檻、不擋 CI。
+    // 範圍鎖定 parsers/pdf.ts，作為搬移風險地圖（見 docs/pdf-stage0-coverage.md）；
+    // 執行：npm run coverage:pdf
+    coverage: {
+      provider: 'v8',
+      include: ['src/parsers/pdf.ts'],
+      reporter: ['text', 'json-summary', 'json'],
+      reportsDirectory: './coverage',
+    },
   },
 });
