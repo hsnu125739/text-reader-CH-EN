@@ -27,15 +27,38 @@ import {
   isTocLeaderLine,
   stripBulletPrefix,
 } from './cleaner';
+import type { Degradation } from '../domain/types';
+import { PipelineError } from '../domain/errors';
 
 export type RuleAppliesTo = 'common' | readonly DocCategory[] | { feature: FeatureId };
+
+/**
+ * RuleContext（S3，架構書 v2 §7.1／P20）：規則套用上下文唯一傳遞方式，
+ * 消除註冊表外硬編碼呼叫；features 為 Structure 階段偵測結果（單一來源）。
+ */
+export interface RuleContext {
+  category: DocCategory;
+  features: readonly FeatureId[];
+  pageCategories?: Record<number, DocCategory>;
+  /** 規則 throw 跳過時的降級事實回報（D-04，驅動非阻斷提示） */
+  onDegradation?: (d: Degradation) => void;
+}
 
 export interface BlockRule {
   id: string;
   description: string;
   /** 'common' 套用至所有文件；陣列套用至指定互斥類別；{ feature } 套用至具備該特徵的文件 */
   appliesTo: RuleAppliesTo;
-  apply(blocks: TextBlock[]): TextBlock[];
+  apply(blocks: TextBlock[], ctx: RuleContext): TextBlock[];
+}
+
+/** 規則 id 唯一性檢查（重複 id 會使降級提示無法定位，視為程式錯誤） */
+export function assertUniqueRuleIds(rules: readonly BlockRule[]): void {
+  const seen = new Set<string>();
+  for (const rule of rules) {
+    if (seen.has(rule.id)) throw new PipelineError('UNKNOWN', 'structure', `規則 id 重複：${rule.id}`);
+    seen.add(rule.id);
+  }
 }
 
 export interface PdfLayoutPolicy {
@@ -584,22 +607,85 @@ export function getRulesForCategory(
   return [...common, ...specific, ...byFeature];
 }
 
-export function applyRulesForCategory(
+export interface ApplyRulesOptions {
+  /** 測試注入自訂規則表（預設 BLOCK_RULES） */
+  rules?: readonly BlockRule[];
+  onDegradation?: (d: Degradation) => void;
+}
+
+/**
+ * 單條規則隔離執行（D-04）：throw 跳過該條、保留跳過前區塊、記錄 degradation
+ * 並留原始錯誤於 console，不再整份匯入失敗。能讀優先、問題可見。
+ */
+function applyRuleIsolated(
+  rule: BlockRule,
   blocks: TextBlock[],
-  category: DocCategory = 'prose',
-  features: readonly FeatureId[] = []
+  ctx: RuleContext,
+  degradations: Degradation[]
 ): TextBlock[] {
-  let current = blocks.filter((b) => b.text.trim().length > 0);
-  for (const rule of getRulesForCategory(category, features)) {
-    current = rule.apply(current);
+  try {
+    return rule.apply(blocks, ctx);
+  } catch (err) {
+    console.error(`[rule] 規則 ${rule.id} 執行失敗，已跳過該條：`, err);
+    const d: Degradation = {
+      stage: 'rule',
+      code: 'RULE_SKIPPED',
+      message: `整理規則「${rule.id}」執行失敗，已跳過該條規則，其餘內容照常整理。`,
+    };
+    degradations.push(d);
+    ctx.onDegradation?.(d);
+    return blocks;
   }
-  current = markTocSections(current);
+}
+
+function finalizeRuledBlocks(blocks: TextBlock[], ctx: RuleContext, degradations: Degradation[]): TextBlock[] {
+  let current = blocks;
+  try {
+    current = markTocSections(current);
+  } catch (err) {
+    console.error('[rule] markTocSections 執行失敗，已跳過：', err);
+    const d: Degradation = {
+      stage: 'rule',
+      code: 'RULE_SKIPPED',
+      message: '目錄區段偵測執行失敗，已跳過該步驟，其餘內容照常整理。',
+    };
+    degradations.push(d);
+    ctx.onDegradation?.(d);
+  }
   return current.map((block, index) => ({
     ...block,
     id: block.id || `b-${String(index + 1).padStart(3, '0')}`,
     order: index,
     skipped: block.role === 'noise' ? true : block.skipped,
   }));
+}
+
+/** RuleContext 版入口：回傳區塊＋降級事實（等價於 applyRulesForCategory＋degradations） */
+export function applyRulesWithContext(
+  blocks: TextBlock[],
+  ctx: RuleContext,
+  rules: readonly BlockRule[] = BLOCK_RULES
+): { blocks: TextBlock[]; degradations: Degradation[] } {
+  assertUniqueRuleIds(rules);
+  const degradations: Degradation[] = [];
+  let current = blocks.filter((b) => b.text.trim().length > 0);
+  for (const rule of getRulesForCategory(ctx.category, ctx.features, rules)) {
+    current = applyRuleIsolated(rule, current, ctx, degradations);
+  }
+  return { blocks: finalizeRuledBlocks(current, ctx, degradations), degradations };
+}
+
+export function applyRulesForCategory(
+  blocks: TextBlock[],
+  category: DocCategory = 'prose',
+  features: readonly FeatureId[] = [],
+  options?: ApplyRulesOptions
+): TextBlock[] {
+  return applyRulesWithContext(
+    blocks,
+    { category, features, onDegradation: options?.onDegradation },
+    options?.rules ?? BLOCK_RULES
+  ).blocks;
 }
 
 /**
@@ -610,19 +696,29 @@ export function applyRulesForBlocksByPage(
   blocks: TextBlock[],
   fallbackCategory: DocCategory = 'prose',
   pageCategories?: Record<number, DocCategory>,
-  features: readonly FeatureId[] = []
+  features: readonly FeatureId[] = [],
+  options?: ApplyRulesOptions
 ): TextBlock[] {
   if (!pageCategories) {
-    return applyRulesForCategory(blocks, fallbackCategory, features);
+    return applyRulesForCategory(blocks, fallbackCategory, features, options);
   }
+  const rules = options?.rules ?? BLOCK_RULES;
+  assertUniqueRuleIds(rules);
+  const degradations: Degradation[] = [];
   const out: TextBlock[] = [];
   let runCat: DocCategory | null = null;
   let runBlocks: TextBlock[] = [];
   const flushRun = () => {
     if (runCat === null || runBlocks.length === 0) return;
     let current = runBlocks;
-    for (const rule of getRulesForCategory(runCat, features)) {
-      current = rule.apply(current);
+    const ctx: RuleContext = {
+      category: runCat,
+      features,
+      pageCategories,
+      onDegradation: options?.onDegradation,
+    };
+    for (const rule of getRulesForCategory(runCat, features, rules)) {
+      current = applyRuleIsolated(rule, current, ctx, degradations);
     }
     out.push(...current);
     runBlocks = [];
@@ -639,12 +735,11 @@ export function applyRulesForBlocksByPage(
     runBlocks.push(block);
   }
   flushRun();
-  return markTocSections(out).map((block, index) => ({
-    ...block,
-    id: block.id || `b-${String(index + 1).padStart(3, '0')}`,
-    order: index,
-    skipped: block.role === 'noise' ? true : block.skipped,
-  }));
+  return finalizeRuledBlocks(
+    out,
+    { category: fallbackCategory, features, pageCategories, onDegradation: options?.onDegradation },
+    degradations
+  );
 }
 
 /** 取得文件（或指定區塊所屬頁碼）的有效互斥類別 */

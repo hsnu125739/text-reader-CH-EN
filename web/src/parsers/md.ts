@@ -3,6 +3,7 @@ import { isDecorativeSeparator } from '../core/cleaner';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockLayoutHint } from '../core/structure/numbering';
 import { MAX_TEXT_CHARS, stripFileExtension } from './txt';
+import { PipelineError } from '../domain/errors';
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
@@ -51,7 +52,9 @@ export function parseMarkdown(
   const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 
   if (normalized.length > MAX_TEXT_CHARS) {
-    throw new Error(
+    throw new PipelineError(
+      'INPUT_TOO_LARGE',
+      'acquire',
       `檔案長度超過 ${MAX_TEXT_CHARS.toLocaleString()} 字元上限，建議拆分為多個較小的檔案再分別匯入。`
     );
   }

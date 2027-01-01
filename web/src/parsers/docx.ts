@@ -4,6 +4,7 @@ import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockAlignment, BlockLayoutHint, NativeListInfo } from '../core/structure/numbering';
 import { extractBlocksWithHintsFromElement } from './html';
 import { stripFileExtension } from './txt';
+import { PipelineError } from '../domain/errors';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const QUOTE_STYLE_NAME_RE = /^(?:經文|引文|強調引文|Quote|Intense Quote)$/i;
@@ -719,7 +720,7 @@ export async function parseDocxFile(
 ): Promise<WebParseResult> {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.doc') || isOle2LegacyDoc(buffer)) {
-    throw new Error(OLD_DOC_ERROR);
+    throw new PipelineError('LEGACY_DOC', 'probe', OLD_DOC_ERROR);
   }
 
   // 瀏覽器版 mammoth 接受 { arrayBuffer }，Node/Vitest 版 mammoth 接受 { buffer }
@@ -796,7 +797,7 @@ export async function parseDocxFile(
   }
 
   if (blocks.length === 0) {
-    throw new Error('此 .docx 檔案未包含可讀取的文字內容。');
+    throw new PipelineError('EMPTY_CONTENT', 'extract', '此 .docx 檔案未包含可讀取的文字內容。');
   }
 
   const firstHeading =

@@ -28,6 +28,8 @@ import {
 import { buildDocStyleState } from './structure/hierarchy';
 import { detectPrimaryLang } from './sentences';
 import { computeSha256Hex } from './staged-loader';
+import { PipelineError } from '../domain/errors';
+import type { NoticeSink } from '../app/notices';
 
 export { assignBlockAnchors };
 
@@ -61,7 +63,7 @@ async function blobToUint8Array(data: Blob | string): Promise<Uint8Array> {
   const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error ?? new Error('無法讀取原始檔資料'));
+    reader.onerror = () => reject(reader.error ?? new PipelineError('READ_FAILED', 'acquire', '無法讀取原始檔資料', { retryable: true }));
     reader.readAsArrayBuffer(data);
   });
   return new Uint8Array(buffer);
@@ -248,6 +250,7 @@ export interface ReanalyzeOptions {
   readingOptions?: Record<string, boolean | string>;
   classify?: DocumentClassifier;
   classifyPages?: DocumentPagesClassifier;
+  onNotice?: NoticeSink;
 }
 
 async function reparseFromSource(
@@ -255,7 +258,7 @@ async function reparseFromSource(
   source: SourceBlobRecord,
   options: ReanalyzeOptions
 ): Promise<DocumentRecord> {
-  const { category, mixedLangMode, classify, classifyPages } = options;
+  const { category, mixedLangMode, classify, classifyPages, onNotice } = options;
 
   if (source.format === 'paste') {
     const rawText =
@@ -263,11 +266,12 @@ async function reparseFromSource(
         ? source.data
         : new TextDecoder().decode(await blobToUint8Array(source.data));
     if (!category && classify) {
-      return parsePastedTextAsync(rawText, doc.title, { mixedLangMode, classify });
+      return parsePastedTextAsync(rawText, doc.title, { mixedLangMode, classify, onNotice });
     }
     return parsePastedText(rawText, doc.title, {
       category: category ?? doc.category ?? 'prose',
       mixedLangMode,
+      onNotice,
     });
   }
 
@@ -278,11 +282,12 @@ async function reparseFromSource(
         : new TextDecoder().decode(await blobToUint8Array(source.data));
     const ref = source.sourceRef ?? doc.sourceRef ?? '';
     if (!category && classify) {
-      return parseFetchedHtmlAsync(html, source.format, ref, { mixedLangMode, classify });
+      return parseFetchedHtmlAsync(html, source.format, ref, { mixedLangMode, classify, onNotice });
     }
     return await parseFetchedHtml(html, source.format, ref, {
       category: category ?? doc.category ?? 'prose',
       mixedLangMode,
+      onNotice,
     });
   }
 
@@ -298,6 +303,7 @@ async function reparseFromSource(
     mixedLangMode,
     stagedLoading: false,
     ...(category ? {} : { classify, classifyPages }),
+    onNotice,
   });
 }
 
@@ -377,8 +383,8 @@ export async function reanalyzeDocument(
       })
     : doc.blocks;
   const rawRuled = options.category
-    ? restructureBlocksForCategory(baseBlocks, options.category)
-    : restructureBlocksForCategory(baseBlocks, finalCategory, doc.pageCategories);
+    ? restructureBlocksForCategory(baseBlocks, options.category, undefined, options.onNotice)
+    : restructureBlocksForCategory(baseBlocks, finalCategory, doc.pageCategories, options.onNotice);
   const ruled = rawRuled.every((b) => b.anchor) ? rawRuled : assignBlockAnchors(rawRuled);
   const { blocks: mergedBlocks } = applyOverridesToBlocks(ruled, doc.overrides ?? []);
   const categorySource = options.category

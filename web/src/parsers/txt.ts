@@ -5,6 +5,7 @@ import {
 } from '../core/cleaner';
 import type { WebParseResult } from '../core/structure/hierarchy';
 import { computeIndentSlot, type BlockLayoutHint } from '../core/structure/numbering';
+import { PipelineError } from '../domain/errors';
 
 export const MAX_TEXT_CHARS = 500_000;
 
@@ -74,7 +75,9 @@ export function parsePlainText(
   const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 
   if (normalized.length > MAX_TEXT_CHARS) {
-    throw new Error(
+    throw new PipelineError(
+      'INPUT_TOO_LARGE',
+      'acquire',
       `文字長度為 ${normalized.length.toLocaleString()} 字元，超過 ${MAX_TEXT_CHARS.toLocaleString()} 字元上限，建議拆分為多個較小的檔案再分別匯入。`
     );
   }

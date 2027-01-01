@@ -92,7 +92,7 @@ import {
   listLexicon,
   listTemplates,
   requestPersistentStorage,
-  saveDocument,
+  saveDocument as saveDocumentRaw,
   saveLexiconEntry,
   saveSettings,
   saveSource,
@@ -100,6 +100,8 @@ import {
   updateDocumentProgress,
 } from './adapters/db';
 import type { DocumentSummary } from './domain/types';
+import { withStorageNotice, type PipelineNotice } from './app/notices';
+import { assertStorageQuotaForBytes } from './app/input-boundary';
 import { deriveProgressAnchor, resolveProgressAnchor } from './domain/progress-anchor';
 
 const INITIAL_PLAYER_STATE: PlayerState = {
@@ -137,6 +139,8 @@ export function App() {
   const [playerState, setPlayerState] = useState<PlayerState>(INITIAL_PLAYER_STATE);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ type: 'info' | 'error'; message: string } | null>(null);
+  // C-167 非阻斷提示（分類降級／儲存失敗／規則跳過／軟警告）
+  const [appNotice, setAppNotice] = useState<PipelineNotice | null>(null);
   const [chunkBusy, setChunkBusy] = useState(false);
   const [missingSourceDocId, setMissingSourceDocId] = useState<string | null>(null);
   const [chunkError, setChunkError] = useState<string | null>(null);
@@ -391,6 +395,12 @@ export function App() {
     }
   };
 
+  // 儲存失敗可見化（C-167）：所有文件儲存經此包裝，失敗顯示非阻斷提示而非靜默
+  const saveDocument = async (doc: DocumentRecord): Promise<boolean> => {
+    const result = await withStorageNotice(() => saveDocumentRaw(doc), setAppNotice);
+    return result.ok ? result.value : false;
+  };
+
   const handleImportComplete = async (
     doc: DocumentRecord,
     rawSource?: RawSourceInput,
@@ -403,8 +413,12 @@ export function App() {
         sourceRef: rawSource.sourceRef,
         mimeType: rawSource.mimeType,
       });
-      await saveSource(source);
-      docToSave = { ...doc, sourceId: source.id };
+      // C-171：存原始檔前查 IDB 配額（PDF/EPUB 軟警告的配額面）
+      await assertStorageQuotaForBytes(source.byteLength);
+      const savedSource = await withStorageNotice(() => saveSource(source), setAppNotice);
+      if (savedSource.ok && savedSource.value) {
+        docToSave = { ...doc, sourceId: source.id };
+      }
     }
     await saveDocument(docToSave);
     const summary = deriveSummary(docToSave);
@@ -663,6 +677,7 @@ export function App() {
       category: categoryOverride,
       mixedLangMode: settings.mixedLangMode,
       readingOptions: settings.readingOptions,
+      onNotice: setAppNotice,
     });
     if (deletedDocIdsRef.current.has(fullTarget.id)) return;
     await saveDocument(updated);
@@ -1224,6 +1239,19 @@ export function App() {
 
   return (
     <>
+      {appNotice && (
+        <div className="alert alert-warn" role="status" style={{ margin: 12 }}>
+          {appNotice.message}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ marginLeft: 8 }}
+            onClick={() => setAppNotice(null)}
+          >
+            知道了
+          </button>
+        </div>
+      )}
       {activeDoc ? (
         <ReaderView
           doc={activeDoc}
@@ -1347,6 +1375,7 @@ export function App() {
           onImportComplete={handleImportComplete}
           onReanalyzeDoc={(doc) => handleReanalyzeDoc(doc)}
           onDeleteDoc={handleDeleteDoc}
+          onNotice={setAppNotice}
         />
       )}
 

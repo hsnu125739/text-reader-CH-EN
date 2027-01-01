@@ -14,9 +14,17 @@ import {
   DEFAULT_SETTINGS,
   type MixedLangMode,
 } from '../types/settings';
-import { parseHtmlString } from '../parsers/html';
-import { parseMarkdown } from '../parsers/md';
-import { decodeTextBuffer, parsePlainText, parseTxtFile } from '../parsers/txt';
+import { parsePlainText } from '../parsers/txt';
+import {
+  LOCAL_FILE_ADAPTERS,
+  epubAdapter,
+  htmlAdapter,
+  pasteAdapter,
+  type LocalNonPdfFormat,
+} from '../adapters/formats/non-pdf';
+import { assertNonEmptyText, softSizeWarning } from '../app/input-boundary';
+import { emitDegradationNotices, type NoticeSink } from '../app/notices';
+import { PipelineError } from '../domain/errors';
 import {
   buildSegmentMetasFromRanges,
   buildStagedSegmentMetas,
@@ -97,6 +105,8 @@ export interface ParseOptions {
   mixedLangMode?: MixedLangMode;
   /** 是否對長 PDF/EPUB 啟用分段解析（預設 true；完整回歸測試或重新分析可設為 false） */
   stagedLoading?: boolean;
+  /** 非阻斷提示 sink（C-167 分類降級／D-04 規則跳過／C-171 軟警告） */
+  onNotice?: NoticeSink;
 }
 
 interface ResolvedCategoryMeta {
@@ -119,6 +129,7 @@ async function resolveCategory(
     sample,
     classify: options?.classify,
   });
+  emitDegradationNotices(decision.degradations, options?.onNotice);
   return {
     category: decision.category,
     categorySource: decision.source,
@@ -192,7 +203,8 @@ function finalizeDocument(
     templateId?: string;
   } = { category: parsed.category ?? 'prose' },
   mixedLangMode: MixedLangMode = DEFAULT_SETTINGS.mixedLangMode,
-  ctx: StageContext = defaultStageContext
+  ctx: StageContext = defaultStageContext,
+  onNotice?: NoticeSink
 ): DocumentRecord {
   const { category } = meta;
   const categorySource = meta.categorySource ?? parsed.categorySource ?? 'default';
@@ -207,7 +219,11 @@ function finalizeDocument(
           extract.items.map((item) => item.block),
           extract.items.map((item) => item.hint),
           category,
-          parsed.pageCategories
+          parsed.pageCategories,
+          undefined,
+          {
+            onDegradation: (d) => emitDegradationNotices([d], onNotice),
+          }
         ).blocks;
   const blocks = detectBlockQualityFlags(assignBlockAnchors(structuredBlocks), category);
   const styleState = buildDocStyleState(blocks);
@@ -261,16 +277,23 @@ function finalizeDocument(
 export function parsePastedText(
   text: string,
   title?: string,
-  options?: Pick<ParseOptions, 'category' | 'mixedLangMode'>
+  options?: Pick<ParseOptions, 'category' | 'mixedLangMode' | 'onNotice'>
 ): DocumentRecord {
+  // 同步入口套用與 pasteAdapter 相同的輸入邊界（C-171：空內容報錯、50 萬字硬上限）
+  assertNonEmptyText(text, '貼上文字');
   const parsed = parsePlainText(text, title, 'paste');
+  if (!parsed.blocks.some((b) => !b.skipped && b.text.trim().length > 0)) {
+    throw new PipelineError('EMPTY_CONTENT', 'extract', '貼上文字未包含可讀取的文字內容，未建立文件。');
+  }
   return finalizeDocument(
     parsed,
     {
       category: options?.category ?? 'prose',
       categorySource: options?.category ? 'specified' : 'default',
     },
-    options?.mixedLangMode
+    options?.mixedLangMode,
+    defaultStageContext,
+    options?.onNotice
   );
 }
 
@@ -282,9 +305,10 @@ export async function parsePastedTextAsync(
   title?: string,
   options?: ParseOptions
 ): Promise<DocumentRecord> {
-  const parsed = parsePlainText(text, title, 'paste');
+  await pasteAdapter.probe({ text, title });
+  const parsed = await pasteAdapter.extract({ text, title });
   const meta = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
-  return finalizeDocument(parsed, meta, options?.mixedLangMode);
+  return finalizeDocument(parsed, meta, options?.mixedLangMode, defaultStageContext, options?.onNotice);
 }
 
 async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
@@ -294,7 +318,7 @@ async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   return new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error ?? new Error('無法讀取檔案內容'));
+    reader.onerror = () => reject(reader.error ?? new PipelineError('READ_FAILED', 'acquire', '無法讀取檔案內容', { retryable: true }));
     reader.readAsArrayBuffer(file);
   });
 }
@@ -313,7 +337,7 @@ export async function parseLocalFile(
     : '';
 
   if (ext === 'doc') {
-    throw new Error('不支援舊版 .doc 格式，請先另存為 .docx 後再匯入。');
+    throw new PipelineError('LEGACY_DOC', 'probe', '不支援舊版 .doc 格式，請先另存為 .docx 後再匯入。');
   }
 
   onProgress?.({ stage: 'reading', message: `正在讀取 ${fileName}…` });
@@ -333,6 +357,9 @@ export async function parseLocalFile(
   const allowStaged = options?.stagedLoading !== false;
 
   if (EXTENSION_FORMATS[ext] === 'pdf') {
+    // C-171 PDF 軟警告僅編排層介面（100MB 非阻斷提示），不改 pdf.ts 解析
+    const pdfWarning = softSizeWarning('pdf', buffer.byteLength);
+    if (pdfWarning) options?.onNotice?.(pdfWarning);
     const { getPdfPageCount, parsePdfFile } = await import('../parsers/pdf');
     const pageCount = allowStaged ? await getPdfPageCount(buffer) : 0;
     if (allowStaged && pageCount > PDF_STAGED_PAGE_THRESHOLD) {
@@ -363,50 +390,51 @@ export async function parseLocalFile(
       ...(parsed.templateId ? { templateId: parsed.templateId } : {}),
     };
   } else {
-    onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
-    switch (EXTENSION_FORMATS[ext]) {
-      case 'txt':
-        parsed = parseTxtFile(buffer, fileName);
-        break;
-      case 'md':
-        parsed = parseMarkdown(decodeTextBuffer(buffer), fileName, fileName);
-        break;
-      case 'docx': {
-        const { parseDocxFile } = await import('../parsers/docx');
-        parsed = await parseDocxFile(buffer, fileName);
-        break;
-      }
-      case 'epub': {
-        const { getEpubChapterCharCounts, parseEpubFile } = await import('../parsers/epub');
-        const charCounts = allowStaged ? await getEpubChapterCharCounts(buffer) : [];
-        const epubRanges = allowStaged ? planEpubRanges(charCounts, EPUB_STAGED_CHAR_BUDGET) : [];
-        if (allowStaged && epubRanges.length > 1) {
-          stagedFormat = 'epub';
-          stagedTotalUnits = charCounts.length;
-          stagedEpubRanges = epubRanges;
-          const first = epubRanges[0];
-          onProgress?.({
-            stage: 'parsing',
-            message: `長篇 EPUB（共 ${charCounts.length} 章），優先解析第 ${first.start}–${first.end} 章…`,
-          });
-          parsed = await parseEpubFile(buffer, fileName, onProgress, {
-            chapterRange: first,
-          });
-        } else {
-          parsed = await parseEpubFile(buffer, fileName, onProgress);
-        }
-        break;
-      }
-      default:
-        throw new Error(
-          `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
-        );
+    // S3 新編排：五非 PDF 格式走 adapter probe/extract/capabilities，舊分派 switch 已刪
+    const format = EXTENSION_FORMATS[ext] as LocalNonPdfFormat | undefined;
+    const adapter = format ? LOCAL_FILE_ADAPTERS[format] : undefined;
+    if (!format || !adapter) {
+      throw new PipelineError(
+        'UNSUPPORTED_FORMAT',
+        'probe',
+        `不支援的檔案格式（.${ext || '未知'}），請選擇 txt、md、pdf、docx 或 epub 檔案。`
+      );
     }
+    onProgress?.({ stage: 'parsing', message: `正在解析 ${fileName}…` });
+    if (format === 'epub') {
+      const probe = await epubAdapter.probe({
+        buffer,
+        fileName,
+        probeChapterCounts: allowStaged,
+      });
+      if (probe.softWarning) options?.onNotice?.(probe.softWarning);
+      const charCounts = probe.epubChapterCharCounts ?? [];
+      const epubRanges = allowStaged ? planEpubRanges(charCounts, EPUB_STAGED_CHAR_BUDGET) : [];
+      if (allowStaged && epubRanges.length > 1) {
+        stagedFormat = 'epub';
+        stagedTotalUnits = charCounts.length;
+        stagedEpubRanges = epubRanges;
+        const first = epubRanges[0];
+        onProgress?.({
+          stage: 'parsing',
+          message: `長篇 EPUB（共 ${charCounts.length} 章），優先解析第 ${first.start}–${first.end} 章…`,
+        });
+        parsed = await epubAdapter.extract({ buffer, fileName, onProgress, chapterRange: first });
+      } else {
+        parsed = await epubAdapter.extract({ buffer, fileName, onProgress });
+      }
+    } else {
+      const input = { buffer, fileName };
+      const probe = await adapter.probe(input);
+      if (probe.softWarning) options?.onNotice?.(probe.softWarning);
+      parsed = await adapter.extract(input);
+    }
+    // 分類時機 post-extract、樣本不變（Q-01）
     meta = await resolveCategory(sampleFromBlocks(parsed.blocks), options);
   }
 
   onProgress?.({ stage: 'analyzing', message: '正在進行分句與語系分析…' });
-  let record = finalizeDocument(parsed, meta, options?.mixedLangMode);
+  let record = finalizeDocument(parsed, meta, options?.mixedLangMode, defaultStageContext, options?.onNotice);
 
   if (stagedFormat) {
     const sourceSha256 = await computeSha256Hex(buffer);
@@ -447,7 +475,7 @@ export async function loadPendingSegment(
   const segments = doc.segments;
   const target = segments?.find((c) => c.index === chunkIndex);
   if (!segments || !target || target.parseStatus !== 'pending') {
-    throw new Error(`找不到可載入的分段（index=${chunkIndex}）。`);
+    throw new PipelineError('SEGMENT_NOT_FOUND', 'segment', `找不到可載入的分段（index=${chunkIndex}）。`);
   }
   const start = target.pageStart ?? 1;
   const end = target.pageEnd ?? start;
@@ -472,8 +500,9 @@ export async function loadPendingSegment(
     if (parsed.skippedImagePages?.length) chunkSkippedImagePages = parsed.skippedImagePages;
     if (parsed.largeImagePages?.length) chunkLargeImagePages = parsed.largeImagePages;
   } else if (doc.sourceFormat === 'epub') {
-    const { parseEpubFile } = await import('../parsers/epub');
-    const parsed = await parseEpubFile(buffer, fileName, undefined, {
+    const parsed = await epubAdapter.extract({
+      buffer,
+      fileName,
       chapterRange: { start, end },
     });
     rawBlocks = structureBlocks(
@@ -484,7 +513,7 @@ export async function loadPendingSegment(
       doc.styleState
     ).blocks;
   } else {
-    throw new Error(`目前不支援 ${doc.sourceFormat} 的分段續載。`);
+    throw new PipelineError('SEGMENT_UNSUPPORTED', 'segment', `目前不支援 ${doc.sourceFormat} 的分段續載。`);
   }
 
   const prevMaxOrder = doc.blocks.reduce((max, b) => Math.max(max, b.order), -1);
@@ -612,16 +641,20 @@ export async function parseFetchedHtml(
   html: string,
   sourceFormat: 'url' | 'gdoc',
   sourceRef: string,
-  options?: Pick<ParseOptions, 'category' | 'mixedLangMode'>
+  options?: Pick<ParseOptions, 'category' | 'mixedLangMode' | 'onNotice'>
 ): Promise<DocumentRecord> {
-  const parsed = await parseHtmlString(html, sourceFormat, sourceRef);
+  const adapter = htmlAdapter(sourceFormat);
+  await adapter.probe({ html, sourceFormat, sourceRef });
+  const parsed = await adapter.extract({ html, sourceFormat, sourceRef });
   return finalizeDocument(
     parsed,
     {
       category: options?.category ?? 'prose',
       categorySource: options?.category ? 'specified' : 'default',
     },
-    options?.mixedLangMode
+    options?.mixedLangMode,
+    defaultStageContext,
+    options?.onNotice
   );
 }
 
@@ -634,13 +667,15 @@ export async function parseFetchedHtmlAsync(
   sourceRef: string,
   options?: ParseOptions
 ): Promise<DocumentRecord> {
-  const parsed = await parseHtmlString(html, sourceFormat, sourceRef);
+  const adapter = htmlAdapter(sourceFormat);
+  await adapter.probe({ html, sourceFormat, sourceRef });
+  const parsed = await adapter.extract({ html, sourceFormat, sourceRef });
   const meta = await resolveCategory(
     sampleFromBlocks(parsed.blocks),
     options,
     parsed.fingerprintSignature
   );
-  return finalizeDocument(parsed, meta, options?.mixedLangMode);
+  return finalizeDocument(parsed, meta, options?.mixedLangMode, defaultStageContext, options?.onNotice);
 }
 
 /**
@@ -839,7 +874,8 @@ export function updateDocumentReadingOptions(
 export function restructureBlocksForCategory(
   blocks: TextBlock[],
   category: DocCategory,
-  pageCategories?: Record<number, DocCategory>
+  pageCategories?: Record<number, DocCategory>,
+  onNotice?: NoticeSink
 ): TextBlock[] {
   const levelHints = blocks.map((b) => {
     if (b.style) {
@@ -851,7 +887,9 @@ export function restructureBlocksForCategory(
       ? { explicitHeadingLevel: b.level }
       : undefined;
   });
-  return structureBlocks(blocks, levelHints, category, pageCategories).blocks;
+  return structureBlocks(blocks, levelHints, category, pageCategories, undefined, {
+    onDegradation: (d) => emitDegradationNotices([d], onNotice),
+  }).blocks;
 }
 
 /**
@@ -861,9 +899,10 @@ export function updateDocumentCategory(
   doc: DocumentRecord,
   category: DocCategory,
   mixedLangMode: MixedLangMode,
-  readingOptions?: Record<string, boolean | string>
+  readingOptions?: Record<string, boolean | string>,
+  onNotice?: NoticeSink
 ): DocumentRecord {
-  const blocks = restructureBlocksForCategory(doc.blocks, category);
+  const blocks = restructureBlocksForCategory(doc.blocks, category, undefined, onNotice);
   return rebuildDocument(
     doc,
     blocks,
