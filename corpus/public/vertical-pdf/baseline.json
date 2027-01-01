@@ -1,0 +1,135 @@
+{
+  "version": 2,
+  "blockCount": 7,
+  "roleCounts": {
+    "body": 4,
+    "heading": 1,
+    "noise": 2
+  },
+  "sentenceCount": 5,
+  "totalBillableChars": 460,
+  "sentenceHashes": [
+    "aa39678d193b6b327c89e7e268526b8e6a5405b736ad23388d5d92c7f4a105e3",
+    "3bc7717cde620742838507791407c5c488b4d02c60cc5ef06c190368736358ec",
+    "6e6f489e8e44cfb03e11080209f1bfc8e17270aaec7fcacdff6b7731b97ee868",
+    "cd887f3c78bfd36f0a4be3c6ef5448b72931d9c73fa66347f8a7f8fcbaa924a8",
+    "16f936ccfac98f31c59117a2b71da1f388e381cf68bd5d4d52307d071a184e22"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "223cc1b78d522f9dc789f9c680490b28eab31c26e081431e8c020770c97790cd",
+      "textPreview": "山間書信"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "acb4a05c0d7d98632a1ef745e817c4eef8dd9cb2e8488be7e5f35e0fdaf83da1",
+      "textPreview": "親愛的朋友好久沒有寫信給你了近來可好嗎山裡的秋天來得早楓葉已經紅了一半清晨推開窗霧氣從溪谷慢慢升…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "674cbcdc3485504b9228421da6f318c59ebb4e580e39c8d06e9e736cacd7e10a",
+      "textPreview": "每天傍晚我沿著山路散步看夕陽把遠山染成金色心裡十分平靜希望你有空來山裡住幾天一起喝茶看雲聊聊這些…"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 1,
+      "textHash": "5caa20fc8aca407b7b3304906db065408e3e548e4b44b6ac79607c22b3030ceb",
+      "textPreview": "- 1 -"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 2,
+      "textHash": "7b400acdb4afa3121bb1a8dfdf1ac055f9a411aa1306b1d185eeb2093bff3ff2",
+      "textPreview": "收到你的回信我很高興知道你一切安好工作也漸漸穩定下來城市的生活雖然忙碌但你總能找到屬於自己的小小…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 2,
+      "textHash": "7523127b55b3bf84102b34dc00e55277236c8cd781cac3cf3a5dd023145b405d",
+      "textPreview": "等到冬天第一場雪落下時我會再寫信給你附上山裡的照片願你平安健康我們春天再相見祝福你每天都有好心情…"
+    },
+    {
+      "role": "noise",
+      "skipped": true,
+      "page": 2,
+      "textHash": "63d72cdd11971ba939714f7b3ced015096b37d021fdf971c814e3765dbecb1b0",
+      "textPreview": "- 2 -"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "223cc1b78d522f9dc789f9c680490b28eab31c26e081431e8c020770c97790cd",
+      "textPreview": "山間書信"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "acb4a05c0d7d98632a1ef745e817c4eef8dd9cb2e8488be7e5f35e0fdaf83da1",
+      "textPreview": "親愛的朋友好久沒有寫信給你了近來可好嗎山裡的秋天來得早楓葉已經紅了一半清晨推開窗霧氣從溪谷慢慢升起鳥聲清脆"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "674cbcdc3485504b9228421da6f318c59ebb4e580e39c8d06e9e736cacd7e10a",
+      "textPreview": "每天傍晚我沿著山路散步看夕陽把遠山染成金色心裡十分平靜希望你有空來山裡住幾天一起喝茶看雲聊聊這些年的變化 。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "7b400acdb4afa3121bb1a8dfdf1ac055f9a411aa1306b1d185eeb2093bff3ff2",
+      "textPreview": "收到你的回信我很高興知道你一切安好工作也漸漸穩定下來城市的生活雖然忙碌但你總能找到屬於自己的小小快樂真好"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "7523127b55b3bf84102b34dc00e55277236c8cd781cac3cf3a5dd023145b405d",
+      "textPreview": "等到冬天第一場雪落下時我會再寫信給你附上山裡的照片願你平安健康我們春天再相見祝福你每天都有好心情與好夢 。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "aa39678d193b6b327c89e7e268526b8e6a5405b736ad23388d5d92c7f4a105e3",
+      "chars": 104,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">山間書信</prosody><brea…"
+    },
+    {
+      "hash": "3bc7717cde620742838507791407c5c488b4d02c60cc5ef06c190368736358ec",
+      "chars": 89,
+      "preview": "<speak>親愛的朋友好久沒有寫信給你了近來可好嗎山裡的秋天來得早楓葉已經紅了一半清晨推開窗霧氣從溪谷慢慢升起鳥聲清脆<break time=\"320ms\"/…"
+    },
+    {
+      "hash": "6e6f489e8e44cfb03e11080209f1bfc8e17270aaec7fcacdff6b7731b97ee868",
+      "chars": 90,
+      "preview": "<speak>每天傍晚我沿著山路散步看夕陽把遠山染成金色心裡十分平靜希望你有空來山裡住幾天一起喝茶看雲聊聊這些年的變化 。<break time=\"320ms\"…"
+    },
+    {
+      "hash": "cd887f3c78bfd36f0a4be3c6ef5448b72931d9c73fa66347f8a7f8fcbaa924a8",
+      "chars": 88,
+      "preview": "<speak>收到你的回信我很高興知道你一切安好工作也漸漸穩定下來城市的生活雖然忙碌但你總能找到屬於自己的小小快樂真好<break time=\"320ms\"/>…"
+    },
+    {
+      "hash": "16f936ccfac98f31c59117a2b71da1f388e381cf68bd5d4d52307d071a184e22",
+      "chars": 89,
+      "preview": "<speak>等到冬天第一場雪落下時我會再寫信給你附上山裡的照片願你平安健康我們春天再相見祝福你每天都有好心情與好夢 。<break time=\"320ms\"/…"
+    }
+  ]
+}

@@ -13,7 +13,8 @@
     "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w web",
     "test": "npm run test -w server && npm run test -w web",
     "corpus": "npm run test -w web -- test/corpus/run.test.ts",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "coverage:pdf": "npm run coverage:pdf -w web"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -3188,6 +3188,29 @@ export interface PdfDocumentSample {
   imageMimeType?: 'image/jpeg';
 }
 
+/**
+ * 中間層 PageLine 摘要（pdf.ts 解構階段 0 T3 黃金快照專用）：
+ * assembleBlocks 之前、除噪與子頁重排之後的最終行序列之唯讀複本欄位。
+ */
+export interface PdfPageLineSnapshot {
+  text: string;
+  pageNumber: number;
+  virtualPage?: number;
+  subPage?: number;
+  band: 'top' | 'bottom' | 'middle';
+  colId: number;
+  layout: 'horizontal' | 'vertical';
+  category: DocCategory;
+  isNoise: boolean;
+  isParagraphBreak: boolean;
+  fontSize: number;
+  isBold: boolean;
+  x: number;
+  y: number;
+  width: number;
+  gapBeforeRatio?: number;
+}
+
 export interface PdfParseOptions {
   /** 直接指定互斥類別（跳過 AI 分類） */
   category?: DocCategory;
@@ -3209,6 +3232,11 @@ export interface PdfParseOptions {
   layoutDirection?: 'horizontal' | 'vertical';
   /** 前段已確立的文件級樣式接續狀態（供分段續載固定既有層級） */
   priorStyleState?: DocStyleState;
+  /**
+   * 測試專用中間層 observer（階段 0 T3）：於 assembleBlocks 前以 PageLine
+   * 摘要複本呼叫一次。生產路徑不得傳入；未傳入時行為與既往完全相同。
+   */
+  onPageLinesForTest?: (lines: readonly PdfPageLineSnapshot[]) => void;
 }
 
 /** 快速讀取 PDF 總頁數（不提取文字層，供決定是否啟用分段解析） */
@@ -3761,6 +3789,28 @@ export async function parsePdfFile(
     const continuityLines = reorderSubPagesByContinuity(allLines);
 
     const normalizedLines = normalizeCenteredTableRows(continuityLines);
+
+    // 階段 0 T3 測試專用 observer：傳摘要複本，observer 無法回寫影響解析
+    options?.onPageLinesForTest?.(
+      normalizedLines.map((l) => ({
+        text: l.text,
+        pageNumber: l.pageNumber,
+        ...(l.virtualPage !== undefined ? { virtualPage: l.virtualPage } : {}),
+        ...(l.subPage !== undefined ? { subPage: l.subPage } : {}),
+        band: l.band,
+        colId: l.colId,
+        layout: l.layout,
+        category: l.category,
+        isNoise: l.isNoise,
+        isParagraphBreak: l.isParagraphBreak,
+        fontSize: l.fontSize,
+        isBold: l.isBold,
+        x: l.x,
+        y: l.y,
+        width: l.width,
+        ...(l.gapBeforeRatio !== undefined ? { gapBeforeRatio: l.gapBeforeRatio } : {}),
+      }))
+    );
 
     // §4.3.6 ~ §4.3.7 字級眾數、斷行合併、連字號修復與標題偵測 + 區塊專屬規則 + 跨格式結構分析
     const bodySize = computeBodyFontSize(normalizedLines);

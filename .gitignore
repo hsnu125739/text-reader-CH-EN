@@ -14,3 +14,4 @@ corpus/private/
 corpus/.diff-report.md
 corpus/public/docx-prose/source.docx
 corpus/public/epub-prose/source.epub
+web/coverage/

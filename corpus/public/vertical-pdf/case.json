@@ -1,0 +1,20 @@
+{
+  "id": "vertical-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      { "startsWith": "山間書信", "role": "heading" },
+      { "startsWith": "親愛的朋友好久沒有寫信給你了", "role": "body" },
+      { "startsWith": "等到冬天第一場雪落下時", "role": "body" }
+    ],
+    "noise": ["- 1 -", "- 2 -"],
+    "spoken": [
+      "親愛的朋友好久沒有寫信給你了近來可好嗎",
+      "喝茶看雲聊聊這些年的變化",
+      "願你平安健康我們春天再相見"
+    ],
+    "mustNotSpeak": ["- 1 -", "- 2 -"]
+  }
+}

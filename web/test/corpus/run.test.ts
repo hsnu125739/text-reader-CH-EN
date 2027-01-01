@@ -79,9 +79,14 @@ const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html',
 };
 
-// 合成二進位案例（docx/epub）不提交 git，缺檔時由產生器重建（位元組一致）
+// 合成二進位案例缺檔時由產生器重建（位元組一致；docx/epub 不提交 git，pdf 案例已提交）
 function ensureGeneratedSources(): void {
-  const needed = ['docx-prose/source.docx', 'epub-prose/source.epub'];
+  const needed = [
+    'docx-prose/source.docx',
+    'epub-prose/source.epub',
+    'prose-pdf/source.pdf',
+    'vertical-pdf/source.pdf',
+  ];
   if (needed.every((rel) => existsSync(path.join(CORPUS_ROOT, 'public', rel)))) return;
   execFileSync(process.execPath, [path.join(CORPUS_ROOT, 'tools/generate-synthetic-cases.mjs')], {
     stdio: 'inherit',
@@ -233,8 +238,8 @@ afterAll(() => {
 });
 
 describe('黃金測試集（Golden Test Corpus）', () => {
-  it('公開案例應至少涵蓋 13 個檔案（格式×類別矩陣，見 corpus/README.md）', () => {
-    expect(publicCases.length).toBeGreaterThanOrEqual(13);
+  it('公開案例應至少涵蓋 15 個檔案（格式×類別矩陣，見 corpus/README.md）', () => {
+    expect(publicCases.length).toBeGreaterThanOrEqual(15);
   });
 
   for (const entry of [...publicCases, ...privateCases]) {
