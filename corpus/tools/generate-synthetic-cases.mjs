@@ -11,6 +11,9 @@
  *   （75/25 側欄）、toc-leader-guard-pdf（點線目錄誤切護欄）、
  *   slides-two-column-pdf（每側 2 列）、bible-outline-number-guard-pdf
  *   （綱目編號欄誤切護欄）、bible-verse-label-column-pdf（節號窄欄歸位）。
+ * - 修法 C 案例（2027-01-02）：mixed-layout-multi-band-pdf（全寬段夾兩個
+ *   雙欄帶，遞迴切分逐帶左→右）、framed-table-pdf（線框表格原子化逐列）。
+ *   幾何與 web/test/pdf-recursive-cut.test.ts 對應案例一致。
  *   幾何與 web/test/pdf-two-column.test.ts 對應單元測試一致（CJK 單字寬 = 字級，
  *   欄溝／跨度可精確控制；單檔 distinct 字元 < 222）。
  *
@@ -391,6 +394,56 @@ function generateBibleVerseLabelColumnPdf() {
   writePdf([{ ops }], 'bible-verse-label-column-pdf/source.pdf');
 }
 
+// ---- 修法 C 合成案例（幾何同 web/test/pdf-recursive-cut.test.ts）----
+const fillOp = (marker, len, x, y) =>
+  cjkOp(marker + '文'.repeat(Math.max(0, len - marker.length)), x, y);
+
+function generateMixedLayoutMultiBandPdf() {
+  // 全寬段夾兩個雙欄帶：restore 四段模型會把第二帶逐列交錯，
+  // 遞迴切分應逐帶左欄讀完才接右欄
+  const ops = [];
+  const full = (marker, y) => ops.push(fillOp(marker, 36, 72, y));
+  const band = (prefix, topY) => {
+    for (let i = 0; i < 5; i++) {
+      ops.push(fillOp(`${prefix}左第${i + 1}行`, 15, 72, topY - i * 22));
+      ops.push(fillOp(`${prefix}右第${i + 1}行`, 15, 300, topY - i * 22));
+    }
+  };
+  full('頂段第一行', 700); full('頂段第二行', 678); full('頂段第三行', 656);
+  band('甲帶', 610);
+  full('中段第一行', 480); full('中段第二行', 458); full('中段第三行', 436);
+  band('乙帶', 390);
+  full('底段第一行', 260); full('底段第二行', 238); full('底段第三行', 216);
+  writePdf([{ ops }], 'mixed-layout-multi-band-pdf/source.pdf');
+}
+
+function generateFramedTablePdf() {
+  // 線框表格（外框＋內部網格）夾在全寬段之間：整表原子化逐列還原，
+  // 不得沿內部直線／欄溝切成欄序
+  const ops = [];
+  const full = (marker, y) => ops.push(fillOp(marker, 36, 72, y));
+  full('表格前段第一行', 700); full('表格前段第二行', 678); full('表格前段第三行', 656);
+  for (let r = 0; r < 10; r++) {
+    const y = 585 - r * 30;
+    ops.push(fillOp(`框表${r + 1}甲`, 8, 84, y));
+    ops.push(fillOp(`框表${r + 1}乙`, 8, 240, y));
+    ops.push(fillOp(`框表${r + 1}丙`, 8, 396, y));
+  }
+  full('表格後段第一行', 240); full('表格後段第二行', 218); full('表格後段第三行', 196);
+  const lines = [
+    { x1: 72, y1: 600, x2: 540, y2: 600 },
+    { x1: 72, y1: 300, x2: 540, y2: 300 },
+    { x1: 72, y1: 300, x2: 72, y2: 600 },
+    { x1: 540, y1: 300, x2: 540, y2: 600 },
+    { x1: 228, y1: 300, x2: 228, y2: 600 },
+    { x1: 384, y1: 300, x2: 384, y2: 600 },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      x1: 72, y1: 330 + i * 30, x2: 540, y2: 330 + i * 30,
+    })),
+  ];
+  writePdf([{ ops, lines }], 'framed-table-pdf/source.pdf');
+}
+
 await generateDocxProse();
 await generateEpubProse();
 generateProsePdf();
@@ -402,3 +455,5 @@ generateTocLeaderGuardPdf();
 generateSlidesTwoColumnPdf();
 generateBibleOutlineNumberGuardPdf();
 generateBibleVerseLabelColumnPdf();
+generateMixedLayoutMultiBandPdf();
+generateFramedTablePdf();

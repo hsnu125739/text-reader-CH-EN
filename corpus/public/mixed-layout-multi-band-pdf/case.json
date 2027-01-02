@@ -1,0 +1,17 @@
+{
+  "id": "mixed-layout-multi-band-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "spoken": [
+      "甲帶左第1行",
+      "甲帶右第1行",
+      "乙帶左第1行",
+      "乙帶右第1行"
+    ],
+    "mustNotSpeak": [
+      "甲帶左第1行文文文文文文文文甲帶右第1行"
+    ]
+  }
+}

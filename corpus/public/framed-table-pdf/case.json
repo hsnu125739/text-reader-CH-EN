@@ -1,0 +1,18 @@
+{
+  "id": "framed-table-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "spoken": [
+      "表格前段第一行",
+      "框表1甲",
+      "框表1乙",
+      "框表1丙",
+      "表格後段第一行"
+    ],
+    "mustNotSpeak": [
+      "框表1甲文文文文框表2甲"
+    ]
+  }
+}

@@ -14,6 +14,12 @@ import {
   type SearchHighlightsByBlock,
 } from '../app/document-search';
 import type { ReaderSessionIntents } from '../app/session';
+import {
+  expandSearchQueryVariants,
+  loadScriptConverters,
+  loadedScriptConverters,
+  type ScriptConverters,
+} from '../core/script-convert';
 
 export interface UseReaderSearchDeps {
   doc: DocumentRecord;
@@ -87,9 +93,35 @@ export function useReaderSearch(deps: UseReaderSearchDeps): ReaderSearch {
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  // 繁簡雙關鍵詞：開啟搜尋時懶載入逐字轉換器（字典 lazy chunk），
+  // 載入前先以原查詢搜、載入後自動以繁／簡兩形式重搜；載入失敗
+  // 降級只搜原查詢，不阻斷搜尋。
+  const [converters, setConverters] = useState<ScriptConverters | null>(() =>
+    loadedScriptConverters(),
+  );
+  useEffect(() => {
+    if (!open || converters) return;
+    let cancelled = false;
+    loadScriptConverters()
+      .then((loaded) => {
+        if (!cancelled) setConverters(loaded);
+      })
+      .catch(() => {
+        // 字典載入失敗：維持原查詢搜尋
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, converters]);
+
   const result = useMemo(
-    () => (open ? searchDocument(doc, debouncedQuery) : EMPTY_RESULT),
-    [open, doc, debouncedQuery],
+    () =>
+      open
+        ? searchDocument(doc, debouncedQuery, {
+            variants: expandSearchQueryVariants(debouncedQuery, converters),
+          })
+        : EMPTY_RESULT,
+    [open, doc, debouncedQuery, converters],
   );
   // 文件重算（AI 整理 commit）可能使命中變少，active 夾限呈現
   const effectiveActiveHitIndex =

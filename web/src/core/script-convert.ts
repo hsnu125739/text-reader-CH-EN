@@ -1,9 +1,13 @@
 /**
  * F2 簡轉繁（使用者 2027-01-02 裁決）：用戶以繁中為主、檔案來源可能
- * 簡中；區塊解析後、上角色前以本機 OpenCC 查表 s2tw 轉換（只轉字形、不轉台灣用詞，
- * 使用者 2027-01-02 裁決：「信息」保持「信息」不轉「資訊」），原文保留
- * 簡體（TextBlock.sourceText）、呈現／朗讀／搜尋用繁體（TextBlock.text），
- * 不用外部服務、聲線不自動切換、搜尋繁簡互通另案。
+ * 簡中；區塊解析後、上角色前以本機 OpenCC 查表轉換。逐字原則
+ * （使用者 2027-01-02 定案）：只逐字轉字形、不逐詞翻譯、不改檔案
+ * 內容——字元表一對一為底，詞表只保留一對多字的消歧條目
+ * （发→發／髮、干→乾／幹／干），其餘詞條丟棄；不轉台灣用詞
+ * （「信息」保持「信息」）。原文保留簡體（TextBlock.sourceText）、
+ * 呈現／朗讀用繁體（TextBlock.text），不用外部服務、聲線不自動
+ * 切換。搜尋繁簡雙關鍵詞由 expandSearchQueryVariants 產生繁／簡
+ * 兩形式一起搜（document-search variants）。
  *
  * 字典懶載入：opencc-js（MIT AND Apache-2.0，字典資料源自 OpenCC，
  * Apache-2.0）cn2t 入口為獨立 lazy chunk（vite manualChunks
@@ -86,24 +90,115 @@ export function detectSimplifiedChinese(
 
 export type S2tConvertFn = (text: string) => string;
 
-let loadedConverter: S2tConvertFn | null = null;
+/** 繁簡雙向逐字轉換器（搜尋雙關鍵詞用） */
+export interface ScriptConverters {
+  s2t: S2tConvertFn;
+  t2s: S2tConvertFn;
+}
+
+type DictEntry = readonly [string, string];
+
+/** OpenCC 字典字串（`src dst|src dst|…`）→ 條目清單 */
+function parseDict(dict: string): DictEntry[] {
+  return dict.split('|').map((entry) => {
+    const [src, dst] = entry.split(' ');
+    return [src, dst] as const;
+  });
+}
 
 /**
- * 懶載入 OpenCC s2tw 轉換器（to: tw 不含台灣用詞詞彙表）（cn2t 入口僅含簡→繁字典）。
- * 成功結果快取共用；失敗清快取可重試（createCachedLoader 語意，
- * 與 pdfjs 載入一致）。僅簡體文件路徑呼叫，繁體文件不觸發下載。
+ * 逐字原則的詞表過濾：只保留「逐字轉換結果異於詞條結果」的消歧
+ * 條目（一對多字靠詞彙上下文選字，如 头发→頭髮、干杯→乾杯）；
+ * 其餘詞條逐字轉換已等價，丟棄以免逐詞改用詞。2027-01-02 量測：
+ * STPhrases 49238 條中保留 9788 條（243 個一對多字）、
+ * TSPhrases 477 條中保留 410 條。
  */
-export const loadS2twConverter: () => Promise<S2tConvertFn> =
+export function filterDisambiguationPhrases(
+  phrases: readonly DictEntry[],
+  charMap: ReadonlyMap<string, string>,
+): DictEntry[] {
+  const charConvert = (text: string): string =>
+    [...text].map((ch) => charMap.get(ch) ?? ch).join('');
+  return phrases.filter(([src, dst]) => charConvert(src) !== dst);
+}
+
+let loadedConverter: S2tConvertFn | null = null;
+let loadedConverters: ScriptConverters | null = null;
+
+/**
+ * 懶載入逐字轉換器（簡→繁＋繁→簡雙向，字典同屬 vendor-opencc
+ * lazy chunk）。簡→繁鏈：[消歧詞表, STCharacters] → [TWVariantsPhrases
+ * （專名異體字保護，identity）, TWVariants（異體字正規化）]；
+ * 繁→簡鏈：[消歧詞表, TSCharacters]。成功結果快取共用；失敗清
+ * 快取可重試（createCachedLoader 語意，與 pdfjs 載入一致）。
+ * 僅簡體文件／搜尋路徑呼叫，繁體文件不觸發下載。
+ */
+export const loadScriptConverters: () => Promise<ScriptConverters> =
   createCachedLoader(async () => {
-    const opencc = await import('opencc-js/cn2t');
-    const convert = opencc.Converter({ from: 'cn', to: 'tw' });
-    loadedConverter = (text: string) => convert(text);
-    return loadedConverter;
+    const [core, stCharacters, stPhrases, twVariantsPhrases, twVariants, tsCharacters, tsPhrases] =
+      await Promise.all([
+        import('opencc-js/core'),
+        import('opencc-js/dict/STCharacters'),
+        import('opencc-js/dict/STPhrases'),
+        import('opencc-js/dict/TWVariantsPhrases'),
+        import('opencc-js/dict/TWVariants'),
+        import('opencc-js/dict/TSCharacters'),
+        import('opencc-js/dict/TSPhrases'),
+      ]);
+    const build = (
+      characters: string,
+      phrases: string,
+      variantChain?: string[],
+    ): S2tConvertFn => {
+      const charEntries = parseDict(characters);
+      const charMap = new Map(charEntries);
+      const disambiguation = filterDisambiguationPhrases(parseDict(phrases), charMap);
+      const groups: Array<readonly (string | readonly DictEntry[])[]> = [
+        [disambiguation, characters],
+      ];
+      if (variantChain) groups.push(variantChain);
+      const convert = core.ConverterFactory(
+        ...(groups as Parameters<typeof core.ConverterFactory>),
+      );
+      return (text: string) => convert(text);
+    };
+    const s2t = build(stCharacters.default, stPhrases.default, [
+      twVariantsPhrases.default,
+      twVariants.default,
+    ]);
+    const t2s = build(tsCharacters.default, tsPhrases.default);
+    loadedConverter = s2t;
+    loadedConverters = { s2t, t2s };
+    return loadedConverters;
   });
 
-/** 已載入的轉換器（同步入口用；未載入回 null，呼叫端降級保留原文） */
+/** 簡→繁逐字轉換器（既有呼叫端相容入口） */
+export async function loadS2twConverter(): Promise<S2tConvertFn> {
+  return (await loadScriptConverters()).s2t;
+}
+
+/** 已載入的簡→繁轉換器（同步入口用；未載入回 null，呼叫端降級保留原文） */
 export function loadedS2twConverter(): S2tConvertFn | null {
   return loadedConverter;
+}
+
+/** 已載入的雙向轉換器（搜尋同步取用；未載入回 null） */
+export function loadedScriptConverters(): ScriptConverters | null {
+  return loadedConverters;
+}
+
+/**
+ * 搜尋查詢繁簡雙關鍵詞：無論使用者搜簡體或繁體，同時產生繁體與
+ * 簡體兩形式（去重、原查詢在前）。轉換器未載入時只回原查詢，
+ * 呼叫端載入後重搜補齊（降級不阻斷搜尋）。
+ */
+export function expandSearchQueryVariants(
+  query: string,
+  converters: ScriptConverters | null,
+): string[] {
+  const trimmed = query.trim();
+  if (!trimmed || !converters) return trimmed ? [trimmed] : [];
+  return [...new Set([trimmed, converters.s2t(trimmed), converters.t2s(trimmed)])];
 }
 
 /** 可轉換區塊的最小形狀（結構型別，core 不依賴持久化區塊型別） */

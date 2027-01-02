@@ -97,6 +97,9 @@ function ensureGeneratedSources(): void {
     'slides-two-column-pdf/source.pdf',
     'bible-outline-number-guard-pdf/source.pdf',
     'bible-verse-label-column-pdf/source.pdf',
+    // 修法 C 合成案例（2027-01-02，幾何同 web/test/pdf-recursive-cut.test.ts）
+    'mixed-layout-multi-band-pdf/source.pdf',
+    'framed-table-pdf/source.pdf',
   ];
   if (needed.every((rel) => existsSync(path.join(CORPUS_ROOT, 'public', rel)))) return;
   execFileSync(process.execPath, [path.join(CORPUS_ROOT, 'tools/generate-synthetic-cases.mjs')], {
