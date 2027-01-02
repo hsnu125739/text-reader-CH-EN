@@ -24,7 +24,7 @@ import {
   toFinalBlock,
   toStructuredBlock,
 } from '../src/domain/block-boundary';
-import { selectAiWindow } from '../src/domain/ai-decisions';
+import { selectAiWindow } from '../src/core/ai-decisions';
 import type { StageRunContext } from '../src/domain/stage';
 import type {
   FinalBlock,
@@ -293,7 +293,7 @@ describe('M5 型別強制（D-S4）與 pipeline 解散（§7.2）', () => {
       'core/sentences.ts',
       'core/pua.ts',
       'domain/stage.ts',
-      'domain/ai-decisions.ts',
+      'core/ai-decisions.ts',
     ];
     // 剝除註解後檢查識別字（註解提及邊界形狀不算流通）
     const codeOf = (rel: string) =>
@@ -304,7 +304,7 @@ describe('M5 型別強制（D-S4）與 pipeline 解散（§7.2）', () => {
       expect(codeOf(rel), rel).not.toMatch(/\bTextBlock\b/);
     }
     // PersistedBlock 僅邊界模組：中間層（ai-decisions 為決策邊界除外）禁用
-    for (const rel of intermediate.filter((r) => r !== 'domain/ai-decisions.ts')) {
+    for (const rel of intermediate.filter((r) => r !== 'core/ai-decisions.ts')) {
       expect(codeOf(rel), rel).not.toMatch(/\bPersistedBlock\b/);
     }
   });

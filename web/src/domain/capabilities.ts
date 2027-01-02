@@ -4,7 +4,7 @@ import type { SourceFormat } from '@reader/shared';
  * FormatCapabilities 宣告（S1 凍結、M2 審計接通、M3 移 domain）：
  * 格式差異的唯一住所，編排層只讀宣告、不寫格式名特判（PDF 封裝內部除外）。
  * 純資料＋型別、零相依（僅 shared SourceFormat），故住 domain——
- * domain/ai-decisions、app/orchestrator、app/enrichment 等消費端不再
+ * core/ai-decisions、app/orchestrator、app/enrichment 等消費端不再
  * 反向 import adapters；adapter 契約（ProbeResult／FormatAdapter）
  * 留 adapters/formats/registry。數值逐格式複刻現況；輸入上限依
  * D-05（50 萬字硬上限／PDF·EPUB 100MB 軟警告）。

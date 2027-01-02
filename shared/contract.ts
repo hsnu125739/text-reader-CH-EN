@@ -23,10 +23,22 @@ export type { ApiError, QuotaStatus };
 /**
  * 契約版本 handshake（S9）：client 帶 X-Contract-Version、server 回同名 header
  * 與 health/auth body 的 contractVersion。不符僅提示、不硬擋（部署窗口容忍，
- * 前後端同批發布仍為原則）。v1 為 S1 凍結形狀（無版本欄位），v2 為 S9。
+ * 前後端同批發布仍為原則）。v1 為 S1 凍結形狀（無版本欄位），v2 為 S9，
+ * v3 為 O1 後端邊界：上游逾時統一 504/UPSTREAM_TIMEOUT、網路錯誤 502、
+ * TTS X-Idempotency-Key 冪等去重、X-Request-Id 回應 header。
  */
-export const CONTRACT_VERSION = 2;
+export const CONTRACT_VERSION = 3;
 export const CONTRACT_VERSION_HEADER = 'X-Contract-Version';
+
+/**
+ * TTS 冪等鍵 header（O1/D-16）：值為前端音訊快取鍵（內容定址雜湊）。
+ * 後端以記憶體短效去重（60 秒 in-flight＋完成重播）防重送重扣；
+ * 未帶此 header 的舊 client 行為不變（每次照常合成）。
+ */
+export const IDEMPOTENCY_KEY_HEADER = 'X-Idempotency-Key';
+
+/** 請求追蹤 header（O1）：server 每請求產生 requestId 並回此 header，與結構化 log 對照 */
+export const REQUEST_ID_HEADER = 'X-Request-Id';
 
 /**
  * 聲線名稱 → tier 權威對照（S9 單一真相，前後端共用）。
@@ -240,6 +252,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
   'URL_BLOCKED',
   'URL_FETCH_FAILED',
   'UPSTREAM_ERROR',
+  'UPSTREAM_TIMEOUT',
   'CONFIG_MISSING',
 ]);
 

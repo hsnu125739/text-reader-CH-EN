@@ -26,8 +26,8 @@ export interface SegmentLoadingPorts {
     aiAssistEnabled: boolean;
     saveSourceLocally: boolean;
   };
-  /** 落盤（tombstone 命中回 false，不復活） */
-  saveDoc: (doc: DocumentRecord) => Promise<boolean>;
+  /** 落盤（O3 updateDoc：回傳實際落盤文件含 merge 結果，tombstone 命中回 null 不復活） */
+  saveDoc: (doc: DocumentRecord) => Promise<DocumentRecord | null>;
   /** commit 至 UI 狀態（不落盤；落盤由 saveDoc 先行，與移出前順序相同） */
   commitDoc: (doc: DocumentRecord) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -109,16 +109,16 @@ export class SegmentLoader {
             parsedChunkDoc.largeImagePages,
           );
           const fromBlockIndex = fresh.blocks.length;
-          const saved = await this.ports.saveDoc(mergedDoc);
-          if (!saved) return; // 已刪除（tombstone）：背景寫入不復活
+          const savedDoc = await this.ports.saveDoc(mergedDoc);
+          if (!savedDoc) return; // 已刪除（tombstone）：背景寫入不復活
           if (signal.aborted) return;
           if (this.ports.getActiveDoc()?.id === targetDocId) {
-            this.ports.commitDoc(mergedDoc);
+            this.ports.commitDoc(savedDoc);
             this.ports.onMissingSource?.(null);
             // 每載入完新 segment，若開啟 AI 且未暫停，自動對新段落續跑一輪 AI 整理
             if (
               this.ports.getSettings().aiAssistEnabled &&
-              !mergedDoc.aiAutoPaused &&
+              !savedDoc.aiAutoPaused &&
               mergedSegment.blocks.length > 0
             ) {
               this.ports.onSegmentLoaded?.(fromBlockIndex);

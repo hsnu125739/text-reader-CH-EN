@@ -81,14 +81,16 @@ function createHarness(opts: HarnessOptions = {}) {
   });
 
   const adapters: PlayerAdapters = {
-    synthesizeTts: async (req, signal) => {
+    synthesizeFn: async (req, signal) => {
       ttsCalls.push({ req, signal });
       return (opts.synthesizeTts ?? defaultSynthesize)(req, signal);
     },
-    getAudio: async (key) => cache.get(key),
-    hasAudio: async (key) => cache.has(key),
-    putAudio: async (entry) => {
+    cacheStore: {
+      get: async (key) => cache.get(key),
+      has: async (key) => cache.has(key),
+      put: async (entry) => {
       cache.set(entry.key, entry);
+      },
     },
     createAudio: () => audio,
     createObjectURL: () => `blob:test-${++urlSeq}`,

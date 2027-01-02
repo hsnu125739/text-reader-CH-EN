@@ -37,7 +37,7 @@ import {
 } from '../src/app/orchestrator';
 import {
   selectBlocksForAiClean,
-} from '../src/domain/ai-decisions';
+} from '../src/core/ai-decisions';
 import {
   reanalyzeDocument,
   recordUserOverride,

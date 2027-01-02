@@ -7,6 +7,7 @@ import {
 import {
   CONTRACT_VERSION,
   CONTRACT_VERSION_HEADER,
+  IDEMPOTENCY_KEY_HEADER,
   isAiCleanResponse,
   isAiClassifyPagesResponse,
   isAiClassifyResponse,
@@ -227,20 +228,90 @@ export async function fetchUrl(url: string, options?: ApiRequestOptions): Promis
   return assertContract(await res.json(), isFetchUrlResponse, 'fetch-url');
 }
 
-export async function synthesizeTts(
+/**
+ * TTS 防重送（O1/D-16）：帶冪等鍵（音訊快取鍵）時，同鍵並發呼叫在
+ * client 邊界共用同一 in-flight 請求（第一道防線），並以
+ * X-Idempotency-Key 讓後端 60 秒窗口去重（第二道，防跨分頁/重送）。
+ * 取消語意與 synthesis 門面一致：單一等待者中止只退出自身，
+ * 最後一位等待者離開才中止底層請求。未帶鍵維持原行為。
+ */
+interface InFlightTts {
+  promise: Promise<TtsResponse>;
+  controller: AbortController;
+  waiters: number;
+}
+
+const ttsInFlight = new Map<string, InFlightTts>();
+
+async function fetchTts(
   req: TtsRequest,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  idempotencyKey: string | undefined,
 ): Promise<TtsResponse> {
   const res = await apiFetch('/api/tts', {
     method: 'POST',
     body: JSON.stringify(req),
     signal,
+    headers: idempotencyKey ? { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey } : undefined,
   });
   const blob = await res.blob();
   const mimeType = res.headers.get('content-type') || 'audio/mpeg';
   const charsCharged = Number(res.headers.get('x-tts-chars-charged') ?? 0);
   const tierRemaining = Number(res.headers.get('x-tts-tier-remaining') ?? 0);
   return { blob, mimeType, charsCharged, tierRemaining };
+}
+
+export async function synthesizeTts(
+  req: TtsRequest,
+  signal?: AbortSignal,
+  idempotencyKey?: string,
+): Promise<TtsResponse> {
+  if (!idempotencyKey) return fetchTts(req, signal, undefined);
+
+  let entry = ttsInFlight.get(idempotencyKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const promise = fetchTts(req, controller.signal, idempotencyKey).finally(() => {
+      if (ttsInFlight.get(idempotencyKey) === entry) ttsInFlight.delete(idempotencyKey);
+    });
+    entry = { promise, controller, waiters: 0 };
+    ttsInFlight.set(idempotencyKey, entry);
+  }
+  const joined = entry;
+  joined.waiters++;
+  return new Promise<TtsResponse>((resolve, reject) => {
+    const leave = () => {
+      joined.waiters--;
+      if (joined.waiters === 0) joined.controller.abort();
+    };
+    const onAbort = () => {
+      leave();
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException('The operation was aborted.', 'AbortError'),
+      );
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    joined.promise.then(
+      (res) => {
+        signal?.removeEventListener('abort', onAbort);
+        joined.waiters--;
+        resolve(res);
+      },
+      (err: unknown) => {
+        signal?.removeEventListener('abort', onAbort);
+        joined.waiters--;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
 }
 
 // Gemini Decisions API free tier TPM 為 50K：以 40K TPM 留 20% 餘裕，跨端點全域序列化 pacing

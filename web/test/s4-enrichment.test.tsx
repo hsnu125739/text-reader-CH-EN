@@ -27,7 +27,7 @@ import {
 import {
   parsePastedText,
 } from '../src/app/orchestrator';
-import { applyAiDecisions, selectAiWindow } from '../src/domain/ai-decisions';
+import { applyAiDecisions, selectAiWindow } from '../src/core/ai-decisions';
 import { useLibrary } from '../src/hooks/useLibrary';
 import { useQuotaVoices } from '../src/hooks/useQuotaVoices';
 import { classifySettingsChange, useSettings } from '../src/hooks/useSettings';

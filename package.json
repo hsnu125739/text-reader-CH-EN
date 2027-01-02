@@ -14,10 +14,12 @@
     "test": "npm run test -w server && npm run test -w web",
     "corpus": "npm run test -w web -- test/corpus/run.test.ts",
     "lint": "eslint .",
-    "coverage:pdf": "npm run coverage:pdf -w web"
+    "coverage:pdf": "npm run coverage:pdf -w web",
+    "e2e": "playwright test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "typescript-eslint": "^8.79.0"

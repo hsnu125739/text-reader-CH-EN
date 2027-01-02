@@ -10,7 +10,7 @@
  * 相依性一律經 input ports 參數注入（§2.3），取消經 StageRunContext。
  * AI 決策型別無 text 欄位（shared/contract），原文不可改寫由型別保證；
  * 漸進語意不變（Q-05：只整理讀到區段、省額度，視窗選取在
- * domain/ai-decisions selectAiWindow）。失敗語意逐字複刻 M4 前行為：
+ * core/ai-decisions selectAiWindow）。失敗語意逐字複刻 M4 前行為：
  * role 失敗 throw 中止整輪、merge／hierarchy 失敗回 error 續行、
  * 每批 commit 落盤、取消靜默（呼叫端判定）。
  */
@@ -41,7 +41,7 @@ import {
   expandAiDecisions,
   selectBlocksForAiHierarchy,
   selectCrossPageMergePairs,
-  type AiWindowPlan } from '../domain/ai-decisions';
+  type AiWindowPlan } from '../core/ai-decisions';
 import {
   stageOutcome,
   type StageOutcome,

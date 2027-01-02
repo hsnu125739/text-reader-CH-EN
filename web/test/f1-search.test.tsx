@@ -184,6 +184,12 @@ function makePorts() {
       document: {
         get: vi.fn(async () => undefined),
         save: vi.fn(async () => true),
+        update: vi.fn(async (d: DocumentRecord) => ({
+          status: 'saved' as const,
+          doc: d,
+          rev: (d.rev ?? 0) + 1,
+          merged: false,
+        })),
         delete: vi.fn(async () => {}),
         isTombstoned: vi.fn(async () => false),
         updateProgress: vi.fn(async () => {}),
@@ -281,7 +287,7 @@ describe('F1 播放器 positionAt（只定位不播放）', () => {
     const progress: Array<[string, number]> = [];
     let urlSeq = 0;
     const adapters: PlayerAdapters = {
-      synthesizeTts: async (req) => {
+      synthesizeFn: async (req) => {
         ttsContents.push(req.content);
         return {
           blob: new Blob([req.content]),
@@ -290,10 +296,12 @@ describe('F1 播放器 positionAt（只定位不播放）', () => {
           tierRemaining: 10_000,
         };
       },
-      getAudio: async (key) => cache.get(key),
-      hasAudio: async (key) => cache.has(key),
-      putAudio: async (entry) => {
+      cacheStore: {
+        get: async (key) => cache.get(key),
+        has: async (key) => cache.has(key),
+        put: async (entry) => {
         cache.set(entry.key, entry);
+        },
       },
       createAudio: () => audio,
       createObjectURL: () => `blob:f1-${++urlSeq}`,

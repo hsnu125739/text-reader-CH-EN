@@ -10,7 +10,7 @@
  *
  * 失敗語意逐字複刻：role 失敗中止整輪、merge 失敗續 hierarchy、
  * hierarchy 失敗保留規則層級；每批 commit 落盤；429 設冷卻。
- * 決策套用在 domain/ai-decisions（純函數、門檻 0.72、無 text 欄位）。
+ * 決策套用在 core/ai-decisions（純函數、門檻 0.72、無 text 欄位）。
  * M5 子管線化（§4.6）：三步＋PUA 內部改呼叫 app/enrich-subpipeline
  * 具名子階段（Clean／Structure 標注子集＋AI 決策套用）；本檔保留
  * 觸發／冷卻／批次排程／通知（深模組不拆），對外入口不變。
@@ -45,7 +45,7 @@ import {
   selectAiWindow,
   selectBlocksForAiHierarchy,
   selectCrossPageMergePairs,
-} from '../domain/ai-decisions';
+} from '../core/ai-decisions';
 import { defaultStageContext } from '../domain/types';
 import type { StageRunContext } from '../domain/stage';
 import { BackgroundTaskRunner } from './background-tasks';

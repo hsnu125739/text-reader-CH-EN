@@ -17,7 +17,7 @@ import {
 import type { DocumentRecord, QuotaStatus } from '@reader/shared';
 import type { PersistedBlock } from '../domain/types';
 import { playerIsPlaying, type PlayerState } from '../core/player';
-import { describeNextAiAction } from '../domain/ai-decisions';
+import { describeNextAiAction } from '../core/ai-decisions';
 import {
   getApplicableReadingOptions,
   getDocOptionContext,

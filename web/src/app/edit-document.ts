@@ -32,7 +32,7 @@ import {
   collectUserCorrections,
   restorePreviousSnapshot,
 } from '../core/reanalyze';
-import { isDefaultSkippedRole, restoreRuleRoles } from '../domain/ai-decisions';
+import { isDefaultSkippedRole, restoreRuleRoles } from '../core/ai-decisions';
 import { defaultStageContext } from '../domain/types';
 import type { MixedLangMode } from '../types/settings';
 

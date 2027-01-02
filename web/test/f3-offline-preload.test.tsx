@@ -122,7 +122,7 @@ interface Harness {
 }
 
 function createHarness(
-  synthesize?: PlayerAdapters['synthesizeTts'],
+  synthesize?: PlayerAdapters['synthesizeFn'],
   settings: Partial<UserSettings> = {},
 ): Harness {
   const audio = new FakeAudio();
@@ -131,7 +131,7 @@ function createHarness(
   const cacheChanges: string[] = [];
   let urlSeq = 0;
   const adapters: PlayerAdapters = {
-    synthesizeTts: async (req, signal) => {
+    synthesizeFn: async (req, signal) => {
       ttsCalls.push({ req, signal });
       if (synthesize) return synthesize(req, signal);
       return {
@@ -141,11 +141,13 @@ function createHarness(
         tierRemaining: 10_000,
       } satisfies TtsResponse;
     },
-    getAudio: async (key) => cache.get(key),
-    hasAudio: async (key) => cache.has(key),
-    putAudio: async (entry) => {
+    cacheStore: {
+      get: async (key) => cache.get(key),
+      has: async (key) => cache.has(key),
+      put: async (entry) => {
       cache.set(entry.key, entry);
       return true;
+      },
     },
     createAudio: () => audio,
     createObjectURL: () => `blob:f3-${++urlSeq}`,
@@ -610,6 +612,12 @@ function makePorts() {
       document: {
         get: vi.fn(async () => undefined),
         save: vi.fn(async () => true),
+        update: vi.fn(async (d: DocumentRecord) => ({
+          status: 'saved' as const,
+          doc: d,
+          rev: (d.rev ?? 0) + 1,
+          merged: false,
+        })),
         delete: vi.fn(async () => {}),
         isTombstoned: vi.fn(async () => false),
         updateProgress: vi.fn(async () => {}),

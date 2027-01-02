@@ -417,6 +417,13 @@ export interface DocumentRecord {
   aiPreviewCache?: Record<string, { role: BlockRole | 'none'; confidence?: number }>;
   createdAt: string;
   updatedAt: string;
+  /**
+   * O3 寫入一致性：文件單調遞增版本號（CAS 樂觀鎖）。每次全文件寫入
+   * （updateDoc 統一入口）於 IDB 同交易檢查 expectedRev 後 +1；
+   * 舊文件／舊備份無此欄位視為 0。進度只寫摘要層、不遞增 rev
+   * （進度權威在摘要錨點，全文件寫入不得覆蓋，見 adapters/db）。
+   */
+  rev?: number;
 }
 
 export interface TierQuotaUsage {
@@ -457,6 +464,7 @@ export type ApiErrorCode =
   | 'URL_BLOCKED'
   | 'URL_FETCH_FAILED'
   | 'UPSTREAM_ERROR'
+  | 'UPSTREAM_TIMEOUT'
   | 'CONFIG_MISSING';
 
 export interface ApiError {

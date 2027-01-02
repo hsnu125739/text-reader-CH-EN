@@ -1,6 +1,11 @@
 // ESLint flat config (S0 toolchain).
 //
 // Layer boundaries enforced here (verified clean when introduced, so `error`):
+//   - O2 分層矩陣＋no-cycle（layering/matrix、layering/no-cycle，
+//     見下方 LAYER_MATRIX / LAYER_EXCEPTIONS）：
+//     components/hooks -> app -> core/parsers -> domain -> shared 單向；
+//     ai-decisions 邏輯在 core（domain 只留型別/驗證）、player 經
+//     ports 注入 synthesizeFn/cacheStore（app/player-assembly 組裝）
 //   - web/src/core/**       must not import react / react-dom / components
 //   - web/src/parsers/**    must not import components / db
 //   - web/src/components/** must not import parsers directly
@@ -26,14 +31,14 @@
 //     reach the reading session only via the app/session facade
 //   - orchestration (app/orchestrator/**, app/import-document,
 //     app/enrichment, app/enrich-subpipeline, app/persist,
-//     domain/ai-decisions) must not branch on format names (M2 DoD):
+//     core/ai-decisions) must not branch on format names (M2 DoD):
 //     format differences live in capabilities declarations +
 //     Probe/Extract adapters only
 //   - intermediate layer must not reference the persisted block type
 //     (TextBlock/PersistedBlock, M5 D-S4): stage circulation is
 //     Raw -> Cleaned -> Structured -> Final; the persisted shape is
 //     visible only in boundary modules (domain/block-boundary,
-//     core/rebuild, domain/ai-decisions, app/edit-document,
+//     core/rebuild, core/ai-decisions, app/edit-document,
 //     core/reanalyze, components, App) and parser internals
 //     (Extract-internal shape, design §4.1 parser internals unchanged)
 //   - repository internals (adapters/db/repository) are not importable
@@ -221,6 +226,249 @@ const pdfLayerBlocks = pdfLayers.map((layer, level) => {
   };
 });
 
+// ---------------------------------------------------------------------------
+// O2 分層矩陣（layering/matrix）＋循環強制（layering/no-cycle）。
+//
+// 依賴方向單向：components/hooks -> app -> core/parsers -> domain -> shared
+// （types 為 domain 之上型別層；adapters/api 為基礎設施，只准
+// app/hooks/components/root 組裝使用，core/parsers/domain 不得直依）。
+// 每層明示「禁用層」；未列即允許。既有反向邊不默默放行，逐檔列入
+// LAYER_EXCEPTIONS（附理由），新增反向依賴一律 error。
+// no-cycle：以值依賴（value import/export、dynamic import）建圖，
+// type-only 邊編譯期消失不計（domain/types 與 block-boundary 的
+// core 型別引用即屬此類，見例外清單）；SCC>1 或自引用即 error。
+// 本地 plugin 而非 eslint-plugin-import：零新增依賴、矩陣與例外
+// 直接以資料表呈現於本檔，審查一目了然。
+// ---------------------------------------------------------------------------
+import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WEB_SRC = resolve(dirname(fileURLToPath(import.meta.url)), 'web/src');
+
+const LAYER_MATRIX = {
+  // UI 層：經 app/core/domain/api/types；parsers 與 adapters 不直引
+  // （hooks 為組裝點，得用 adapters/db facade，components 不得）。
+  components: ['parsers', 'adapters'],
+  hooks: ['parsers', 'components'],
+  // 應用層：編排 core/parsers/adapters/api/domain；不回頭依 UI。
+  app: ['components', 'hooks'],
+  // 引擎層：只依 domain/types/shared；app/UI/基礎設施一律注入或例外明示。
+  core: ['app', 'components', 'hooks', 'adapters', 'api', 'parsers'],
+  parsers: ['app', 'components', 'hooks', 'adapters', 'api'],
+  // 基礎設施層：依 core/parsers/domain/types/shared；不依 app/UI/api。
+  adapters: ['app', 'components', 'hooks', 'api'],
+  api: ['app', 'components', 'hooks', 'core', 'parsers', 'adapters', 'domain', 'types'],
+  // domain：純型別/驗證/規則，只依 shared（types 在其上，不得回依）。
+  domain: ['app', 'components', 'hooks', 'core', 'parsers', 'adapters', 'api', 'types'],
+  types: ['app', 'components', 'hooks', 'core', 'parsers', 'adapters', 'api'],
+  styles: ['app', 'components', 'hooks', 'core', 'parsers', 'adapters', 'api', 'domain', 'types'],
+  // root（App/main）為 composition root，不受矩陣限制（門面規則仍適用）。
+  root: [],
+};
+
+// 殘餘例外清單（O2）：每筆 = 單檔 + 允許的反向層 + 理由。
+// 縮減方向寫在理由末；新例外須比照明示，不得擴大為整層放行。
+const LAYER_EXCEPTIONS = [
+  {
+    file: 'domain/block-boundary.ts',
+    allow: ['core'],
+    reason: 'type-only 引用 core/structure 的 WebParseResult/BlockLayoutHint（Extract 邊界形狀）；型別下沉 domain 後可移除',
+  },
+  {
+    file: 'domain/types.ts',
+    allow: ['core'],
+    reason: 'type-only re-export BlockLayoutHint（core/structure/numbering）；型別下沉 domain 後可移除',
+  },
+  {
+    file: 'core/rebuild.ts',
+    allow: ['app'],
+    reason: 'app/notices 的 NoticeSink/emitDegradationNotices（降級提示映射）；notices 下沉 domain 後可移除',
+  },
+  {
+    file: 'core/reanalyze.ts',
+    allow: ['app'],
+    reason: 'app/orchestrator 解析入口與 app/notices 型別（重新分析複用匯入管線）；解析入口注入化後可移除',
+  },
+  {
+    file: 'core/staged-loader.ts',
+    allow: ['app', 'adapters'],
+    reason: 'adapters/db sourceStore 與 app/input-boundary 配額檢查（分段載入落盤）；store/配額注入化後可移除',
+  },
+  {
+    file: 'adapters/formats/pdf.ts',
+    allow: ['app'],
+    reason: 'app/classification 分類服務與 app/input-boundary 軟警告（PDF 複合階段 callback）；分類注入化後可移除',
+  },
+  {
+    file: 'adapters/formats/non-pdf.ts',
+    allow: ['app'],
+    reason: 'app/input-boundary 輸入邊界檢查（格式 adapter 執行宣告）；input-boundary 下沉 domain 後可移除',
+  },
+];
+
+function layerOfFile(filename) {
+  const rel = relative(WEB_SRC, filename);
+  if (rel.startsWith('..')) return null;
+  const parts = rel.split(sep);
+  return parts.length === 1 ? 'root' : parts[0];
+}
+
+function layerOfSpecifier(filename, spec) {
+  if (spec === '@reader/shared' || spec.startsWith('@reader/shared/')) return 'shared';
+  if (!spec.startsWith('.')) return null; // react/pdfjs 等外部套件不受矩陣管
+  const target = resolve(dirname(filename), spec);
+  const rel = relative(WEB_SRC, target);
+  if (rel.startsWith('..')) return null;
+  const parts = rel.split(sep);
+  return parts.length === 1 ? 'root' : parts[0];
+}
+
+const layeringPlugin = {
+  rules: {
+    matrix: {
+      meta: { type: 'problem', schema: [] },
+      create(context) {
+        const filename = context.filename;
+        const fromLayer = layerOfFile(filename);
+        if (!fromLayer || !(fromLayer in LAYER_MATRIX)) return {};
+        const relFile = relative(WEB_SRC, filename).split(sep).join('/');
+        const exception = LAYER_EXCEPTIONS.find((e) => e.file === relFile);
+        const banned = LAYER_MATRIX[fromLayer].filter(
+          (layer) => !exception?.allow.includes(layer),
+        );
+        const check = (node, spec) => {
+          const toLayer = layerOfSpecifier(filename, spec);
+          if (toLayer && banned.includes(toLayer)) {
+            context.report({
+              node,
+              message:
+                `layering matrix (O2): ${fromLayer}/ must not import ${toLayer}/ ` +
+                `('${spec}'). Direction is components/hooks -> app -> core/parsers -> domain -> shared; ` +
+                'inject via ports or add a named exception with reason in eslint.config.mjs.',
+            });
+          }
+        };
+        return {
+          ImportDeclaration(node) {
+            check(node, node.source.value);
+          },
+          ExportNamedDeclaration(node) {
+            if (node.source) check(node, node.source.value);
+          },
+          ExportAllDeclaration(node) {
+            check(node, node.source.value);
+          },
+          ImportExpression(node) {
+            if (node.source.type === 'Literal') check(node, node.source.value);
+          },
+        };
+      },
+    },
+    'no-cycle': {
+      meta: { type: 'problem', schema: [] },
+      create(context) {
+        const filename = resolve(context.filename);
+        const cycle = cycleMembers().get(filename);
+        if (!cycle) return {};
+        return {
+          Program(node) {
+            context.report({
+              node,
+              message:
+                `import/no-cycle (O2): value-dependency cycle involving ` +
+                `${cycle.map((f) => relative(WEB_SRC, f).split(sep).join('/')).join(' -> ')}. ` +
+                'Break the cycle (extract shared types/logic downward or inject via ports).',
+            });
+          },
+        };
+      },
+    },
+  },
+};
+
+// --- no-cycle 圖建構（每 lint 程序只建一次） ---
+let cycleCache = null;
+function cycleMembers() {
+  if (cycleCache) return cycleCache;
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.tsx?$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(WEB_SRC);
+  const fileSet = new Set(files);
+  const resolveTarget = (fromFile, spec) => {
+    if (!spec.startsWith('.')) return null;
+    const base = resolve(dirname(fromFile), spec);
+    for (const cand of [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')]) {
+      if (fileSet.has(cand)) return cand;
+    }
+    return existsSync(base) && fileSet.has(base) ? base : null;
+  };
+  const graph = new Map(files.map((f) => [f, []]));
+  for (const file of files) {
+    const code = readFileSync(file, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    // import/export ... from 'spec' 與 dynamic import('spec')；
+    // type-only（import type / export type / 全 type specifiers）不計。
+    const re = /\b(import|export)\s+(type\s+)?(?:\{([^}]*)\}|[^'";]*?)\s*from\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    for (const m of code.matchAll(re)) {
+      const spec = m[4] ?? m[5];
+      if (!spec) continue;
+      if (m[2]) continue; // import type / export type
+      if (m[3] !== undefined) {
+        const specs = m[3].split(',').map((s) => s.trim()).filter(Boolean);
+        if (specs.length > 0 && specs.every((s) => s.startsWith('type '))) continue;
+      }
+      const target = resolveTarget(file, spec);
+      if (target) graph.get(file).push(target);
+    }
+  }
+  // Tarjan SCC
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const members = new Map();
+  let counter = 0;
+  const strongconnect = (v) => {
+    index.set(v, counter);
+    low.set(v, counter);
+    counter++;
+    stack.push(v);
+    onStack.add(v);
+    for (const w of graph.get(v)) {
+      if (!index.has(w)) {
+        strongconnect(w);
+        low.set(v, Math.min(low.get(v), low.get(w)));
+      } else if (onStack.has(w)) {
+        low.set(v, Math.min(low.get(v), index.get(w)));
+      }
+    }
+    if (low.get(v) === index.get(v)) {
+      const scc = [];
+      let w;
+      do {
+        w = stack.pop();
+        onStack.delete(w);
+        scc.push(w);
+      } while (w !== v);
+      if (scc.length > 1 || graph.get(v).includes(v)) {
+        for (const member of scc) members.set(member, scc);
+      }
+    }
+  };
+  for (const file of files) if (!index.has(file)) strongconnect(file);
+  cycleCache = members;
+  return members;
+}
+
+
 export default tseslint.config(
   {
     ignores: ['**/node_modules/**', '**/dist/**', 'corpus/**'],
@@ -246,6 +494,16 @@ export default tseslint.config(
           destructuredArrayIgnorePattern: '^_',
         },
       ],
+    },
+  },
+  {
+    // O2：分層依賴矩陣＋import/no-cycle 強制（見上方 LAYER_MATRIX /
+    // LAYER_EXCEPTIONS；例外逐檔明示附理由，新增反向邊一律 error）。
+    files: ['web/src/**/*.{ts,tsx}'],
+    plugins: { layering: layeringPlugin },
+    rules: {
+      'layering/matrix': 'error',
+      'layering/no-cycle': 'error',
     },
   },
   {
@@ -449,7 +707,7 @@ export default tseslint.config(
     // M3 DoD：Clean 內部化——app/hooks/adapters 只准經 core/clean 門面
     // （runCleanSteps），不得直 import 謂詞/步驟小模組；謂詞合法消費者
     // 為 parsers（Extract 預清理）、core/sentences（Finalize）、
-    // domain/ai-decisions（Enrich）、core/rule-registry（規則引擎）。
+    // core/ai-decisions（Enrich）、core/rule-registry（規則引擎）。
     files: [
       'web/src/app/**/*.{ts,tsx}',
       'web/src/hooks/**/*.{ts,tsx}',
@@ -507,7 +765,7 @@ export default tseslint.config(
       'web/src/app/enrichment.ts',
       'web/src/app/persist.ts',
       'web/src/app/enrich-subpipeline.ts',
-      'web/src/domain/ai-decisions.ts',
+      'web/src/core/ai-decisions.ts',
     ],
     rules: {
       'no-restricted-syntax': [
@@ -614,9 +872,9 @@ export default tseslint.config(
     },
   },
   {
-    // M5：ai-decisions 為 Enrich 決策邊界（PersistedBlock 可見），
+    // M5/O2：ai-decisions（domain 型別＋core 邏輯）為 Enrich 決策邊界（PersistedBlock 可見），
     // 但同樣禁用 shared 原名，邊界形狀一律以 PersistedBlock 明示。
-    files: ['web/src/domain/ai-decisions.ts'],
+    files: ['web/src/domain/ai-decisions.ts', 'web/src/core/ai-decisions.ts'],
     rules: {
       'no-restricted-syntax': [
         'error',

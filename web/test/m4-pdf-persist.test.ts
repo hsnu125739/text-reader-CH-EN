@@ -224,9 +224,9 @@ function fakeStore(overrides: Partial<PersistStore> = {}): PersistStore & {
   const calls: string[] = [];
   return {
     calls,
-    saveDocument: vi.fn(async () => {
+    saveDocument: vi.fn(async (doc: DocumentRecord) => {
       calls.push('saveDocument');
-      return true;
+      return { ...doc, rev: (doc.rev ?? 0) + 1 };
     }),
     saveSource: vi.fn(async () => {
       calls.push('saveSource');
@@ -364,6 +364,7 @@ describe('M4 Persist 階段＋repository 門面', () => {
       'isTombstoned',
       'listSummaries',
       'save',
+      'update',
       'updateProgress',
     ]);
     for (const flat of ['saveDocument', 'getDocument', 'saveSource', 'listSummaries']) {

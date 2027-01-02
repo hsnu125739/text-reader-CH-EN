@@ -30,7 +30,7 @@ import {
  * Persist 階段（主流程階段契約設計 §三 #8／§4.7／§7.1，M4 落地）：
  * 匯入完成後的儲存編排自 App.handleImportComplete 下沉至此——
  * 原始檔保存（配額檢查＋持久儲存請求）→ 文件兩層單一交易寫入
- * （repository 門面 documentStore.save，摘要衍生同交易）→ 範本學習。
+ * （repository 門面 documentStore.update 統一入口，CAS rev＋摘要衍生同交易）→ 範本學習。
  * App 只轉發意圖並接收結果做 UI 狀態同步（commit／upsert／統計刷新），
  * 不再持有儲存順序與降級語意。
  *
@@ -49,7 +49,8 @@ import {
 
 /** Persist 儲存窄 port（§2.3）：只含本階段用到的操作 */
 export interface PersistStore {
-  saveDocument(doc: DocumentRecord): Promise<boolean>;
+  /** O3 updateDoc 統一入口：回傳實際落盤文件（含新 rev），已刪除回 null */
+  saveDocument(doc: DocumentRecord): Promise<DocumentRecord | null>;
   saveSource(record: SourceBlobRecord): Promise<boolean>;
   requestPersistentStorage(): Promise<boolean>;
   saveTemplate(record: TemplateFingerprintRecord): Promise<void>;
@@ -57,7 +58,10 @@ export interface PersistStore {
 
 /** 預設 port：repository 門面分組組裝（§7.1） */
 export const defaultPersistStore: PersistStore = {
-  saveDocument: documentStore.save,
+  saveDocument: async (doc) => {
+    const result = await documentStore.update(doc, { origin: 'system' });
+    return result.status === 'saved' ? result.doc : null;
+  },
   saveSource: sourceStore.save,
   requestPersistentStorage: sourceStore.requestPersistent,
   saveTemplate: templateStore.save,
@@ -126,7 +130,9 @@ export function createPersistStage(
 
       let saved = false;
       try {
-        saved = await store.saveDocument(record);
+        const savedDoc = await store.saveDocument(record);
+        saved = savedDoc !== null;
+        if (savedDoc) record = savedDoc;
       } catch (err) {
         console.error('[storage] 儲存失敗原始錯誤：', err);
         degradations.push(storageDegradation(err));
