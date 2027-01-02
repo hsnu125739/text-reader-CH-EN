@@ -21,8 +21,11 @@ import {
 } from '../src/core/features';
 import {
   applyRulesForCategory,
+  applyRulesWithContext,
   ensureBibleHeadingSpaces,
 } from '../src/core/rule-registry';
+import { buildSentencesFromBlocks } from '../src/core/sentences';
+import { degradationToNotice } from '../src/app/notices';
 import { analyzeDocumentStructure } from '../src/core/structure/hierarchy';
 import { buildSpeakingPayload, prepareSentenceSpeech } from '../src/core/speech/prepare';
 
@@ -59,13 +62,13 @@ describe('除噪與規則（cleaner / rule-registry / bible）', () => {
   it('通用規則 vs 互斥類別專屬規則彼此隔離不誤傷', () => {
     const blocks = [
       { id: 'b-1', order: 0, role: 'body' as const, ruleRole: 'body' as const, text: '---', skipped: false },
-      { id: 'b-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: 'G D Em Bm', skipped: false },
+      { id: 'b-2', order: 1, role: 'body' as const, ruleRole: 'body' as const, text: '1=G 4/4', skipped: false },
       { id: 'b-3', order: 2, role: 'body' as const, ruleRole: 'body' as const, text: '神 渴 望', skipped: false },
       { id: 'b-4', order: 3, role: 'body' as const, ruleRole: 'body' as const, text: 'doi:10.1234/abc.2026', skipped: false },
       { id: 'b-5', order: 4, role: 'body' as const, ruleRole: 'body' as const, text: '• 第一項重點', skipped: false },
     ];
 
-    // prose：僅通用規則，只有裝飾分隔線被跳過，其他保留原樣
+    // prose：僅通用規則，只有裝飾分隔線被跳過，調號／簡譜與其他專屬規則保留原樣
     const proseOut = applyRulesForCategory(blocks, 'prose');
     expect(proseOut[0].skipped).toBe(true);
     expect(proseOut[1].skipped).toBe(false);
@@ -73,21 +76,21 @@ describe('除噪與規則（cleaner / rule-registry / bible）', () => {
     expect(proseOut[3].skipped).toBe(false);
     expect(proseOut[4].text).toBe('• 第一項重點');
 
-    // sheet_music：濾和弦 + 壓縮中文字間空白，不動 academic / slides
+    // sheet_music：濾調號／簡譜 + 壓縮中文字間空白，不動 academic / slides
     const musicOut = applyRulesForCategory(blocks, 'sheet_music');
     expect(musicOut[1].skipped).toBe(true);
     expect(musicOut[2].text).toBe('神渴望');
     expect(musicOut[3].skipped).toBe(false);
     expect(musicOut[4].text).toBe('• 第一項重點');
 
-    // academic：濾 DOI，不動和弦 / 中文字間空白 / bullet
+    // academic：濾 DOI，不動調號 / 中文字間空白 / bullet
     expect(isAcademicMetadataNoise('doi:10.1234/abc.2026')).toBe(true);
     const acadOut = applyRulesForCategory(blocks, 'academic');
     expect(acadOut[1].skipped).toBe(false);
     expect(acadOut[2].text).toBe('神 渴 望');
     expect(acadOut[3].skipped).toBe(true);
 
-    // slides：清除行首孤立符號，不動和弦 / DOI
+    // slides：清除行首孤立符號，不動調號 / DOI
     const slidesOut = applyRulesForCategory(blocks, 'slides');
     expect(slidesOut[1].skipped).toBe(false);
     expect(slidesOut[3].skipped).toBe(false);
@@ -339,5 +342,170 @@ describe('除噪與規則（cleaner / rule-registry / bible）', () => {
         'prose'
       )
     ).toContain('bible_refs');
+  });
+
+  it('F 類 P1：prose 夾頁詩歌兩層和弦濾噪（Tier 1＋Tier 2 同頁／±12 區塊窗），產出 0 句 en', () => {
+    const mk = (id: string, order: number, text: string, pageNumber?: number) => ({
+      id,
+      order,
+      role: 'body' as const,
+      ruleRole: 'body' as const,
+      text,
+      skipped: false,
+      ...(pageNumber !== undefined ? { pageNumber } : {}),
+    });
+
+    // 模擬職事文摘 prose 書冊中的夾頁詩歌：無小節線／無調號，修飾和弦與 C G F 同頁交錯
+    const paged = applyRulesForCategory(
+      [
+        mk('p10-1', 0, '第十頁一般信息文章段落。', 10),
+        mk('p11-1', 1, 'G D Em Bm', 11),
+        mk('p11-2', 2, '神渴望進人裏，與人調和為一。', 11),
+        mk('p11-3', 3, 'C G F', 11),
+        mk('p11-4', 4, '永遠不分離。', 11),
+        mk('p11-5', 5, 'Dm C G', 11),
+        mk('p11-6', 6, 'D7', 11),
+        mk('p11-alpha', 7, 'A B C', 11), // 連續字母序列即使在詩歌頁仍排除
+        // 第 12 頁：每行僅 1 個修飾和弦，但同頁 >=2 行修飾和弦 → 啟動 Tier 2 抓 C G F
+        mk('p12-1', 8, 'Dm C G', 12),
+        mk('p12-2', 9, '另一首副歌歌詞。', 12),
+        mk('p12-3', 10, 'Am F C', 12),
+        mk('p12-4', 11, 'C G F', 12),
+        // 第 13 頁：純正文頁無音樂證據，孤立純三和弦不誤殺
+        mk('p13-1', 12, '第十三頁正文說明。', 13),
+        mk('p13-2', 13, 'C G F', 13),
+      ],
+      'prose',
+    );
+    const byId = new Map(paged.map((b) => [b.id, b]));
+    expect(byId.get('p10-1')?.skipped).toBe(false);
+    expect(byId.get('p11-1')?.skipped).toBe(true);
+    expect(byId.get('p11-2')?.skipped).toBe(false);
+    expect(byId.get('p11-3')?.skipped).toBe(true);
+    expect(byId.get('p11-4')?.skipped).toBe(false);
+    expect(byId.get('p11-5')?.skipped).toBe(true);
+    expect(byId.get('p11-6')?.skipped).toBe(true);
+    expect(byId.get('p11-alpha')?.skipped).toBe(false);
+    expect(byId.get('p12-1')?.skipped).toBe(true);
+    expect(byId.get('p12-2')?.skipped).toBe(false);
+    expect(byId.get('p12-3')?.skipped).toBe(true);
+    expect(byId.get('p12-4')?.skipped).toBe(true);
+    expect(byId.get('p13-2')?.skipped).toBe(false);
+
+    // 第 11–12 頁經句切後 0 句 en，且歌詞完整保留
+    const { sentences: hymnSentences } = buildSentencesFromBlocks(
+      paged.filter((b) => (b.pageNumber === 11 || b.pageNumber === 12) && b.id !== 'p11-alpha'),
+      'zh',
+      'auto_per_sentence',
+    );
+    expect(hymnSentences.filter((s) => s.lang === 'en')).toHaveLength(0);
+    expect(hymnSentences.map((s) => s.text).join('')).toContain('神渴望進人裏');
+    expect(hymnSentences.map((s) => s.text).join('')).toContain('另一首副歌歌詞');
+
+    // 無頁碼時使用 ±12 區塊視窗：距離 <=12 抓到、距離 >12 不誤殺
+    const unpagedInput = [
+      mk('u-tier1', 0, 'G D Em Bm'),
+      mk('u-near', 1, 'C G F'),
+      ...Array.from({ length: 14 }, (_, i) => mk(`u-pad-${i}`, i + 2, `一般正文第 ${i + 1} 段。`)),
+      mk('u-far', 16, 'C G F'),
+    ];
+    const unpaged = applyRulesForCategory(unpagedInput, 'prose');
+    expect(unpaged.find((b) => b.id === 'u-tier1')?.skipped).toBe(true);
+    expect(unpaged.find((b) => b.id === 'u-near')?.skipped).toBe(true);
+    expect(unpaged.find((b) => b.id === 'u-far')?.skipped).toBe(false);
+  });
+
+  it('F 類 P1 負例護欄：紙張／維生素／功能鍵／峰會／基因序列／選項／數字行／英文短句全不誤殺', () => {
+    const negatives = [
+      'A4 B5',
+      'A3 A4 B4 B5',
+      'B12 D3 E2',
+      'F1 F2 F3',
+      'G7 G20',
+      'G A C T',
+      'A C G T',
+      'A B C',
+      'A B C D',
+      'C D E',
+      '1 - 2',
+      '(3) / (4)',
+      '| 5 1 1 | 2. 2 1 |',
+      '1=G 4/4',
+      'G 大調 3/4',
+      'A big dog',
+      'Am I right?',
+      'AM FM',
+      'Am',
+    ];
+    const blocks = negatives.map((text, i) => ({
+      id: `neg-${i}`,
+      order: i,
+      role: 'body' as const,
+      ruleRole: 'body' as const,
+      text,
+      skipped: false,
+      pageNumber: i + 1,
+    }));
+    const out = applyRulesForCategory(blocks, 'prose');
+    for (const b of out) {
+      expect(b.skipped, `誤殺負例：${b.text}`).toBe(false);
+    }
+  });
+
+  it('F 類 P2：編碼亂碼（U+FFFD／控制字元／多套罕見 script 混雜）降 noise 並發非阻斷提示，不誤殺正當多語與 PUA', () => {
+    const mk = (id: string, order: number, text: string, role: 'heading' | 'body' = 'heading') => ({
+      id,
+      order,
+      role,
+      ruleRole: role,
+      text,
+      skipped: false,
+    });
+
+    const garbledInputs = [
+      mk('g-fffd', 0, '標題\uFFFD\uFFFD\uFFFD'),
+      mk('g-ctrl', 1, '\u0007\u0008\u001b\u001f'),
+      mk('g-soup', 2, '第1章 Жشथก'),
+      mk('g-mix', 3, '\uFFFDЖش'),
+    ];
+    const safeInputs = [
+      mk('s-greek', 4, '神學詞彙：λόγος 與 ἀγάπη'),
+      mk('s-hebrew', 5, '希伯來文平安：שָׁלוֹם'),
+      mk('s-kana', 6, '日文假名：ひらがな與カタカナ'),
+      mk('s-hangul', 7, '韓文標題：한글 제목'),
+      mk('s-latin-accent', 8, 'Café Über Émile naïve résumé'),
+      mk('s-bopomofo', 9, '注音標示：ㄅㄆㄇㄈ'),
+      mk('s-math', 10, '公式 α + β = Σ'),
+      mk('s-cyrillic-only', 11, 'Привет мир'),
+      mk('s-arabic-only', 12, 'مرحبا بالعالم'),
+      mk('s-pua', 13, '含造字\uE000\uE001須保留走 PUA 流程'),
+      mk('s-single-fffd', 14, '這是一段很長的可讀正文，中間僅偶發一個\uFFFD字元，不應整段被標記略過。', 'body'),
+      mk('s-linguistics', 15, '例如俄文 Д 與阿拉伯文 ب 的發音差異說明。', 'body'),
+    ];
+
+    const res = applyRulesWithContext([...garbledInputs, ...safeInputs], {
+      category: 'prose',
+      features: [],
+    });
+    const byId = new Map(res.blocks.map((b) => [b.id, b]));
+
+    for (const g of garbledInputs) {
+      expect(byId.get(g.id)?.role, g.id).toBe('noise');
+      expect(byId.get(g.id)?.skipped, g.id).toBe(true);
+    }
+    for (const s of safeInputs) {
+      expect(byId.get(s.id)?.skipped, `誤殺正當內容：${s.text}`).toBe(false);
+    }
+
+    // 非阻斷提示通過 notices.ts 可見化通道
+    const garbledDeg = res.degradations.find((d) => d.code === 'GARBLED_TEXT_SKIPPED');
+    expect(garbledDeg).toBeDefined();
+    expect(garbledDeg?.message).toContain('4');
+    const notice = degradationToNotice(garbledDeg!);
+    expect(notice).toEqual({
+      kind: 'rule',
+      code: 'GARBLED_TEXT_SKIPPED',
+      message: garbledDeg!.message,
+    });
   });
 });

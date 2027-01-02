@@ -22,9 +22,29 @@ const TOC_LEADER_RE =
 const TOC_TAB_ENTRY_RE =
   /^[^\t]*[^\s\t。！？!?；;，,、：:]\t(?:\d{1,5}|[一二三四五六七八九十百零○〇]{1,5})(?:[ \t]*頁)?$/;
 
-/** 單一標準和弦記號（G、Em、G7、D/F#、Cmaj7 等） */
-const CHORD_TOKEN_RE =
-  /^[A-G](?:#|b|♯|♭)?(?:m|maj|min|dim|aug|sus|add)?\d*(?:\/[A-G](?:#|b|♯|♭)?)?$/;
+/** 合法樂理和弦延伸數字（6/7/9/11/13/6/9），排除紙張 A4/B5、功能鍵 F1/F2、維生素 B12/D3、G20 */
+const CHORD_EXT_NUM = '(?:6\\/9|6|7|9|11|13)';
+const CHORD_ALT = '(?:[#b♯♭](?:5|9|11|13))?';
+const CHORD_MODIFIER =
+  `(?:(?:m|maj|min|dim|aug)(?:${CHORD_EXT_NUM})?${CHORD_ALT}` +
+  `|M${CHORD_EXT_NUM}${CHORD_ALT}` +
+  `|sus(?:2|4)?` +
+  `|add(?:2|4|6|9|11|13)` +
+  `|${CHORD_EXT_NUM}${CHORD_ALT})`;
+const CHORD_ROOT = '[A-G](?:#|b|♯|♭)?';
+const CHORD_SLASH = '\\/[A-G](?:#|b|♯|♭)?';
+
+/** 單一標準和弦記號（G、Em、G7、D/F#、Cmaj7、Dsus4、Cadd9 等，限定合法樂理延伸數字） */
+export const CHORD_TOKEN_RE = new RegExp(
+  `^${CHORD_ROOT}(?:${CHORD_MODIFIER})?(?:${CHORD_SLASH})?$`,
+);
+
+/** 無歧義修飾和弦（含升降記號、合法品質詞、合法樂理延伸數字或轉位斜線低音；不含純單字母三和弦） */
+export const MODIFIED_CHORD_RE = new RegExp(
+  `^(?:[A-G][#b♯♭](?:${CHORD_MODIFIER})?(?:${CHORD_SLASH})?` +
+  `|[A-G]${CHORD_MODIFIER}(?:${CHORD_SLASH})?` +
+  `|[A-G]${CHORD_SLASH})$`,
+);
 
 /** 調號／拍號行（例如 G 大調 3/4、1=G 4/4、Key: C） */
 const KEY_SIG_RE =
@@ -391,4 +411,148 @@ export function collapseRepeatedPunctuation(text: string): string {
  */
 export function isEmptyHeadingText(text: string): boolean {
   return !/[\p{L}\p{N}\uE000-\uF8FF]/u.test(text);
+}
+
+/** 連續遞增單字母序列（如 A B、A B C、A B C D、C D E），排除於純三和弦脈絡之外 */
+function isAlphabeticalLetterSequence(tokens: readonly string[]): boolean {
+  if (tokens.length < 2) return false;
+  for (const t of tokens) {
+    if (!/^[A-G]$/.test(t)) return false;
+  }
+  for (let i = 1; i < tokens.length; i++) {
+    if (tokens[i].charCodeAt(0) !== tokens[i - 1].charCodeAt(0) + 1) return false;
+  }
+  return true;
+}
+
+/**
+ * 剖析純和弦行候選（common 兩層和弦規則共用）：
+ * 非空且所有空白分隔 token 皆符合收緊後的 CHORD_TOKEN_RE 才回傳統計，否則 null。
+ */
+export function parseChordLineTokens(text: string): {
+  tokenCount: number;
+  modifiedCount: number;
+  isAlphaSeq: boolean;
+  firstToken: string;
+} | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || !tokens.every((t) => CHORD_TOKEN_RE.test(t))) return null;
+  const modifiedCount = tokens.filter((t) => MODIFIED_CHORD_RE.test(t)).length;
+  return {
+    tokenCount: tokens.length,
+    modifiedCount,
+    isAlphaSeq: modifiedCount === 0 && isAlphabeticalLetterSequence(tokens),
+    firstToken: tokens[0],
+  };
+}
+
+/** 調號／拍號行判定（供 common.chord-noise Tier 2 脈絡證據使用，不自行標 noise） */
+export function isKeySignatureLine(text: string): boolean {
+  const trimmed = text.trim();
+  return Boolean(trimmed) && KEY_SIG_RE.test(trimmed);
+}
+
+const LETTER_RE = /\p{Letter}/u;
+/** 正當常見語言書寫系統白名單（絕不判為編碼亂碼） */
+const WHITELIST_LETTER_RE =
+  /[\p{Script=Han}\p{Script=Bopomofo}\p{Script=Latin}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+/** 主要非白名單書寫系統分組（同語系跨區段視為同一套 script，不誤殺單語原文） */
+const RARE_SCRIPT_GROUPS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['Cyrillic', /\p{Script=Cyrillic}/u],
+  ['Arabic', /\p{Script=Arabic}/u],
+  ['Devanagari', /\p{Script=Devanagari}/u],
+  ['Thai', /\p{Script=Thai}/u],
+  ['Tibetan', /\p{Script=Tibetan}/u],
+  ['Georgian', /\p{Script=Georgian}/u],
+  ['Armenian', /\p{Script=Armenian}/u],
+  ['Ethiopic', /\p{Script=Ethiopic}/u],
+  ['Myanmar', /\p{Script=Myanmar}/u],
+  ['Khmer', /\p{Script=Khmer}/u],
+  ['Bengali', /\p{Script=Bengali}/u],
+  ['Tamil', /\p{Script=Tamil}/u],
+  ['Telugu', /\p{Script=Telugu}/u],
+  ['Kannada', /\p{Script=Kannada}/u],
+  ['Malayalam', /\p{Script=Malayalam}/u],
+  ['Gujarati', /\p{Script=Gujarati}/u],
+  ['Gurmukhi', /\p{Script=Gurmukhi}/u],
+  ['Sinhala', /\p{Script=Sinhala}/u],
+  ['Lao', /\p{Script=Lao}/u],
+  ['Syriac', /\p{Script=Syriac}/u],
+  ['Coptic', /\p{Script=Coptic}/u],
+  ['Cherokee', /\p{Script=Cherokee}/u],
+  ['Runic', /\p{Script=Runic}/u],
+  ['Mongolian', /\p{Script=Mongolian}/u],
+  ['Canadian_Aboriginal', /\p{Script=Canadian_Aboriginal}/u],
+];
+
+function classifyRareScript(ch: string, cp: number): string {
+  for (const [name, re] of RARE_SCRIPT_GROUPS) {
+    if (re.test(ch)) return name;
+  }
+  return `block:${cp >> 8}`;
+}
+
+function isBadControlCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x00 && cp <= 0x08) ||
+    cp === 0x0b ||
+    cp === 0x0c ||
+    (cp >= 0x0e && cp <= 0x1f) ||
+    (cp >= 0x7f && cp <= 0x9f)
+  );
+}
+
+/**
+ * F 類 P2：裝飾字體 ToUnicode 異常亂碼偵測（高精準、低誤殺）。
+ * 只攔三類明確異常訊號：
+ *   1. U+FFFD 替換字元（>=2 且佔比 >=20%，或 <=3 字短塊含 >=1 個）
+ *   2. C0/C1 非空白控制字元（同上門檻）
+ *   3. 多套不相關罕見 script 混雜（>=2 套非白名單 script 且罕見字元佔比 >=30%）
+ * 明文保留 PUA（走既有 PUA 造字對映流程）與白名單語言（漢/注音/拉丁含重音/
+ * 希臘/希伯來/假名/諺文）及單一純外語（如純俄文／純阿拉伯文）。
+ */
+export function isGarbledScriptText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+
+  let totalNonWs = 0;
+  let fffdCount = 0;
+  let controlCount = 0;
+  let rareLetterCount = 0;
+  const rareScripts = new Set<string>();
+
+  for (const ch of trimmed) {
+    if (/\s/.test(ch)) continue;
+    totalNonWs++;
+    const cp = ch.codePointAt(0)!;
+    // PUA 交既有造字流程，不判編碼亂碼
+    if (cp >= 0xe000 && cp <= 0xf8ff) continue;
+    if (cp === 0xfffd) {
+      fffdCount++;
+      continue;
+    }
+    if (isBadControlCodePoint(cp)) {
+      controlCount++;
+      continue;
+    }
+    if (LETTER_RE.test(ch) && !WHITELIST_LETTER_RE.test(ch)) {
+      rareLetterCount++;
+      rareScripts.add(classifyRareScript(ch, cp));
+    }
+  }
+
+  if (totalNonWs === 0) return false;
+  const brokenCount = fffdCount + controlCount;
+  if ((brokenCount >= 2 && brokenCount / totalNonWs >= 0.2) || (brokenCount >= 1 && totalNonWs <= 3)) {
+    return true;
+  }
+  if (rareScripts.size >= 2 && rareLetterCount / totalNonWs >= 0.3) {
+    return true;
+  }
+  if (brokenCount >= 1 && rareLetterCount >= 1 && (brokenCount + rareLetterCount) / totalNonWs >= 0.4) {
+    return true;
+  }
+  return false;
 }

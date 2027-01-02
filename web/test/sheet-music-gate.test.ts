@@ -103,6 +103,25 @@ describe('歌譜硬閘門：特徵判定', () => {
     expect(isStrongSheetMusic(analyzeSheetMusicEvidence(chords))).toBe(true);
   });
 
+  it('收緊和弦延伸數字：紙張 A4 B5、維生素 B12 D3、功能鍵 F1 F2、G7 G20、AM FM 不誤觸和弦行', () => {
+    const falseChords = [
+      'A4 B5 A3 B4',
+      'B12 D3 E2',
+      'F1 F2 F3 F4',
+      'G7 G20 G8',
+      'AM FM PM',
+      'A B C D',
+    ].join('\n');
+    const ev = analyzeSheetMusicEvidence(falseChords);
+    expect(ev.chordLines).toBe(0);
+    expect(isStrongSheetMusic(ev)).toBe(false);
+    expect(vetoesSheetMusic(ev)).toBe(true);
+
+    const legalChords = 'Dm7 G7 Cmaj7\nD/F# C/G Gsus4 Cadd9\n歌詞一行。';
+    expect(analyzeSheetMusicEvidence(legalChords).chordLines).toBe(2);
+    expect(isStrongSheetMusic(analyzeSheetMusicEvidence(legalChords))).toBe(true);
+  });
+
   it('全形 ｜ 須計數＋密度＋同行多個；頁眉式一行一個不成立', () => {
     const header = Array.from({ length: 30 }, (_, i) => `書名｜第${i + 1}章 內文段落文字。`).join('\n');
     expect(isStrongSheetMusic(analyzeSheetMusicEvidence(header))).toBe(false);

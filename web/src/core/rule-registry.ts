@@ -23,12 +23,15 @@ import {
   isCaptionLine,
   isDecorativeSeparator,
   isEmptyHeadingText,
+  isGarbledScriptText,
+  isKeySignatureLine,
   isMusicalNotationNoise,
   isNavLinkLine,
   isNotationDensityBlock,
   isSheetMusicMetaLine,
   isTocHeadingLine,
   isTocLeaderLine,
+  parseChordLineTokens,
   stripBulletPrefix,
 } from './clean/predicates';
 import { cleanTextForSpeech } from './speech/speech-text';
@@ -64,6 +67,106 @@ export function assertUniqueRuleIds(rules: readonly BlockRule[]): void {
     if (seen.has(rule.id)) throw new PipelineError('UNKNOWN', 'structure', `規則 id 重複：${rule.id}`);
     seen.add(rule.id);
   }
+}
+
+const CHORD_CONTEXT_WINDOW = 12;
+
+/**
+ * F 類 P1（common 兩層和弦濾噪）：
+ * - Tier 1（單行自足）：整行全為合法和弦（>=2 token）且含 >=2 個無歧義修飾和弦。
+ * - Tier 2（同頁或無頁碼 ±12 區塊窗脈絡）：該頁／窗已有明確音樂證據（>=1 條 Tier 1、
+ *   或 >=2 條含修飾和弦的和弦行、或調號行）時，濾除同頁／窗內純三和弦行（如 C G F）
+ *   與單修飾和弦行，排除連續字母序列（A B C / A B C D）與單字 Am。
+ * 簡譜／調號行仍保留於 sheet_music 專屬規則，不進 common。
+ */
+function markCommonChordNoise(blocks: StructuredBlock[]): StructuredBlock[] {
+  const parsed = blocks.map((b) =>
+    b.role === 'noise' || b.role === 'toc' || b.role === 'code' || b.role === 'meta'
+      ? null
+      : parseChordLineTokens(b.text),
+  );
+  const isTier1 = parsed.map((p) => p !== null && p.tokenCount >= 2 && p.modifiedCount >= 2);
+  const isModifiedChordLine = parsed.map(
+    (p) => p !== null && p.tokenCount >= 2 && p.modifiedCount >= 1,
+  );
+  const isKeySig = blocks.map((b) =>
+    b.role === 'noise' || b.role === 'toc' || b.role === 'code' ? false : isKeySignatureLine(b.text),
+  );
+
+  // 有頁碼者按同頁彙整音樂證據；無頁碼者改用 ±12 區塊滑動視窗
+  const pageEvidence = new Map<number, { strong: boolean; modifiedLines: number }>();
+  for (let i = 0; i < blocks.length; i++) {
+    const page = blocks[i].pageNumber;
+    if (page === undefined) continue;
+    if (!isTier1[i] && !isModifiedChordLine[i] && !isKeySig[i]) continue;
+    const entry = pageEvidence.get(page) ?? { strong: false, modifiedLines: 0 };
+    if (isTier1[i] || isKeySig[i]) entry.strong = true;
+    if (isModifiedChordLine[i]) entry.modifiedLines++;
+    pageEvidence.set(page, entry);
+  }
+
+  const hasMusicContext = (index: number): boolean => {
+    const page = blocks[index].pageNumber;
+    if (page !== undefined) {
+      const entry = pageEvidence.get(page);
+      return Boolean(entry && (entry.strong || entry.modifiedLines >= 2));
+    }
+    const start = Math.max(0, index - CHORD_CONTEXT_WINDOW);
+    const end = Math.min(blocks.length - 1, index + CHORD_CONTEXT_WINDOW);
+    let modifiedLines = 0;
+    for (let j = start; j <= end; j++) {
+      if (blocks[j].pageNumber !== undefined) continue;
+      if (isTier1[j] || isKeySig[j]) return true;
+      if (isModifiedChordLine[j]) {
+        modifiedLines++;
+        if (modifiedLines >= 2) return true;
+      }
+    }
+    return false;
+  };
+
+  return blocks.map((block, i) => {
+    const p = parsed[i];
+    if (!p) return block;
+    const matchedTier1 = isTier1[i];
+    const matchedTier2 =
+      !matchedTier1 &&
+      hasMusicContext(i) &&
+      ((p.tokenCount >= 2 && !p.isAlphaSeq) ||
+        (p.tokenCount === 1 && p.modifiedCount === 1 && p.firstToken !== 'Am'));
+    if (!matchedTier1 && !matchedTier2) return block;
+    return {
+      ...block,
+      role: 'noise' as BlockRole,
+      ruleRole: 'noise' as BlockRole,
+      skipped: true,
+    };
+  });
+}
+
+function markGarbledScriptNoise(blocks: StructuredBlock[], ctx: RuleContext): StructuredBlock[] {
+  let skippedCount = 0;
+  const next = blocks.map((block) => {
+    if (block.role === 'noise' || block.role === 'toc' || block.role === 'code') {
+      return block;
+    }
+    if (!isGarbledScriptText(block.text)) return block;
+    skippedCount++;
+    return {
+      ...block,
+      role: 'noise' as BlockRole,
+      ruleRole: 'noise' as BlockRole,
+      skipped: true,
+    };
+  });
+  if (skippedCount > 0) {
+    ctx.onDegradation?.({
+      stage: 'rule',
+      code: 'GARBLED_TEXT_SKIPPED',
+      message: `偵測到 ${skippedCount} 個疑為字型編碼異常的亂碼區塊，已自動略過（可至編輯模式檢視或修正）。`,
+    });
+  }
+  return next;
 }
 
 function markNoiseWhere(blocks: StructuredBlock[], predicate: (text: string) => boolean): StructuredBlock[] {
@@ -403,6 +506,12 @@ export const BLOCK_RULES: readonly BlockRule[] = [
     apply: (blocks) => markNoiseWhere(blocks, isNavLinkLine),
   },
   {
+    id: 'common.garbled-script-noise',
+    description: 'F 類 P2（全類別編碼亂碼攔截）：僅攔 U+FFFD、控制字元與多套罕見 script 混雜區塊並標記略過，發非阻斷提示',
+    appliesTo: 'common',
+    apply: (blocks, ctx) => markGarbledScriptNoise(blocks, ctx),
+  },
+  {
     id: 'common.decorative-and-empty',
     description: '過濾裝飾分隔線，及移除 >30 字裸網址與 [註N] 註腳後為空的區塊',
     appliesTo: 'common',
@@ -439,6 +548,12 @@ export const BLOCK_RULES: readonly BlockRule[] = [
             isEmptyHeadingText(block.text)
           )
       ),
+  },
+  {
+    id: 'common.chord-noise',
+    description: 'F 類 P1（全類別兩層和弦濾噪）：單行 ≥2 修飾和弦自足濾除，同頁／±12 區塊窗具音樂證據時一併濾除純三和弦行（排除 A B C 字母序列）',
+    appliesTo: 'common',
+    apply: (blocks) => markCommonChordNoise(blocks),
   },
   {
     id: 'common.collapse-repeated-punctuation',
@@ -622,36 +737,31 @@ function applyRuleIsolated(
   rule: BlockRule,
   blocks: StructuredBlock[],
   ctx: RuleContext,
-  degradations: Degradation[]
 ): StructuredBlock[] {
   try {
     return rule.apply(blocks, ctx);
   } catch (err) {
     console.error(`[rule] 規則 ${rule.id} 執行失敗，已跳過該條：`, err);
-    const d: Degradation = {
+    ctx.onDegradation?.({
       stage: 'rule',
       code: 'RULE_SKIPPED',
       message: `整理規則「${rule.id}」執行失敗，已跳過該條規則，其餘內容照常整理。`,
-    };
-    degradations.push(d);
-    ctx.onDegradation?.(d);
+    });
     return blocks;
   }
 }
 
-function finalizeRuledBlocks(blocks: StructuredBlock[], ctx: RuleContext, degradations: Degradation[]): StructuredBlock[] {
+function finalizeRuledBlocks(blocks: StructuredBlock[], ctx: RuleContext): StructuredBlock[] {
   let current = blocks;
   try {
     current = markTocSections(current);
   } catch (err) {
     console.error('[rule] markTocSections 執行失敗，已跳過：', err);
-    const d: Degradation = {
+    ctx.onDegradation?.({
       stage: 'rule',
       code: 'RULE_SKIPPED',
       message: '目錄區段偵測執行失敗，已跳過該步驟，其餘內容照常整理。',
-    };
-    degradations.push(d);
-    ctx.onDegradation?.(d);
+    });
   }
   return current.map((block, index) => ({
     ...block,
@@ -669,11 +779,18 @@ export function applyRulesWithContext(
 ): { blocks: StructuredBlock[]; degradations: Degradation[] } {
   assertUniqueRuleIds(rules);
   const degradations: Degradation[] = [];
+  const ruleCtx: RuleContext = {
+    ...ctx,
+    onDegradation: (d) => {
+      degradations.push(d);
+      ctx.onDegradation?.(d);
+    },
+  };
   let current = blocks.filter((b) => b.text.trim().length > 0);
   for (const rule of getRulesForCategory(ctx.category, ctx.features, rules)) {
-    current = applyRuleIsolated(rule, current, ctx, degradations);
+    current = applyRuleIsolated(rule, current, ruleCtx);
   }
-  return { blocks: finalizeRuledBlocks(current, ctx, degradations), degradations };
+  return { blocks: finalizeRuledBlocks(current, ruleCtx), degradations };
 }
 
 export function applyRulesForCategory(
@@ -705,7 +822,6 @@ export function applyRulesForBlocksByPage(
   }
   const rules = options?.rules ?? BLOCK_RULES;
   assertUniqueRuleIds(rules);
-  const degradations: Degradation[] = [];
   const out: StructuredBlock[] = [];
   let runCat: DocCategory | null = null;
   let runBlocks: StructuredBlock[] = [];
@@ -719,7 +835,7 @@ export function applyRulesForBlocksByPage(
       onDegradation: options?.onDegradation,
     };
     for (const rule of getRulesForCategory(runCat, features, rules)) {
-      current = applyRuleIsolated(rule, current, ctx, degradations);
+      current = applyRuleIsolated(rule, current, ctx);
     }
     out.push(...current);
     runBlocks = [];
@@ -739,7 +855,6 @@ export function applyRulesForBlocksByPage(
   return finalizeRuledBlocks(
     out,
     { category: fallbackCategory, features, pageCategories, onDegradation: options?.onDegradation },
-    degradations
   );
 }
 

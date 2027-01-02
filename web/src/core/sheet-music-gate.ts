@@ -18,6 +18,8 @@
  * 須計數＋密度＋同行多個三條件，避免頁眉逐頁累積誤判。
  */
 
+import { CHORD_TOKEN_RE, MODIFIED_CHORD_RE } from './clean/predicates';
+
 export interface SheetMusicEvidence {
   /** 樣本窗字元數（前 1500 字） */
   sampleChars: number;
@@ -50,10 +52,6 @@ export interface SheetMusicEvidence {
 }
 
 const SAMPLE_WINDOW = 1500;
-const CHORD_TOKEN_RE =
-  /^[A-G](?:#|b|♯|♭)?(?:m|maj|min|dim|aug|sus|add)?\d*(?:\/[A-G](?:#|b|♯|♭)?)?$/;
-/** 修飾和弦（Em、Bm、G7、D/F#）：純單字母列（DNA G A C T、成績列）不算 */
-const MODIFIED_CHORD_RE = /^(?:[A-G](?:#|b|♯|♭)|[A-G](?:m|maj|min|dim|aug|sus|add)\d*|[A-G]\d+|[A-G]\/[A-G])/;
 const KEY_SIG_RE =
   /(?:[A-G][#b♯♭]?\s*[大小][調调]|1\s*=\s*[A-G][#b♯♭]?|(?:Key|調號|调号)\s*[:：]\s*[A-G])/i;
 const TIME_SIG_RE = /(?:^|\s)(?:2\/2|2\/4|3\/4|4\/4|3\/8|6\/8|9\/8|12\/8)(?:\s|$)/;
