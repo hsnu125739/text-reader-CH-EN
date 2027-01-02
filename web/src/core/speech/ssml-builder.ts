@@ -1,5 +1,8 @@
 import type { VoiceTier } from '@reader/shared';
 import { resolveVoiceTier } from '@reader/shared/contract';
+import { PUA_CHAR_RE, puaRunRe } from '../pua';
+
+const PUA_PAUSE_TIME = '300ms';
 
 export type SsmlNode =
   | { type: 'text'; text: string }
@@ -101,6 +104,71 @@ function serializeNode(node: SsmlNode, cap: TierSsmlCapabilities): string {
       if (!cap.supportsSub) return escapeXml(node.text);
       return `<sub alias="${escapeXml(node.alias)}">${escapeXml(node.text)}</sub>`;
   }
+}
+
+/** 將節點樹中未對映 PUA 造字轉為短暫停頓 `<break>`，避免 TTS 唸出亂碼或沉默異常 */
+export function expandPuaToBreaks(nodes: readonly SsmlNode[]): SsmlNode[] {
+  const out: SsmlNode[] = [];
+  for (const node of nodes) {
+    if (node.type !== 'text' || !PUA_CHAR_RE.test(node.text)) {
+      out.push(node);
+      continue;
+    }
+    let lastIndex = 0;
+    for (const m of node.text.matchAll(puaRunRe())) {
+      if (m.index > lastIndex) {
+        out.push({ type: 'text', text: node.text.slice(lastIndex, m.index) });
+      }
+      out.push({ type: 'break', time: PUA_PAUSE_TIME });
+      lastIndex = m.index + m[0].length;
+    }
+    if (lastIndex < node.text.length) {
+      out.push({ type: 'text', text: node.text.slice(lastIndex) });
+    }
+  }
+  return out;
+}
+
+/** 合併相鄰純文字 SSML 節點並整理多餘空白與首尾空白 */
+export function normalizeInlineSsmlNodes(
+  rawNodes: readonly SsmlNode[],
+  collapseAllWhitespace: boolean
+): SsmlNode[] {
+  const spaceRe = collapseAllWhitespace ? /\s{2,}/g : /[ \t]{2,}/g;
+  const merged: SsmlNode[] = [];
+  for (const node of rawNodes) {
+    if (node.type === 'text') {
+      const cleaned = node.text.replace(spaceRe, ' ');
+      if (!cleaned) continue;
+      const prev = merged[merged.length - 1];
+      if (prev && prev.type === 'text') {
+        prev.text = (prev.text + cleaned).replace(spaceRe, ' ');
+      } else {
+        merged.push({ type: 'text', text: cleaned });
+      }
+    } else {
+      merged.push(node);
+    }
+  }
+  while (merged.length > 0 && merged[0].type === 'text') {
+    const trimmed = merged[0].text.trimStart();
+    if (trimmed) {
+      merged[0] = { type: 'text', text: trimmed };
+      break;
+    }
+    merged.shift();
+  }
+  while (merged.length > 0 && merged[merged.length - 1].type === 'text') {
+    const last = merged[merged.length - 1];
+    if (last.type !== 'text') break;
+    const trimmed = last.text.trimEnd();
+    if (trimmed) {
+      merged[merged.length - 1] = { type: 'text', text: trimmed };
+      break;
+    }
+    merged.pop();
+  }
+  return merged;
 }
 
 /**

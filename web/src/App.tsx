@@ -10,7 +10,8 @@ import { ApiClientError, getQuota } from './api/client';
 import { Dialog } from './components/Dialog';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
-import { reconcileVoiceSettings, SettingsDrawer } from './components/SettingsDrawer';
+import { SettingsDrawer } from './components/SettingsDrawer';
+import { reconcileVoiceSettings } from './components/settings/voice-groups';
 import { UnlockView } from './components/UnlockView';
 import { clearRawBufferCache, evictRawBuffer } from './core/staged-loader';
 import {

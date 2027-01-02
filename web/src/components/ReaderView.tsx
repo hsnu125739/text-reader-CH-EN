@@ -32,6 +32,7 @@ import { MiniPlayer } from './MiniPlayer';
 import { PuaGlyphDialog } from './PuaGlyphDialog';
 import { TocDrawer } from './TocDrawer';
 import { AddBlockForm, EditBlock } from './reader/EditBlock';
+import { preloadTierLabel } from '../app/offline-preload';
 import {
   deriveCurrentBlockIndex,
   derivePuaGlyphs,
@@ -70,12 +71,6 @@ const TOC_WIDE_QUERY = '(min-width: 1120px)';
 const RENDER_WINDOW_THRESHOLD = 120;
 const RENDER_WINDOW_HALF = 50;
 const RENDER_WINDOW_STEP = 60;
-
-const TIER_LABELS = {
-  wavenet: 'WaveNet',
-  neural2: 'Neural2',
-  chirp3_hd: 'Chirp 3: HD',
-} as const;
 
 export function ReaderView(props: ReaderViewProps) {
   const { session, playerState, settings, userLexicon, quota, intents } = props;
@@ -815,7 +810,7 @@ export function ReaderView(props: ReaderViewProps) {
               script={script}
               currentIndex={playerState.currentIndex}
               remainingChars={remainingChars}
-              tierLabel={TIER_LABELS[activeTier]}
+              tierLabel={preloadTierLabel(activeTier)}
               exceedsQuota={exceedsQuota}
               selectedEdit={selectedEdit}
               onSelectEdit={setSelectedEdit}

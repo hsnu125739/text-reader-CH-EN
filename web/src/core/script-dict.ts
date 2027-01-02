@@ -19,7 +19,14 @@ import {
   TW_VARIANTS,
   TW_VARIANTS_PHRASES,
 } from './script-dict-data';
-import type { ScriptConverters, S2tConvertFn } from './script-convert';
+
+export type S2tConvertFn = (text: string) => string;
+
+/** 繁簡雙向逐字轉換器（搜尋雙關鍵詞用；定義置於葉模組避免與 script-convert 型別循環） */
+export interface ScriptConverters {
+  s2t: S2tConvertFn;
+  t2s: S2tConvertFn;
+}
 
 type DictEntry = readonly [string, string];
 

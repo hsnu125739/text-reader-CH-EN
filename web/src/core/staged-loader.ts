@@ -34,9 +34,14 @@ export function clearRawBufferCache(): void {
   rawBufferCache.clear();
 }
 
-/** 計算 ArrayBuffer / Uint8Array 之 SHA-256 十六進位字串（供重傳核對檔案一致性） */
-export async function computeSha256Hex(data: ArrayBuffer | Uint8Array): Promise<string> {
-  const view = data instanceof Uint8Array ? data : new Uint8Array(data);
+/** 計算字串／ArrayBuffer／Uint8Array 之 SHA-256 十六進位字串（供重傳核對與音訊快取鍵共用） */
+export async function computeSha256Hex(data: string | ArrayBuffer | Uint8Array): Promise<string> {
+  const view =
+    typeof data === 'string'
+      ? new TextEncoder().encode(data)
+      : data instanceof Uint8Array
+        ? data
+        : new Uint8Array(data);
   const copy = new Uint8Array(view.byteLength);
   copy.set(view);
   const digest = await crypto.subtle.digest('SHA-256', copy.buffer);

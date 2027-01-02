@@ -27,6 +27,9 @@
  */
 import type { Degradation } from '../domain/stage';
 import { createCachedLoader } from './pdfjs-loader';
+import type { S2tConvertFn, ScriptConverters } from './script-dict';
+
+export type { S2tConvertFn, ScriptConverters };
 
 /** 高頻簡體專用字（偵測用；見檔頭字集來源說明） */
 export const SIMPLIFIED_ONLY_CHARS =
@@ -90,14 +93,6 @@ export function detectSimplifiedChinese(
   };
 }
 
-export type S2tConvertFn = (text: string) => string;
-
-/** 繁簡雙向逐字轉換器（搜尋雙關鍵詞用） */
-export interface ScriptConverters {
-  s2t: S2tConvertFn;
-  t2s: S2tConvertFn;
-}
-
 let loadedConverter: S2tConvertFn | null = null;
 let loadedConverters: ScriptConverters | null = null;
 
@@ -115,13 +110,13 @@ export const loadScriptConverters: () => Promise<ScriptConverters> =
     return loadedConverters;
   });
 
-/** 簡→繁逐字轉換器（既有呼叫端相容入口） */
-export async function loadS2twConverter(): Promise<S2tConvertFn> {
+/** 簡→繁逐字轉換器（本模組內部使用） */
+async function loadS2twConverter(): Promise<S2tConvertFn> {
   return (await loadScriptConverters()).s2t;
 }
 
 /** 已載入的簡→繁轉換器（同步入口用；未載入回 null，呼叫端降級保留原文） */
-export function loadedS2twConverter(): S2tConvertFn | null {
+function loadedS2twConverter(): S2tConvertFn | null {
   return loadedConverter;
 }
 

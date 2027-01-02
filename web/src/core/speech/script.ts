@@ -43,7 +43,9 @@ import {
 } from './options';
 import {
   buildRoleSsmlNodes,
+  expandPuaToBreaks,
   inferVoiceTier,
+  normalizeInlineSsmlNodes,
   serializeSsml,
   type SsmlNode,
 } from './ssml-builder';
@@ -393,69 +395,72 @@ export function annotateText(
   return resolveNonOverlappingSpans(active);
 }
 
-const PUA_PAUSE_TIME = '300ms';
-
-function expandPuaToBreaks(nodes: readonly SsmlNode[]): SsmlNode[] {
-  const out: SsmlNode[] = [];
-  for (const node of nodes) {
-    if (node.type !== 'text' || !PUA_CHAR_RE.test(node.text)) {
-      out.push(node);
-      continue;
-    }
-    let lastIndex = 0;
-    for (const m of node.text.matchAll(puaRunRe())) {
-      if (m.index > lastIndex) {
-        out.push({ type: 'text', text: node.text.slice(lastIndex, m.index) });
-      }
-      out.push({ type: 'break', time: PUA_PAUSE_TIME });
-      lastIndex = m.index + m[0].length;
-    }
-    if (lastIndex < node.text.length) {
-      out.push({ type: 'text', text: node.text.slice(lastIndex) });
-    }
-  }
-  return out;
+interface SentencePrefixResolution {
+  slidePageNotice: string;
+  prefixText: string;
+  prefixNodes: SsmlNode[];
+  bodyStartOffset: number;
+  hasRichSsmlNodes: boolean;
 }
 
-function normalizeInlineSsmlNodes(
-  rawNodes: readonly SsmlNode[],
-  collapseAllWhitespace: boolean
-): SsmlNode[] {
-  const spaceRe = collapseAllWhitespace ? /\s{2,}/g : /[ \t]{2,}/g;
-  const merged: SsmlNode[] = [];
-  for (const node of rawNodes) {
-    if (node.type === 'text') {
-      const cleaned = node.text.replace(spaceRe, ' ');
-      if (!cleaned) continue;
-      const prev = merged[merged.length - 1];
-      if (prev && prev.type === 'text') {
-        prev.text = (prev.text + cleaned).replace(spaceRe, ' ');
-      } else {
-        merged.push({ type: 'text', text: cleaned });
-      }
+/** 依文件類別與句首位置解析朗讀前綴（簡報頁碼、歌譜節次／副歌、經文綱目讀經／大中小點） */
+function resolveSentencePrefix(
+  sentence: SentenceItem,
+  profile: ReadingProfile,
+  options: RenderSentenceOptions | undefined,
+  ssmlEnabled: boolean
+): SentencePrefixResolution {
+  const slidePageNotice =
+    profile.category === 'slides' &&
+    profile.announceSlidePage &&
+    options?.isSlidePageStart &&
+    options.slidePageNumber !== undefined
+      ? `第${options.slidePageNumber}頁。`
+      : '';
+
+  const isFirstInBlock = sentence.id.endsWith('-s0');
+  let prefixText = '';
+  let prefixNodes: SsmlNode[] = [];
+  let bodyStartOffset = 0;
+  let hasRichSsmlNodes = false;
+
+  if (profile.category === 'sheet_music' && isFirstInBlock) {
+    const chorusMatch = sentence.text.match(SHEET_CHORUS_PREFIX_RE);
+    const verseMatch = !chorusMatch ? sentence.text.match(SHEET_VERSE_PREFIX_RE) : null;
+    if (chorusMatch) {
+      prefixText = '副歌，';
+      bodyStartOffset = chorusMatch[0].length;
+    } else if (verseMatch) {
+      prefixText = `第${verseMatch[1]}節，`;
+      bodyStartOffset = verseMatch[0].length;
+    }
+  } else if (profile.category === 'bible_outline' && isFirstInBlock) {
+    const readMatch = sentence.text.match(BIBLE_READ_PREFIX_RE);
+    if (readMatch) {
+      prefixText = '本篇讀經：';
+      bodyStartOffset = readMatch[0].length;
     } else {
-      merged.push(node);
+      const hp = matchBibleHeadingPrefix(
+        sentence,
+        profile.bibleHeadingStyle,
+        profile.spanPolicy.normalizer === 'replace'
+      );
+      if (hp && hp.rawPrefixLen < sentence.text.length) {
+        prefixText =
+          profile.bibleHeadingStyle === 'original' ? `${hp.spokenPrefix} ` : hp.spokenPrefix;
+        bodyStartOffset = hp.rawPrefixLen;
+        if (ssmlEnabled) {
+          hasRichSsmlNodes = true;
+          prefixNodes = [
+            { type: 'text', text: hp.spokenPrefix },
+            { type: 'break', time: '220ms' },
+          ];
+        }
+      }
     }
   }
-  while (merged.length > 0 && merged[0].type === 'text') {
-    const trimmed = merged[0].text.trimStart();
-    if (trimmed) {
-      merged[0] = { type: 'text', text: trimmed };
-      break;
-    }
-    merged.shift();
-  }
-  while (merged.length > 0 && merged[merged.length - 1].type === 'text') {
-    const last = merged[merged.length - 1];
-    if (last.type !== 'text') break;
-    const trimmed = last.text.trimEnd();
-    if (trimmed) {
-      merged[merged.length - 1] = { type: 'text', text: trimmed };
-      break;
-    }
-    merged.pop();
-  }
-  return merged;
+
+  return { slidePageNotice, prefixText, prefixNodes, bodyStartOffset, hasRichSsmlNodes };
 }
 
 const ANNOUNCE_NOTICE_BY_ROLE: Partial<Record<BlockRole, string>> = {
@@ -532,57 +537,9 @@ export function renderSentenceScript(
   const rawInlineNodes: SsmlNode[] = [];
   const edits: SpanEdit[] = [];
   let droppedCitation = false;
-  let hasRichSsmlNodes = false;
-  let prefixNodes: SsmlNode[] = [];
-  let prefixText = '';
-  let bodyStartOffset = 0;
-  let slidePageNotice = '';
-
-  const isFirstInBlock = sentence.id.endsWith('-s0');
-  if (
-    profile.category === 'slides' &&
-    profile.announceSlidePage &&
-    options?.isSlidePageStart &&
-    options.slidePageNumber !== undefined
-  ) {
-    slidePageNotice = `第${options.slidePageNumber}頁。`;
-  }
-
-  if (profile.category === 'sheet_music' && isFirstInBlock) {
-    const chorusMatch = sentence.text.match(SHEET_CHORUS_PREFIX_RE);
-    const verseMatch = !chorusMatch ? sentence.text.match(SHEET_VERSE_PREFIX_RE) : null;
-    if (chorusMatch) {
-      prefixText = '副歌，';
-      bodyStartOffset = chorusMatch[0].length;
-    } else if (verseMatch) {
-      prefixText = `第${verseMatch[1]}節，`;
-      bodyStartOffset = verseMatch[0].length;
-    }
-  } else if (profile.category === 'bible_outline' && isFirstInBlock) {
-    const readMatch = sentence.text.match(BIBLE_READ_PREFIX_RE);
-    if (readMatch) {
-      prefixText = '本篇讀經：';
-      bodyStartOffset = readMatch[0].length;
-    } else {
-      const hp = matchBibleHeadingPrefix(
-        sentence,
-        profile.bibleHeadingStyle,
-        profile.spanPolicy.normalizer === 'replace'
-      );
-      if (hp && hp.rawPrefixLen < sentence.text.length) {
-        prefixText =
-          profile.bibleHeadingStyle === 'original' ? `${hp.spokenPrefix} ` : hp.spokenPrefix;
-        bodyStartOffset = hp.rawPrefixLen;
-        if (ssmlEnabled) {
-          hasRichSsmlNodes = true;
-          prefixNodes = [
-            { type: 'text', text: hp.spokenPrefix },
-            { type: 'break', time: '220ms' },
-          ];
-        }
-      }
-    }
-  }
+  const prefix = resolveSentencePrefix(sentence, profile, options, ssmlEnabled);
+  const { slidePageNotice, prefixText, prefixNodes, bodyStartOffset } = prefix;
+  let hasRichSsmlNodes = prefix.hasRichSsmlNodes;
 
   const pushPlain = (text: string) => {
     if (!text) return;

@@ -188,5 +188,11 @@ export class D1QuotaStore implements QuotaStore {
       )
       .bind(anomaly.at, anomaly.kind, anomaly.tier, anomaly.chars, anomaly.monthKey)
       .run();
+    // 與 MemoryQuotaStore 的 MAX_ANOMALIES_KEPT=20 對齊，避免 D1 異常表無限成長
+    await this.db
+      .prepare(
+        'DELETE FROM quota_anomalies WHERE id NOT IN (SELECT id FROM quota_anomalies ORDER BY id DESC LIMIT 20)'
+      )
+      .run();
   }
 }
