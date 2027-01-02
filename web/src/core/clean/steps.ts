@@ -7,6 +7,7 @@ import {
   ensureBibleHeadingSpaces,
 } from '../rule-registry';
 import type { BlockLayoutHint } from '../structure/numbering';
+import { rehomeStandaloneLabelBlocks } from './label-rehome';
 import { toPersistedStyle } from '../structure/style';
 
 /**
@@ -14,11 +15,13 @@ import { toPersistedStyle } from '../structure/style';
  * 文件層清理的唯一住所——原 structure/hierarchy.cleanBlocks 本體逐字
  * 拆為有序小步驟，操作與順序零改變（corpus baseline 零差異護航）：
  *   1. normalize-block-identity：補齊穩定暫態 id／提示持久化
- *   2. detect-features：文件特徵偵測（規則 feature 閘門輸入）
- *   3. bible-heading-spacing：經文綱目序號補空白（規則前，避免無空白大點退回 body）
- *   4. rule-registry：宣告式區塊規則除噪（common→類別專屬→feature，
+ *   2. rehome-standalone-labels：獨立標號歸位＋強制切塊（跨頁兜底，
+ *      特徵偵測前定案文字；認定閘門見 domain/label-patterns）
+ *   3. detect-features：文件特徵偵測（規則 feature 閘門輸入）
+ *   4. bible-heading-spacing：經文綱目序號補空白（規則前，避免無空白大點退回 body）
+ *   5. rule-registry：宣告式區塊規則除噪（common→類別專屬→feature，
  *      後接 markTocSections；規則順序住 rule-registry.BLOCK_RULES，不在此重排）
- *   5. align-hints：規則後區塊對齊版面提示（Structure 輸入）
+ *   6. align-hints：規則後區塊對齊版面提示（Structure 輸入）
  * 新增清理規則＝寫小模組＋插入清單一行＋corpus 案例（§5.2），
  * 不做 runtime 外掛系統（D-S2）。四處清理歸屬（§4.3）：parser 預清理
  * 留 Extract 內部、句切過濾屬 Finalize、speech normalize 屬 Speech
@@ -59,6 +62,19 @@ const cleanSteps: StageStep<CleanStepContext>[] = [
         };
       });
       return { ...ctx, blocks, hintsById };
+    },
+  },
+  {
+    name: 'rehome-standalone-labels',
+    apply(ctx) {
+      return {
+        ...ctx,
+        blocks: rehomeStandaloneLabelBlocks(
+          ctx.blocks,
+          ctx.fallbackCategory,
+          ctx.pageCategories,
+        ),
+      };
     },
   },
   {

@@ -1,0 +1,22 @@
+{
+  "id": "label-outline-question-txt",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      {
+        "startsWith": "一、 認識真理",
+        "role": "numbered"
+      },
+      {
+        "startsWith": "Q1 你曾否",
+        "role": "body"
+      }
+    ],
+    "spoken": [
+      "認識真理的途徑",
+      "你曾否經歷被某種習慣轄制"
+    ]
+  }
+}

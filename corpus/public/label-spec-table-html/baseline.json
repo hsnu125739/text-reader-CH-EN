@@ -1,0 +1,179 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "heading": 1,
+    "numbered": 4
+  },
+  "sentenceCount": 9,
+  "totalBillableChars": 939,
+  "sentenceHashes": [
+    "905dd1af8eecc1a6a51c8422c93b7b399c19a63ecbd89df1c4c3b1bef08803e0",
+    "4288ca10eb83712b4d4eaa30530aaef15660ef3c9361f77abea3dc6f5ac7677c",
+    "4a7935c72d3a14b60436e0a86b39c204b3b338d6440154f5a8faac1303d69b08",
+    "f9d57ec782612a9a57e6abf83084276dc63f144c3673773189ba2a21dd0bba3b",
+    "7fcdf04368d8b467d1008101f9680aae337001b0b016bc23e4a63cdb2fdf60f9",
+    "7e490688d37eb0bd426f09f3645326187457a842fdac4c01d654c93a8e66e726",
+    "53afd7c38133726251507e459100e9e9ec8c48c56bb8965b51d87adf83ab87b0",
+    "603823737cb1a7581c46de8bda4504aa303afc4bc46b582b115b16fa4c49f1c8",
+    "0fa0962b0945c0e9074fd9b55ffe13702e16db31281bd35be4280ffe0a5bbffa"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "88d73da261998ed1c851677896e44facc0fc98ae4311d358dbeace61a3e2ebfe",
+      "textPreview": "產品規格"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "textHash": "5116889a39c9ba15e488e633b4b85dd43e4fe320be07c058e1c484d5b1a00851",
+      "textPreview": "1.；型號 X1"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "textHash": "d41832ab44cee3b64f2fe05c9efa793dbcb807e2e1a93e2aa7be5a3e425546c6",
+      "textPreview": "2.；重量 2kg"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "textHash": "aed6f6d8949e006e57ff084b0642ce170f2cff07b321619ff5de1dafb0f75f1d",
+      "textPreview": "3.；尺寸 30cm"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "textHash": "a18bbfb8c840007d443a76bfcc53be4f774e7186e292042b3720267dcc578b7b",
+      "textPreview": "4.；顏色 銀色"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "88d73da261998ed1c851677896e44facc0fc98ae4311d358dbeace61a3e2ebfe",
+      "textPreview": "產品規格"
+    },
+    {
+      "block": 1,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "7637b344a3b1e8b94fe89c122a54ebca8294126f659543b8fcc48e6597cc7f03",
+      "textPreview": "1.；"
+    },
+    {
+      "block": 1,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "b325ee660e67c770fa64f370f04738cc980fbc50dad1b0498065c5c7a144ee8f",
+      "textPreview": "型號 X1"
+    },
+    {
+      "block": 2,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "7ed9c1f18a7d27da625fb6727eeb59b258c322097bb6ae383fc1bec1cfdff4b2",
+      "textPreview": "2.；"
+    },
+    {
+      "block": 2,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "a8af772df433a24b43c595f331e2ad0e88b9d338892358b30edc0f5e5f49785c",
+      "textPreview": "重量 2kg"
+    },
+    {
+      "block": 3,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "61ee809f3d7bf5ba5a64b87e3af3138cc1c893aae96f9fc5c876d33c56e77a03",
+      "textPreview": "3.；"
+    },
+    {
+      "block": 3,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "f38017b7cf06f25c2eba477fe2b216aa318f35299a817951d32d1e55d25bcdfe",
+      "textPreview": "尺寸 30cm"
+    },
+    {
+      "block": 4,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "b97ffa1215ac97049c4c8c90953932b5140efece64b6ac66196511457278597b",
+      "textPreview": "4.；"
+    },
+    {
+      "block": 4,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "d82934a1efc78c6f1cefde42026acc87b0ae8bf33e444b0fb4662c7e94cca27e",
+      "textPreview": "顏色 銀色"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "905dd1af8eecc1a6a51c8422c93b7b399c19a63ecbd89df1c4c3b1bef08803e0",
+      "chars": 104,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">產品規格</prosody><brea…"
+    },
+    {
+      "hash": "4288ca10eb83712b4d4eaa30530aaef15660ef3c9361f77abea3dc6f5ac7677c",
+      "chars": 103,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">1.；</prosody><break…"
+    },
+    {
+      "hash": "4a7935c72d3a14b60436e0a86b39c204b3b338d6440154f5a8faac1303d69b08",
+      "chars": 105,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">型號 X1</prosody><bre…"
+    },
+    {
+      "hash": "f9d57ec782612a9a57e6abf83084276dc63f144c3673773189ba2a21dd0bba3b",
+      "chars": 103,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">2.；</prosody><break…"
+    },
+    {
+      "hash": "7fcdf04368d8b467d1008101f9680aae337001b0b016bc23e4a63cdb2fdf60f9",
+      "chars": 106,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">重量 2公斤</prosody><br…"
+    },
+    {
+      "hash": "7e490688d37eb0bd426f09f3645326187457a842fdac4c01d654c93a8e66e726",
+      "chars": 103,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">3.；</prosody><break…"
+    },
+    {
+      "hash": "53afd7c38133726251507e459100e9e9ec8c48c56bb8965b51d87adf83ab87b0",
+      "chars": 107,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">尺寸 30公分</prosody><b…"
+    },
+    {
+      "hash": "603823737cb1a7581c46de8bda4504aa303afc4bc46b582b115b16fa4c49f1c8",
+      "chars": 103,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">4.；</prosody><break…"
+    },
+    {
+      "hash": "0fa0962b0945c0e9074fd9b55ffe13702e16db31281bd35be4280ffe0a5bbffa",
+      "chars": 105,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">顏色 銀色</prosody><bre…"
+    }
+  ]
+}

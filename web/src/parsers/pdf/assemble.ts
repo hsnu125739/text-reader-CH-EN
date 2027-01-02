@@ -24,6 +24,13 @@ import {
   BIBLE_VERSE_LINE_RE,
 } from '../../domain/bible';
 import {
+  evaluateLabelRows,
+  labelBlockRole,
+  matchLeadingLabel,
+  type LabelKind,
+  type LabelRow,
+} from '../../domain/label-patterns';
+import {
   getPdfLayoutPolicy,
   type PdfLayoutPolicy,
 } from './layout-policy';
@@ -154,6 +161,8 @@ interface DraftBlock {
   isBoldPromotedHeading?: boolean;
   isContinuingLine?: boolean;
   lastLineWasFirstIndent?: boolean;
+  /** 標號段首草稿（標號歸位）：續行併入本塊至次一標號段首 */
+  labelKind?: LabelKind;
 }
 
 const lineToStyle = (
@@ -518,7 +527,13 @@ function classifyOutlineLine(
   inOutlineCover: boolean
 ): OutlineLineClass {
   const trimmed = line.text.trim();
-  const isVerseStart = BIBLE_VERSE_LINE_RE.test(trimmed);
+  // 標號歸位：窄欄歸位後併入行首的裸節號（2:7 …）同屬 verse 段首，
+  // 強制切塊＋verse 角色；note/question 行首同為段首（body）
+  const leadingLabel = matchLeadingLabel(trimmed);
+  const isVerseStart =
+    BIBLE_VERSE_LINE_RE.test(trimmed) || leadingLabel?.kind === 'verse';
+  const isLabelStart =
+    leadingLabel !== null && leadingLabel.kind !== 'outline';
   const isWeekday = OUTLINE_WEEKDAY_RE.test(trimmed);
   const isOutlineSize = !isVerseStart && line.fontSize >= categoryBaseSize * 0.98;
   const isContinuingSameFont: boolean = Boolean(
@@ -566,6 +581,7 @@ function classifyOutlineLine(
     isCoverLine ||
     isWeekday ||
     isVerseStart ||
+    isLabelStart ||
     isMajorStart ||
     isMidStart ||
     isSmallStart ||
@@ -839,6 +855,35 @@ export function assembleBlocks(
   const ctx = computeAssembleContext(lines, pageCategories);
   const { pageBodySizes, categoryBodySizes, firstOutlinePage } = ctx;
 
+  // 標號歸位認定（組裝層）：行首標號行（verse/note/question）同 kind
+  // ≥2＋右側正文比例閘門通過者，段首強制切塊、續行併入同塊；
+  // sheet_music 政策關閉者不認定。outline 交編號結構，不在此切。
+  const passedLabelKinds = ((): Set<LabelKind> => {
+    const rows: LabelRow[] = [];
+    let currentRow: { label: NonNullable<ReturnType<typeof matchLeadingLabel>>; content: string } | null =
+      null;
+    for (const l of lines) {
+      if (l.isNoise) continue;
+      const leading = getPdfLayoutPolicy(l.category).fixCenteredTableLabels
+        ? matchLeadingLabel(l.text)
+        : null;
+      if (leading && leading.kind !== 'outline') {
+        currentRow = { label: leading, content: leading.rest };
+        rows.push(currentRow);
+      } else if (currentRow) {
+        currentRow.content += l.text;
+      }
+    }
+    return evaluateLabelRows(rows);
+  })();
+  const labelStartKind = (l: PageLine): LabelKind | undefined => {
+    if (!getPdfLayoutPolicy(l.category).fixCenteredTableLabels) return undefined;
+    const leading = matchLeadingLabel(l.text);
+    return leading && leading.kind !== 'outline' && passedLabelKinds.has(leading.kind)
+      ? leading.kind
+      : undefined;
+  };
+
   const blocks: TextBlock[] = [];
   const hintsById = new Map<string, BlockLayoutHint>();
   let seq = 0;
@@ -980,7 +1025,7 @@ export function assembleBlocks(
       policy.perPageHeadingScale
         ? (pageBodySizes.get(pageKey(line)) ?? categoryBaseSize)
         : categoryBaseSize;
-    const { lineRole, isBoldPromotedHeading } = classifyAssembleLineRole(
+    const classified = classifyAssembleLineRole(
       ctx,
       policy,
       lines,
@@ -988,6 +1033,9 @@ export function assembleBlocks(
       line,
       effectiveBodySize
     );
+    const isBoldPromotedHeading = classified.isBoldPromotedHeading;
+    const startKind = labelStartKind(line);
+    const lineRole = startKind ? labelBlockRole(startKind) : classified.lineRole;
     if (!current) {
       current = {
         text: line.text,
@@ -999,6 +1047,7 @@ export function assembleBlocks(
         ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
         bodyFontSize: effectiveBodySize,
         isBoldPromotedHeading,
+        ...(startKind ? { labelKind: startKind } : {}),
       };
       continue;
     }
@@ -1025,6 +1074,65 @@ export function assembleBlocks(
       (CHAPTER_HEADING_RE.test(current.text.trim()) &&
         (current.role !== 'heading' || lineRole !== 'heading'));
     const alignmentShift = hasSlideAlignmentShift(prevLine, line);
+
+    // 標號段首強制切塊：不與前塊黏連（不掛前塊尾端）；標號草稿的
+    // 續行（折行）併入同塊，至次一標號段首或段落邊界為止
+    if (startKind) {
+      flush();
+      current = {
+        text: line.text,
+        firstLine: line,
+        lastLine: line,
+        lines: [line],
+        role: lineRole,
+        pageNumber: line.pageNumber,
+        ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
+        bodyFontSize: effectiveBodySize,
+        labelKind: startKind,
+      };
+      continue;
+    }
+    if (current.labelKind && lineRole === 'body' && !isSectionStart) {
+      // firstLineIndent 以標號行左緣為基準會誤判續行縮排，標號
+      // 草稿續行不計此項，改由滿行／段落邊界判定
+      const { shouldMerge, joinWithSpace } = decideBodyMerge(
+        ctx,
+        policy,
+        current,
+        line,
+        false,
+        isTocOrChapterBoundary,
+        hadPendingNoise,
+        alignmentShift,
+        sameFlow,
+        sameFontStyle
+      );
+      if (shouldMerge) {
+        emitPendingNoise();
+        current.text = joinWithSpace
+          ? `${current.text.trimEnd()} ${line.text.trimStart()}`
+          : joinLinesSmart(current.text, line.text);
+        current.lastLine = line;
+        current.lines.push(line);
+        if (line.subPage !== undefined && line.pageNumber === current.pageNumber) {
+          current.subPage = line.subPage;
+        }
+      } else {
+        flush();
+        current = {
+          text: line.text,
+          firstLine: line,
+          lastLine: line,
+          lines: [line],
+          role: lineRole,
+          pageNumber: line.pageNumber,
+          ...(line.subPage !== undefined ? { subPage: line.subPage } : {}),
+          bodyFontSize: effectiveBodySize,
+        };
+      }
+      continue;
+    }
+
     if (current.role !== 'body' || lineRole !== 'body' || isSectionStart) {
       if (
         decideHeadingMerge(

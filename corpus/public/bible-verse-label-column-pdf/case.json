@@ -8,7 +8,7 @@
     "roles": [
       {
         "contains": "2:7 我們在你們中間",
-        "role": "body"
+        "role": "verse"
       }
     ],
     "spoken": [

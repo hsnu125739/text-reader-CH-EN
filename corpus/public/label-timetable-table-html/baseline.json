@@ -1,0 +1,167 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "heading": 1,
+    "table": 4
+  },
+  "sentenceCount": 9,
+  "totalBillableChars": 340,
+  "sentenceHashes": [
+    "73624284c9f1938fbf3a2ee6e0915d7bbb9acefe20c30d098b6b9fca25199fcb",
+    "b34214ef26e1a0fdffff9a113e39279bd0c2376ea7bef1ad0f0f427fe78574c9",
+    "df0ce7f7a2bd70f6a8a988762727d84e70f72b92dbf5c49b0d546846b4885012",
+    "65a213e2ff0b9d1bae15976eea5aa704c65c2aeccad58f0b6668557e5c495516",
+    "34ad669738282ee689d86c255829fe36c405a877fe9e0d7ec00d0ba94ab836c4",
+    "63f98c79823be5aab6851d5a5f58196436c39321bf2690e83a80145add2a08ef",
+    "9af51c603861fb721da3bcfde76d71d7f23d92da3ccb966094d9fdec10a69282",
+    "a81660c2c77643ce1f191761dbb4030bb93d0ce9b238e2fe49f6fc9a30a01cb6",
+    "3c95f97bceee1ae76738fb3410fe7721c445869563361023901a89d6fc2c6ec5"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "813443d148225ba2cf0c7427e76e9f58be9e836a5c00330df429cf4897071e01",
+      "textPreview": "一日行程"
+    },
+    {
+      "role": "table",
+      "skipped": false,
+      "textHash": "217523d3aa314f23fb1468df6159c38ef892bd2daf4ad57830113147d21d0778",
+      "textPreview": "09:30；開會"
+    },
+    {
+      "role": "table",
+      "skipped": false,
+      "textHash": "22d65f28464fc65ce3ec40eca537811f007ddd8b5358af31e9b33eea9b4e646e",
+      "textPreview": "10:30；休息"
+    },
+    {
+      "role": "table",
+      "skipped": false,
+      "textHash": "97ff77c158ea8e27d9542f84e3f956813f2d6db3eda9a21e2b1def6a774a76be",
+      "textPreview": "11:30；用餐"
+    },
+    {
+      "role": "table",
+      "skipped": false,
+      "textHash": "64eeb6ee45470b67ab14b62ae536bbdcf6f4b9baef5193fbc1b6b639a71aeb6f",
+      "textPreview": "13:30；報告"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "813443d148225ba2cf0c7427e76e9f58be9e836a5c00330df429cf4897071e01",
+      "textPreview": "一日行程"
+    },
+    {
+      "block": 1,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "d697461ef4efe8e513176cc6703740e4f47c0dacdc50dca659a7b895d580a48b",
+      "textPreview": "09:30；"
+    },
+    {
+      "block": 1,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "0c9f8aeb94c35c8ba35194b6dc64c82b240dbe872a1c3560039aecf1b089f6c8",
+      "textPreview": "開會"
+    },
+    {
+      "block": 2,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "2464e062a9862141a93ad940cf842e98485d845370ff37b17f1f117b1b790f8c",
+      "textPreview": "10:30；"
+    },
+    {
+      "block": 2,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "fff33732fc978a09a1bbdd36973dcd593ace255840e33b34b0996a436bfe4201",
+      "textPreview": "休息"
+    },
+    {
+      "block": 3,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "0b330d57a399624918134b465c96a6b01ad3ad78b56fef8d07f12fbacba96e1a",
+      "textPreview": "11:30；"
+    },
+    {
+      "block": 3,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "42df6e1d2d6f0d53e6e192baf33eb73a5e2d021a612177f1303d72fce175f9cf",
+      "textPreview": "用餐"
+    },
+    {
+      "block": 4,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "0a6b764e756a5d3ee84261d62bbb476d7f20b8e945e235a57f62db78a1ec1c11",
+      "textPreview": "13:30；"
+    },
+    {
+      "block": 4,
+      "role": "table",
+      "lang": "zh",
+      "textHash": "64442e2b72938e2e79118d80561f36c2f344fcce12d66bea8a54e0efbbb2c02a",
+      "textPreview": "報告"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "73624284c9f1938fbf3a2ee6e0915d7bbb9acefe20c30d098b6b9fca25199fcb",
+      "chars": 104,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">一日行程</prosody><brea…"
+    },
+    {
+      "hash": "b34214ef26e1a0fdffff9a113e39279bd0c2376ea7bef1ad0f0f427fe78574c9",
+      "chars": 21,
+      "preview": "<speak>09:30；</speak>"
+    },
+    {
+      "hash": "df0ce7f7a2bd70f6a8a988762727d84e70f72b92dbf5c49b0d546846b4885012",
+      "chars": 38,
+      "preview": "<speak>開會<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "65a213e2ff0b9d1bae15976eea5aa704c65c2aeccad58f0b6668557e5c495516",
+      "chars": 21,
+      "preview": "<speak>10:30；</speak>"
+    },
+    {
+      "hash": "34ad669738282ee689d86c255829fe36c405a877fe9e0d7ec00d0ba94ab836c4",
+      "chars": 38,
+      "preview": "<speak>休息<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "63f98c79823be5aab6851d5a5f58196436c39321bf2690e83a80145add2a08ef",
+      "chars": 21,
+      "preview": "<speak>11:30；</speak>"
+    },
+    {
+      "hash": "9af51c603861fb721da3bcfde76d71d7f23d92da3ccb966094d9fdec10a69282",
+      "chars": 38,
+      "preview": "<speak>用餐<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "a81660c2c77643ce1f191761dbb4030bb93d0ce9b238e2fe49f6fc9a30a01cb6",
+      "chars": 21,
+      "preview": "<speak>13:30；</speak>"
+    },
+    {
+      "hash": "3c95f97bceee1ae76738fb3410fe7721c445869563361023901a89d6fc2c6ec5",
+      "chars": 38,
+      "preview": "<speak>報告<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

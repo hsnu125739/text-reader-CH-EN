@@ -5,6 +5,11 @@ import type { WebParseResult } from '../core/structure/hierarchy';
 import type { BlockLayoutHint, NativeListInfo } from '../core/structure/numbering';
 import { extractUrlTemplateSignature } from '../core/templates';
 import { PipelineError } from '../domain/errors';
+import {
+  evaluateLabelRows,
+  labelBlockRole,
+  matchStandaloneLabel,
+} from '../domain/label-patterns';
 
 const SKIP_TAGS = new Set([
   'SCRIPT',
@@ -212,6 +217,44 @@ export function extractBlocksWithHintsFromElement(
     }
 
     const hasHeaders = headers.some((h) => h.length > 0);
+
+    // 標號歸位（2027-01-02）：無表頭 2 欄表、左格為獨立標號
+    // （節號／綱目／註號／題號）且通過認定閘門（同 kind ≥2＋
+    // 右側正文比例 ≥60%，擋時刻表／規格表）時，標號掛回右格
+    // 內容開頭、逐列獨立成塊（verse→verse，其餘→body），
+    // 不再以「標號；內容」table 形狀朗讀。html/gdoc/docx/epub
+    // 共用本函數，一處修四格式。
+    if (!hasHeaders) {
+      const rowCells = rows.map(({ row }) => getRowCells(row));
+      const labelRows = rowCells
+        .slice(dataStartIndex)
+        .filter((cells) => cells.length === 2)
+        .map((cells) => ({
+          label: matchStandaloneLabel(cells[0].text),
+          content: cells[1].text,
+        }))
+        .filter(
+          (r): r is { label: NonNullable<typeof r.label>; content: string } =>
+            r.label !== null && r.content.length > 0
+        );
+      const passedKinds = evaluateLabelRows(labelRows);
+      if (passedKinds.size > 0) {
+        for (let i = dataStartIndex; i < rows.length; i++) {
+          const cells = rowCells[i];
+          if (cells.length === 0) continue;
+          const label =
+            cells.length === 2 ? matchStandaloneLabel(cells[0].text) : null;
+          if (label && passedKinds.has(label.kind) && cells[1].text) {
+            pushBlock(`${label.text} ${cells[1].text}`, labelBlockRole(label.kind));
+          } else {
+            const parts = cells.map((c) => c.text).filter(Boolean);
+            if (parts.length > 0) pushBlock(parts.join('；'), 'table');
+          }
+        }
+        return;
+      }
+    }
+
     for (let i = dataStartIndex; i < rows.length; i++) {
       const cells = getRowCells(rows[i].row);
       if (cells.length === 0) continue;

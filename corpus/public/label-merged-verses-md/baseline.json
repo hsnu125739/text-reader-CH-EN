@@ -1,0 +1,135 @@
+{
+  "version": 2,
+  "blockCount": 6,
+  "roleCounts": {
+    "body": 2,
+    "heading": 1,
+    "verse": 3
+  },
+  "sentenceCount": 6,
+  "totalBillableChars": 438,
+  "sentenceHashes": [
+    "cf98e80e8c84388d45aa505f781a0548858505f6b975f8091b45a30c96f95a48",
+    "9e8249b57a70da69705bb42c0a4be6c0caa758dd2fbafdf0a501c52cc1cbc809",
+    "f93e78e9b24cb0edd9de9d93054899a1bca2ef24707618f3cb6791aad57ef7bc",
+    "c2f88ac5103fdbbc8542c2eecc707ca72fb2ecff92b1246eb7c9144780d9a8d3",
+    "aa8ffcca9ab89fd492fd310a877189ef2eebb52e7eb742d4c09f3832e166c52c",
+    "d0d359518b6908459a94701d5b4a2dd8ea2fde121cff8f00e69ee265aab7dbcf"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "8f901d92012eae64c9faa84bdcd842292d93b8271a4ecc1fe38246230ba92d20",
+      "textPreview": "經文與註解"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "textHash": "6a0345f4c197c8c4f2efc577c9e4fb132fcc2fb75e0c8a04940c4bf606162463",
+      "textPreview": "2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子。"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "textHash": "bb649dd073cde71384afd8cf22b7ce64eff807e0702c67aae36153d276a0d81c",
+      "textPreview": "2:8 我們既這樣愛你們，不但願意將福音傳給你們。"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "textHash": "328a40992541a4432460d8fbe328d029c97209c333ad55bf0f5658b0e3a72d13",
+      "textPreview": "2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "6e39f3d866055ed0df900ad63e9a831dd790a3a688adff8570898441a437d6f9",
+      "textPreview": "12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀，拯救人脫離罪。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "3ff497262bc08b0ffffd9423f8a4b493407a954a5ff493673dcbd2d0d285cea5",
+      "textPreview": "32#1 這真理並不是道理上所謂的真理，乃是神聖事物的實際，就是主自己。"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "8f901d92012eae64c9faa84bdcd842292d93b8271a4ecc1fe38246230ba92d20",
+      "textPreview": "經文與註解"
+    },
+    {
+      "block": 1,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "6a0345f4c197c8c4f2efc577c9e4fb132fcc2fb75e0c8a04940c4bf606162463",
+      "textPreview": "2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子。"
+    },
+    {
+      "block": 2,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "bb649dd073cde71384afd8cf22b7ce64eff807e0702c67aae36153d276a0d81c",
+      "textPreview": "2:8 我們既這樣愛你們，不但願意將福音傳給你們。"
+    },
+    {
+      "block": 3,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "328a40992541a4432460d8fbe328d029c97209c333ad55bf0f5658b0e3a72d13",
+      "textPreview": "2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e39f3d866055ed0df900ad63e9a831dd790a3a688adff8570898441a437d6f9",
+      "textPreview": "12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀，拯救人脫離罪。"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "3ff497262bc08b0ffffd9423f8a4b493407a954a5ff493673dcbd2d0d285cea5",
+      "textPreview": "32#1 這真理並不是道理上所謂的真理，乃是神聖事物的實際，就是主自己。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "cf98e80e8c84388d45aa505f781a0548858505f6b975f8091b45a30c96f95a48",
+      "chars": 105,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">經文與註解</prosody><bre…"
+    },
+    {
+      "hash": "9e8249b57a70da69705bb42c0a4be6c0caa758dd2fbafdf0a501c52cc1cbc809",
+      "chars": 64,
+      "preview": "<speak>2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "f93e78e9b24cb0edd9de9d93054899a1bca2ef24707618f3cb6791aad57ef7bc",
+      "chars": 61,
+      "preview": "<speak>2:8 我們既這樣愛你們，不但願意將福音傳給你們。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "c2f88ac5103fdbbc8542c2eecc707ca72fb2ecff92b1246eb7c9144780d9a8d3",
+      "chars": 63,
+      "preview": "<speak>2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "aa8ffcca9ab89fd492fd310a877189ef2eebb52e7eb742d4c09f3832e166c52c",
+      "chars": 73,
+      "preview": "<speak>12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀，拯救人脫離罪。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "d0d359518b6908459a94701d5b4a2dd8ea2fde121cff8f00e69ee265aab7dbcf",
+      "chars": 72,
+      "preview": "<speak>32#1 這真理並不是道理上所謂的真理，乃是神聖事物的實際，就是主自己。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

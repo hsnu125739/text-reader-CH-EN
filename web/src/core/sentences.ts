@@ -347,6 +347,8 @@ export function buildSentencesFromBlocks(
     idPrefix: string,
     sceneBreakAfter: boolean
   ): SentenceItem[] => {
+    // SentenceItem.text 保留原文（如 12#1），供顯示／搜尋／書籤使用；
+    // 朗讀展開只在 speech/normalizer 階段處理，不在此改寫。
     const parts = splitTextIntoSentences(block.text).filter(
       (part) => cleanTextForSpeech(part).length > 0
     );
