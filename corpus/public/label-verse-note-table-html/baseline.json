@@ -7,15 +7,15 @@
     "verse": 3
   },
   "sentenceCount": 7,
-  "totalBillableChars": 448,
+  "totalBillableChars": 450,
   "sentenceHashes": [
     "cef40b74a30047f13faeaa84c5154415bf90becbf001c8f7f1ebf4978722feef",
     "ef2d25734378576b90c4a66dd9efefa087764e1cbcec3d0c60e9be592186b00c",
     "5ac4aa3efe36fc2ef59a5ce0fee9d9b431aaeefc4b125879869e5a1dc45d7455",
     "7c1b64399c628896b21145b4c6b23ebaa8027b23a9a7896bdc34a5b376c09c40",
     "e8dae4ff25a141bf5cf6d446e9589cfcadd6f59c0fc7726f41e3ee511000d8c7",
-    "b1df872b813a2d3eb73a0445a56ad8e0b7566438b2649276458a9a0969e9b561",
-    "afae27eaebdbead4ebfc785aa4ec580e38da85006c86cb1e3381ea3d21c650a5"
+    "40b09553ed6f5c8cc70bcb4fc75141f6e6af0f228cbd59007420d9051063dff6",
+    "be78077419e20d965ead1a1ab1fbc0dca4622b1c14d8a0504a811ddb15c7adb2"
   ],
   "blocks": [
     {
@@ -135,14 +135,14 @@
       "preview": "<speak>8:32 你們必認識真理，真理必叫你們得以自由。<break time=\"320ms\"/></speak>"
     },
     {
-      "hash": "b1df872b813a2d3eb73a0445a56ad8e0b7566438b2649276458a9a0969e9b561",
-      "chars": 66,
-      "preview": "<speak>12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀。<break time=\"320ms\"/></speak>"
+      "hash": "40b09553ed6f5c8cc70bcb4fc75141f6e6af0f228cbd59007420d9051063dff6",
+      "chars": 67,
+      "preview": "<speak>12節註1，註解：生命的光憑著人裏面生命的感覺，在人裏面照耀。<break time=\"320ms\"/></speak>"
     },
     {
-      "hash": "afae27eaebdbead4ebfc785aa4ec580e38da85006c86cb1e3381ea3d21c650a5",
-      "chars": 64,
-      "preview": "<speak>32#1 這真理並不是道理上的真理，乃是神聖事物的實際。<break time=\"320ms\"/></speak>"
+      "hash": "be78077419e20d965ead1a1ab1fbc0dca4622b1c14d8a0504a811ddb15c7adb2",
+      "chars": 65,
+      "preview": "<speak>32節註1，這真理並不是道理上的真理，乃是神聖事物的實際。<break time=\"320ms\"/></speak>"
     }
   ]
 }

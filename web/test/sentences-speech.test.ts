@@ -397,7 +397,22 @@ describe('分句與朗讀稿（sentences / speech）', () => {
       '鐵撒羅尼迦前書2章1節 與 使徒行撰1章8節'
     );
 
-    // 7. 防誤判驗證：已唸對的日常項目絕不誤改
+    // 7. 經節註解編號 N#M 展開（句首加停頓逗號、句中純展開、嚴防代碼／網址／越界誤判）
+    expect(speakPlain('12#1 註解內容文字。')).toBe('12節註1，註解內容文字。');
+    expect(speakPlain('12＃1　全形井號與空白。')).toBe('12節註1，全形井號與空白。');
+    expect(speakPlain('12#1：已有冒號不重複加逗號。')).toBe('12節註1：已有冒號不重複加逗號。');
+    expect(speakPlain('12#1，已有逗號不重複加逗號。')).toBe('12節註1，已有逗號不重複加逗號。');
+    expect(speakPlain('請參見 12#1 說明（見 3#2）。')).toBe('請參見 12節註1 說明（見 3節註2）。');
+    expect(speakPlain('176#99 最大合法經節。')).toBe('176節註99，最大合法經節。');
+    // 越界、前導零、代碼、網址、Markdown 井號絕不誤改
+    expect(speakPlain('0#1 測試、01#2、12#01、177#1 與 2026#1。')).toBe(
+      '0#1 測試、01#2、12#01、177#1 與 2026#1。'
+    );
+    expect(speakPlain('參考 C#12、item12#1、12#1a、#1a2b3c 與 https://a.co/12#1 說明。')).toBe(
+      '參考 C#12、item12#1、12#1a、#1a2b3c 與 https://a.co/12#1 說明。'
+    );
+
+    // 8. 防誤判驗證：已唸對的日常項目絕不誤改
     expect(speakPlain('歡迎參加會議並參考附錄，詳情參看與參照說明。')).toBe(
       '歡迎參加會議並參考附錄，詳情參看與參照說明。'
     );
@@ -406,8 +421,8 @@ describe('分句與朗讀稿（sentences / speech）', () => {
     );
     expect(speakPlain('I am testing IV fluids in 2026.')).toBe('I am testing IV fluids in 2026.');
 
-    // 8. 關閉開關後還原原文
-    const doc = parsePastedText('售價 NT$1,200，使徒行傳。');
+    // 9. 關閉開關後還原原文
+    const doc = parsePastedText('12#1 售價 NT$1,200，使徒行傳。');
     const disabled = renderDocumentScript(doc, {
       ...DEFAULT_SETTINGS,
       ssmlEnabled: false,
@@ -417,7 +432,7 @@ describe('分句與朗讀稿（sentences / speech）', () => {
         'speech.lexicon': false,
       },
     });
-    expect(disabled.plainText).toBe('售價 NT$1,200，使徒行傳。');
+    expect(disabled.plainText).toBe('12#1 售價 NT$1,200，使徒行傳。');
   });
 
   it('使用者自訂發音詞典（P5）：支援 replace / phoneme / sub、優先覆蓋內建、純文字安全降級與 SSML 合法性', () => {

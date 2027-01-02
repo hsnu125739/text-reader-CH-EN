@@ -75,6 +75,10 @@ const THOUSAND_COMMA_RE = /(?<!\d)(\d{1,3}(?:,\d{3})+)(?!\d)/g;
 const LEGAL_THREE_HEAD_RE = /(^|\s)參(?=[\s、.])/g;
 const LEGAL_THREE_AFTER_RE = /([壹貳][\s、，,]*)參/g;
 const LEGAL_THREE_BEFORE_RE = /參(?=[\s、，,]*[肆伍])/g;
+/** 經節註解編號（如「12#1 註解內容…」→「12節註1，註解內容…」；禁前導零、節數 1..176、避開網址與代碼） */
+const VERSE_NOTE_LABEL_RE =
+  /(?:^|(?<=[\s，。；：「『（(]))([1-9]\d{0,2})\s*[#＃]\s*([1-9]\d?)([ \t\u00A0\u3000]*)(?![A-Za-z0-9#＃])/g;
+const NOTE_FOLLOWING_PUNCT_RE = /^[，,、：:。；;！？!?)）」』]/;
 
 const UNIT_ZH: Record<string, string> = {
   'cm²': '平方公分',
@@ -268,6 +272,27 @@ export function scanNormalizerSpans(text: string): NormalizerMatch[] {
       replacement: '三',
       reason: '大寫序號讀音修正',
       priority: 8,
+    });
+  }
+
+  for (const m of text.matchAll(VERSE_NOTE_LABEL_RE)) {
+    if (m.index === undefined) continue;
+    const [, verseRaw, noteRaw, trailingWs] = m;
+    const verse = Number.parseInt(verseRaw, 10);
+    if (verse < 1 || verse > 176) continue;
+    const isLeading = text.slice(0, m.index).trim().length === 0;
+    const afterIdx = m.index + m[0].length;
+    const afterChar = text[afterIdx];
+    const hasContentAfter = Boolean(afterChar && !NOTE_FOLLOWING_PUNCT_RE.test(afterChar));
+    const end = isLeading && hasContentAfter ? afterIdx : afterIdx - trailingWs.length;
+    const replacement =
+      isLeading && hasContentAfter ? `${verse}節註${noteRaw}，` : `${verse}節註${noteRaw}`;
+    out.push({
+      start: m.index,
+      end,
+      replacement,
+      reason: '經節註解編號正規化',
+      priority: 9,
     });
   }
 

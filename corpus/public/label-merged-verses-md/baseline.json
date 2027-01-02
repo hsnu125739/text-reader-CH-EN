@@ -7,14 +7,14 @@
     "verse": 3
   },
   "sentenceCount": 6,
-  "totalBillableChars": 438,
+  "totalBillableChars": 440,
   "sentenceHashes": [
     "cf98e80e8c84388d45aa505f781a0548858505f6b975f8091b45a30c96f95a48",
     "9e8249b57a70da69705bb42c0a4be6c0caa758dd2fbafdf0a501c52cc1cbc809",
     "f93e78e9b24cb0edd9de9d93054899a1bca2ef24707618f3cb6791aad57ef7bc",
     "c2f88ac5103fdbbc8542c2eecc707ca72fb2ecff92b1246eb7c9144780d9a8d3",
-    "aa8ffcca9ab89fd492fd310a877189ef2eebb52e7eb742d4c09f3832e166c52c",
-    "d0d359518b6908459a94701d5b4a2dd8ea2fde121cff8f00e69ee265aab7dbcf"
+    "b4e05b6bb4d7c5e0f365e28cd7646b556977579ba3932bbdc4547f56c3a98be1",
+    "31071d0b7ba86d99d93aacb9505655f34add2baf091490e45be50a1bfd52d317"
   ],
   "blocks": [
     {
@@ -122,14 +122,14 @@
       "preview": "<speak>2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道。<break time=\"320ms\"/></speak>"
     },
     {
-      "hash": "aa8ffcca9ab89fd492fd310a877189ef2eebb52e7eb742d4c09f3832e166c52c",
-      "chars": 73,
-      "preview": "<speak>12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀，拯救人脫離罪。<break time=\"320ms\"/></speak>"
+      "hash": "b4e05b6bb4d7c5e0f365e28cd7646b556977579ba3932bbdc4547f56c3a98be1",
+      "chars": 74,
+      "preview": "<speak>12節註1，註解：生命的光憑著人裏面生命的感覺，在人裏面照耀，拯救人脫離罪。<break time=\"320ms\"/></speak>"
     },
     {
-      "hash": "d0d359518b6908459a94701d5b4a2dd8ea2fde121cff8f00e69ee265aab7dbcf",
-      "chars": 72,
-      "preview": "<speak>32#1 這真理並不是道理上所謂的真理，乃是神聖事物的實際，就是主自己。<break time=\"320ms\"/></speak>"
+      "hash": "31071d0b7ba86d99d93aacb9505655f34add2baf091490e45be50a1bfd52d317",
+      "chars": 73,
+      "preview": "<speak>32節註1，這真理並不是道理上所謂的真理，乃是神聖事物的實際，就是主自己。<break time=\"320ms\"/></speak>"
     }
   ]
 }
