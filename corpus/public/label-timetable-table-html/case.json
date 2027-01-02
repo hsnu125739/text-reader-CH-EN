@@ -1,0 +1,19 @@
+{
+  "id": "label-timetable-table-html",
+  "license": "synthetic",
+  "category": "prose",
+  "sourceFormat": "gdoc",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      {
+        "startsWith": "09:30",
+        "role": "table"
+      }
+    ],
+    "spoken": [
+      "09:30",
+      "開會"
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "label-merged-verses-md",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      {
+        "startsWith": "2:8",
+        "role": "verse"
+      },
+      {
+        "startsWith": "12#1",
+        "role": "body"
+      }
+    ],
+    "spoken": [
+      "12#1 註解：生命的光",
+      "弟兄們，你們記念"
+    ]
+  }
+}

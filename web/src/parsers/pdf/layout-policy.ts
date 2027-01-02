@@ -37,9 +37,13 @@ export interface PdfLayoutPolicy {
   /** 允許標題以全形／半形問號結尾 */
   allowQuestionHeading?: boolean;
   /**
-   * 將表格左欄垂直置中短標籤歸回行首並合併右欄折行；
-   * 亦啟用 restore 的節號窄欄歸位（雙欄 D）：窄左欄節號 item
-   * 依 y 重疊併入最近經文行首，不黏前句尾。
+   * 標號歸位（排除法，2027-01-02 裁決）：除 sheet_music 外全
+   * 類別啟用——restore 窄左欄標號 item（verse/outline/note/
+   * question）依 y 重疊併入所屬內容行首、不黏前句尾，且
+   * normalizeCenteredTableRows 單筆置中標籤兜底同受此政策管。
+   * sheet_music 歌譜編號屬記譜結構，關閉避免破壞歌詞行序。
+   * 誤認由 domain/label-patterns 認定閘門（同 kind ≥2＋右側
+   * 正文比例）把關，不再以類別一刀切。
    */
   fixCenteredTableLabels?: boolean;
   /** 啟用簡報字體樣式感知的段落合併與同頁粗體短行標題提升 */
@@ -60,12 +64,14 @@ export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
     mergeAcrossNoise: true,
     splitOnSectionMarkers: false,
     preserveShortLines: false,
+    fixCenteredTableLabels: true,
   },
   academic: {
     enableTwoColumnSplit: true,
     mergeAcrossNoise: true,
     splitOnSectionMarkers: false,
     preserveShortLines: false,
+    fixCenteredTableLabels: true,
     isExtraNoiseLine: isAcademicMetadataNoise,
   },
   sheet_music: {
@@ -73,6 +79,7 @@ export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
     mergeAcrossNoise: true,
     splitOnSectionMarkers: true,
     preserveShortLines: true,
+    fixCenteredTableLabels: false,
     isExtraNoiseLine: isMusicalNotationNoise,
   },
   slides: {

@@ -1,0 +1,130 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "body": 3,
+    "numbered": 2
+  },
+  "sentenceCount": 6,
+  "totalBillableChars": 453,
+  "sentenceHashes": [
+    "59318918d9ba85443df472e0962306b581c9e444964c385d71933629f323f19b",
+    "deb5484de9df065ec7a49da6e03431808351864a907931f9b0d49a2999420681",
+    "34b4b993529605e406ab71bb3c304cb5915504330607e45f7994a7ea67065885",
+    "95b5573e2f0efefcd71e9928848a88b48cf4d7873a8700b5817b6804366492ae",
+    "77afa58d9ed85a1acd08bdb5e7701a3b1fc5cfbef465d0f7ca46d3aa7f0472c1",
+    "9ac1237b1cec1582ea605028061a3bd836a43e525e14b04f461489c34ef4c521"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "c661d7ac65d61ddf90d5e75222e7f51858232ab8c78c7cbcab35993380c02102",
+      "textPreview": "討論提綱"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "textHash": "703822439facae603c1d191e62bafdc794b38355fd83f8dd0a1845dbb2ac4f1f",
+      "textPreview": "一、 認識真理的途徑，不在於累積知識，乃在於接受那作實際的主自己。"
+    },
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "textHash": "5dc0c0137a09cb9199933c1345ad4994fed7d71475a2e320cbdd86b064381caf",
+      "textPreview": "二、 得自由的經歷，是從裏面生命的照耀開始，逐步擴展到全人。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "17c4b9051cbdb8337dbb18df4313434753da1f481de43fa4247a93c8d651c351",
+      "textPreview": "Q1 你曾否經歷被某種習慣轄制，卻又無力掙脫的情形？請分享你的感受。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "1aaaea0fae4a30b04f9b121bff88dc9362e1ef80479d2ecff31a27cb4374c6c6",
+      "textPreview": "Q2 當真理的光照進來時，你的裏面有什麼樣的回應與轉變呢？"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "c661d7ac65d61ddf90d5e75222e7f51858232ab8c78c7cbcab35993380c02102",
+      "textPreview": "討論提綱"
+    },
+    {
+      "block": 1,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "703822439facae603c1d191e62bafdc794b38355fd83f8dd0a1845dbb2ac4f1f",
+      "textPreview": "一、 認識真理的途徑，不在於累積知識，乃在於接受那作實際的主自己。"
+    },
+    {
+      "block": 2,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "5dc0c0137a09cb9199933c1345ad4994fed7d71475a2e320cbdd86b064381caf",
+      "textPreview": "二、 得自由的經歷，是從裏面生命的照耀開始，逐步擴展到全人。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "49decf0010fe4ed3e24d039f99aaf98565439a5bed4f5c36eb0224f87c6ec5c1",
+      "textPreview": "Q1 你曾否經歷被某種習慣轄制，卻又無力掙脫的情形？"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "756ddac6e888fd73c808c185716b15db54444a091b384cac633b232e2acdf25e",
+      "textPreview": "請分享你的感受。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "1aaaea0fae4a30b04f9b121bff88dc9362e1ef80479d2ecff31a27cb4374c6c6",
+      "textPreview": "Q2 當真理的光照進來時，你的裏面有什麼樣的回應與轉變呢？"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "59318918d9ba85443df472e0962306b581c9e444964c385d71933629f323f19b",
+      "chars": 40,
+      "preview": "<speak>討論提綱<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "deb5484de9df065ec7a49da6e03431808351864a907931f9b0d49a2999420681",
+      "chars": 133,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">一、 認識真理的途徑，不在於累積知識，…"
+    },
+    {
+      "hash": "34b4b993529605e406ab71bb3c304cb5915504330607e45f7994a7ea67065885",
+      "chars": 130,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">二、 得自由的經歷，是從裏面生命的照耀…"
+    },
+    {
+      "hash": "95b5573e2f0efefcd71e9928848a88b48cf4d7873a8700b5817b6804366492ae",
+      "chars": 41,
+      "preview": "<speak>Q1 你曾否經歷被某種習慣轄制，卻又無力掙脫的情形？</speak>"
+    },
+    {
+      "hash": "77afa58d9ed85a1acd08bdb5e7701a3b1fc5cfbef465d0f7ca46d3aa7f0472c1",
+      "chars": 44,
+      "preview": "<speak>請分享你的感受。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "9ac1237b1cec1582ea605028061a3bd836a43e525e14b04f461489c34ef4c521",
+      "chars": 65,
+      "preview": "<speak>Q2 當真理的光照進來時，你的裏面有什麼樣的回應與轉變呢？<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

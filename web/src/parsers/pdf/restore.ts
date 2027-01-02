@@ -8,6 +8,12 @@
 import type { DocCategory } from '@reader/shared';
 import { isTocLeaderLine } from '../../core/clean/predicates';
 import { getPdfLayoutPolicy } from './layout-policy';
+import {
+  evaluateLabelRows,
+  matchStandaloneLabel,
+  type LabelKind,
+  type StandaloneLabel,
+} from '../../domain/label-patterns';
 import { pickModeKey, quantizeFontSize } from '../../core/structure/style';
 import { getBand, isStandalonePageNumber } from './band';
 import { LEADING_OUTLINE_NUM_RE, STRICT_SENTENCE_END_RE } from './constants';
@@ -215,11 +221,8 @@ export function buildHorizontalLines(
   return lines;
 }
 
-/** 節號 item 樣式：章:節（如 2:7、2：10）。純數字不收，避免誤吸綱目編號／頁碼欄。 */
-const VERSE_LABEL_RE = /^\d{1,3}\s*[:：]\s*\d{1,3}$/;
-
 /**
- * 雙欄 D：節號窄欄歸位。
+ * 標號窄左欄歸位（雙欄 D 泛化，2027-01-02 裁決）。
  *
  * 量測背景（2027-01-02，Google 文件混合版面）：節號是表格獨立窄欄、
  * 垂直置中於經文儲存格，y 常落在經文行間；建行後節號自成一行，
@@ -227,30 +230,48 @@ const VERSE_LABEL_RE = /^\d{1,3}\s*[:：]\s*\d{1,3}$/;
  * 只處理「節號夾在同一節兩折行之間且前行未句終」的形狀，節號落在
  * 前節末行與本節首行之間時救不回來。
  *
- * 本函數在 item 層、雙欄掃描之前處理：找出窄左欄節號 item
- * （章:節樣式、欄寬 ≤ 3×字級、位於經文主欄左緣之外、至少 2 個
- * 同欄對齊，證明是欄而非偶發標籤），依 y 重疊找最近經文行，
- * 再向上走回本節首行（受相鄰節號中點、段落大行距、句終與
- * 標題樣式列阻擋），把節號 item 的 y 對齊首行——建行時自然併入
- * 行首，朗讀順序為「節號 經文…」，且節號與經文間的空白溝消失，
- * 雙欄掃描不會把節號欄誤切成左欄。
+ * 本函數在 item 層、雙欄掃描之前處理：找出窄左欄標號 item
+ * （verse/outline/note/question 樣式見 domain/label-patterns；
+ * 欄寬上限 4×字級、位於經文主欄左緣之外），同 kind ≥2 且左緣／
+ * 中心／右緣任一對齊成簇（容差 1×字級，涵蓋左齊／置中／右齊
+ * 窄欄），並通過右側正文比例閘門（≥60% 列達標，擋時刻表／
+ * 規格表），依 y 重疊找最近內容行，再向上走回本段首行（受相鄰
+ * 標號中點、段落大行距、句終與標題樣式列阻擋——不往上吸附已
+ * 句終的前段），把標號 item 的 y 對齊首行——建行時自然併入行首，
+ * 朗讀順序為「標號 內容…」，且標號與內容間的空白溝消失，
+ * 雙欄掃描不會把標號欄誤切成左欄。強制段首切塊與角色定案由
+ * 清理前段 rehomeStandaloneLabelBlocks／組裝層接手。
  *
- * 護欄：綱目編號（壹／一／1）非章:節樣式不觸發；單一節號不觸發
- * （交既有 normalizeCenteredTableRows）；找不到 y 重疊經文行不觸發。
- * 回傳新陣列（僅被歸位的節號 item 為複本），不改動原始 items。
+ * 護欄：裸數字非標號樣式不觸發；單一標號不觸發（交
+ * normalizeCenteredTableRows 單筆兜底）；找不到 y 重疊內容行
+ * 不觸發。回傳新陣列（僅被歸位的標號 item 為複本），不改動
+ * 原始 items。
  */
-function mergeVerseNumberColumn(items: RawGlyph[], medianFontSize: number): RawGlyph[] {
-  const isLabel = (it: RawGlyph): boolean =>
-    VERSE_LABEL_RE.test(it.str.trim()) &&
-    it.width <= medianFontSize * 3 &&
-    it.fontSize >= medianFontSize * 0.75 &&
-    it.fontSize <= medianFontSize * 1.3;
-  const labels = items.filter(isLabel);
-  if (labels.length < 2) return items;
-  const mainItems = items.filter((it) => !isLabel(it));
+function mergeLabelColumn(items: RawGlyph[], medianFontSize: number): RawGlyph[] {
+  interface Candidate {
+    item: RawGlyph;
+    label: StandaloneLabel;
+  }
+  const candidates: Candidate[] = [];
+  const candidateItems = new Set<RawGlyph>();
+  for (const it of items) {
+    if (
+      it.width > medianFontSize * 4 ||
+      it.fontSize < medianFontSize * 0.7 ||
+      it.fontSize > medianFontSize * 1.35
+    ) {
+      continue;
+    }
+    const label = matchStandaloneLabel(it.str);
+    if (!label) continue;
+    candidates.push({ item: it, label });
+    candidateItems.add(it);
+  }
+  if (candidates.length < 2) return items;
+  const mainItems = items.filter((it) => !candidateItems.has(it));
   if (mainItems.length === 0) return items;
 
-  // 經文主欄左緣：主文 item x 的眾數簇（容差 1×字級），避開置中標題與折行縮排
+  // 內容主欄左緣：主文 item x 的眾數簇（容差 1×字級），避開置中標題與折行縮排
   const xClusters: { x: number; count: number }[] = [];
   for (const it of mainItems) {
     const cluster = xClusters.find((c) => Math.abs(c.x - it.x) <= medianFontSize);
@@ -259,18 +280,7 @@ function mergeVerseNumberColumn(items: RawGlyph[], medianFontSize: number): RawG
   }
   const mainLeft = xClusters.reduce((a, b) => (b.count > a.count ? b : a)).x;
 
-  // 節號須成欄：同 x 對齊（容差 1×字級）且整欄在主欄左緣之外
-  const columnLabels = labels
-    .filter((it) => it.x + it.width < mainLeft - medianFontSize * 0.5)
-    .sort((a, b) => b.y - a.y);
-  if (columnLabels.length < 2) return items;
-  const labelX = median(columnLabels.map((it) => it.x));
-  const alignedLabels = columnLabels.filter(
-    (it) => Math.abs(it.x - labelX) <= medianFontSize
-  );
-  if (alignedLabels.length < 2) return items;
-
-  // 經文行（y 分組，容差同建行 0.45×字級），由上至下
+  // 內容行（y 分組，容差同建行 0.45×字級），由上至下
   const yTol = 0.45 * medianFontSize;
   const rowGroups: { y: number; items: RawGlyph[] }[] = [];
   for (const it of [...mainItems].sort((a, b) => b.y - a.y || a.x - b.x)) {
@@ -295,45 +305,102 @@ function mergeVerseNumberColumn(items: RawGlyph[], medianFontSize: number): RawG
   const medianRowGap = median(rowGaps) || medianFontSize * 1.5;
 
   const replacements = new Map<RawGlyph, RawGlyph>();
-  for (let li = 0; li < alignedLabels.length; li++) {
-    const label = alignedLabels[li];
-    // y 重疊：最近經文行須在一個行距內，否則節號不屬於本頁經文表
-    let nearestIdx = -1;
-    let nearestDy = Infinity;
-    for (let i = 0; i < rows.length; i++) {
-      const dy = Math.abs(rows[i].y - label.y);
-      if (dy < nearestDy) {
-        nearestDy = dy;
-        nearestIdx = i;
+  const kinds: LabelKind[] = ['verse', 'outline', 'note', 'question'];
+  for (const kind of kinds) {
+    // 標號須成欄：整欄在主欄左緣之外，且左緣／中心／右緣任一成簇
+    const column = candidates
+      .filter(
+        (c) =>
+          c.label.kind === kind &&
+          // 標號欄與主欄間距可小至 ~0.25×字級（量測 Google 文件
+          // 經文表）；以「標號左緣明顯左於主欄＋右緣不侵入主欄」
+          // 判欄，同行行首標號左緣與主欄對齊，不會誤入
+          c.item.x < mainLeft - medianFontSize &&
+          c.item.x + c.item.width <= mainLeft - 1
+      )
+      .sort((a, b) => b.item.y - a.item.y);
+    if (column.length < 2) continue;
+    const anchors = [
+      (it: RawGlyph) => it.x,
+      (it: RawGlyph) => it.x + it.width / 2,
+      (it: RawGlyph) => it.x + it.width,
+    ];
+    let aligned: Candidate[] = [];
+    for (const anchor of anchors) {
+      const sorted = [...column].sort((a, b) => anchor(a.item) - anchor(b.item));
+      let best: Candidate[] = [];
+      for (const c of sorted) {
+        const cluster = sorted.filter(
+          (o) => Math.abs(anchor(o.item) - anchor(c.item)) <= medianFontSize
+        );
+        if (cluster.length > best.length) best = cluster;
       }
+      if (best.length > aligned.length) aligned = best;
     }
-    if (nearestIdx < 0 || nearestDy > medianRowGap * 1.2) continue;
+    if (aligned.length < 2) continue;
+    aligned.sort((a, b) => b.item.y - a.item.y);
+    // 欄寬上限：整欄跨度過寬者是版面欄而非標號窄欄
+    const colSpan =
+      Math.max(...aligned.map((c) => c.item.x + c.item.width)) -
+      Math.min(...aligned.map((c) => c.item.x));
+    if (colSpan > medianFontSize * 5.5) continue;
 
-    // 向上走回本節首行：不跨相鄰節號中點、不跨段落大行距、
-    // 前行已句終（屬前一節）或為標題樣式列（大字級／左緣外）即停
-    const upperBoundY =
-      li > 0 ? (alignedLabels[li - 1].y + label.y) / 2 : Infinity;
-    let headIdx = nearestIdx;
-    while (headIdx > 0) {
-      const prev = rows[headIdx - 1];
-      const curr = rows[headIdx];
-      if (prev.y > upperBoundY) break;
-      if (prev.y - curr.y > Math.max(medianRowGap * 1.35, medianFontSize * 2)) break;
-      if (STRICT_SENTENCE_END_RE.test(prev.text.trimEnd())) break;
-      if (prev.fontSize > medianFontSize * 1.18) break;
-      if (prev.minX < mainLeft - medianFontSize) break;
-      headIdx--;
-    }
-    // 首行須是主欄行（左緣對齊）；走到的若是折行縮排，退回最近的主欄行
-    let targetIdx = headIdx;
-    while (
-      targetIdx < nearestIdx &&
-      Math.abs(rows[targetIdx].minX - mainLeft) > medianFontSize
-    ) {
-      targetIdx++;
-    }
-    if (Math.abs(rows[targetIdx].y - label.y) > yTol) {
-      replacements.set(label, { ...label, y: rows[targetIdx].y });
+    // 右側正文比例閘門：以相鄰標號 y 中點切分內容列歸屬
+    const labelRows = aligned.map((c, li) => {
+      const upper =
+        li > 0 ? (aligned[li - 1].item.y + c.item.y) / 2 : Infinity;
+      const lower =
+        li + 1 < aligned.length
+          ? (c.item.y + aligned[li + 1].item.y) / 2
+          : -Infinity;
+      const content = rows
+        .filter((r) => r.y <= upper && r.y > lower)
+        .map((r) => r.text)
+        .join('');
+      return { label: c.label, content };
+    });
+    if (!evaluateLabelRows(labelRows).has(kind)) continue;
+
+    for (let li = 0; li < aligned.length; li++) {
+      const label = aligned[li].item;
+      // y 重疊：最近內容行須在一個行距內，否則標號不屬於本頁內容表
+      let nearestIdx = -1;
+      let nearestDy = Infinity;
+      for (let i = 0; i < rows.length; i++) {
+        const dy = Math.abs(rows[i].y - label.y);
+        if (dy < nearestDy) {
+          nearestDy = dy;
+          nearestIdx = i;
+        }
+      }
+      if (nearestIdx < 0 || nearestDy > medianRowGap * 1.2) continue;
+
+      // 向上走回本段首行：不跨相鄰標號中點、不跨段落大行距、
+      // 前行已句終（屬前一段）或為標題樣式列（大字級／左緣外）即停
+      const upperBoundY =
+        li > 0 ? (aligned[li - 1].item.y + label.y) / 2 : Infinity;
+      let headIdx = nearestIdx;
+      while (headIdx > 0) {
+        const prev = rows[headIdx - 1];
+        const curr = rows[headIdx];
+        if (prev.y > upperBoundY) break;
+        if (prev.y - curr.y > Math.max(medianRowGap * 1.35, medianFontSize * 2)) break;
+        if (STRICT_SENTENCE_END_RE.test(prev.text.trimEnd())) break;
+        if (prev.fontSize > medianFontSize * 1.18) break;
+        if (prev.minX < mainLeft - medianFontSize) break;
+        headIdx--;
+      }
+      // 首行須是主欄行（左緣對齊）；走到的若是折行縮排，退回最近的主欄行
+      let targetIdx = headIdx;
+      while (
+        targetIdx < nearestIdx &&
+        Math.abs(rows[targetIdx].minX - mainLeft) > medianFontSize
+      ) {
+        targetIdx++;
+      }
+      if (Math.abs(rows[targetIdx].y - label.y) > yTol) {
+        replacements.set(label, { ...label, y: rows[targetIdx].y });
+      }
     }
   }
   if (replacements.size === 0) return items;
@@ -382,11 +449,12 @@ export function restoreHorizontalPage(
   }
 
   const medianFontSize = median(items.map((i) => i.fontSize)) || 12;
-  // 雙欄 D：節號窄欄先歸位（政策 fixCenteredTableLabels：slides／bible_outline），
-  // 歸位後節號併入經文行首，雙欄掃描不再把節號欄當左欄
+  // 標號歸位：窄左欄標號先歸位（政策 fixCenteredTableLabels 排除法，
+  // 僅 sheet_music 關），歸位後標號併入內容行首，雙欄掃描不再把
+  // 標號欄當左欄
   const policy = getPdfLayoutPolicy(category);
   const splitItems = policy.fixCenteredTableLabels
-    ? mergeVerseNumberColumn(items, medianFontSize)
+    ? mergeLabelColumn(items, medianFontSize)
     : items;
   // 修法 C 線框原子把關：本頁／本區內容多數落在線框表格或圖片內時，
   // 不做雙欄溝掃描（表格整表逐列還原、圖片極少文字不干擾切分）；

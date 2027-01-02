@@ -10,6 +10,8 @@
 import type { BlockAlignment, BlockRole, DocCategory } from '@reader/shared';
 import { CHAPTER_HEADING_RE } from '../../core/clean/predicates';
 import { BIBLE_VERSE_LINE_RE } from '../../domain/bible';
+import { matchStandaloneLabel } from '../../domain/label-patterns';
+import { getPdfLayoutPolicy } from './layout-policy';
 import { isFakeHeading } from '../../core/structure/hierarchy';
 import { isStyleCompatible } from '../../core/structure/style';
 import {
@@ -47,8 +49,13 @@ export function computeBodyFontSize(lines: PageLine[]): number {
 }
 
 /**
- * 修正表格左欄垂直置中短標籤（如聖經節數 2:7、2:10）夾在右欄折行之間的問題：
- * 將短標籤歸回行首，並將右欄兩行合併成完整一句。
+ * 單筆兜底（標號歸位）：修正表格左欄垂直置中標號（如聖經節數
+ * 2:7、2:10）夾在右欄折行之間的問題——將標號歸回行首，並將
+ * 右欄兩行合併成完整一句。成欄（≥2）者已由 restore 窄欄歸位
+ * 處理，此處只收單筆形狀；補樣式檢核（中間行須為獨立標號，
+ * domain/label-patterns），且受 layout-policy 排除法管
+ * （僅 sheet_music 關閉）。合併行標 isParagraphBreak 強制段首
+ * 切塊，不與前段黏連。
  */
 export function normalizeCenteredTableRows(lines: NoisedLine[]): AssembleInputLine[] {
   const result: PageLine[] = [];
@@ -72,7 +79,8 @@ export function normalizeCenteredTableRows(lines: NoisedLine[]): AssembleInputLi
 
       const isCenteredLabel =
         samePageH &&
-        mid.text.trim().length <= 12 &&
+        Boolean(getPdfLayoutPolicy(mid.category).fixCenteredTableLabels) &&
+        matchStandaloneLabel(mid.text) !== null &&
         mid.x + mid.width < prev.x - prev.fontSize * 0.5 &&
         Math.abs(prev.x - next.x) <= prev.fontSize * 0.8 &&
         prev.y > mid.y &&
@@ -88,6 +96,7 @@ export function normalizeCenteredTableRows(lines: NoisedLine[]): AssembleInputLi
           x: mid.x,
           y: prev.y,
           width: Math.max(prev.x + prev.width, next.x + next.width) - mid.x,
+          isParagraphBreak: true,
         });
         i += 3;
         continue;

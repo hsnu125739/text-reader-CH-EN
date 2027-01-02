@@ -51,6 +51,14 @@ pdf.ts 解構階段 1–6（`parsers/pdf.ts` 分解為 `parsers/pdf/` 目錄）�
 `bible-verse-label-column-pdf`（節號窄欄垂直置中歸位行首）。
 
 
+標號歸位（2027-01-02 裁決，合成案例）：`label-verse-note-table-html`
+（無表頭 2 欄 verse/note 表逐列成塊、note 朗讀展開）、
+`label-outline-question-txt`（獨立綱目／題號塊歸位）、
+`label-merged-verses-md`（同塊多節強制切塊＋獨立 note 歸位）為正例；
+`label-timetable-table-html`／`label-spec-table-html` 為反例
+（右側正文比例閘門擋下，維持 table）。`bible-verse-label-column-pdf`
+baseline 同批調整為每節獨立成塊＋verse 角色（預期行為變更）。
+
 歌譜判定負例（2027-01-02）：`neg-prog-*`／`neg-math-*`／`neg-lit-*`／`neg-md-*`
 共 12 案例（程式、數學、文學、Markdown 各三，公開樣本去識別重構，
 文學為公有領域節錄），鎖定歌譜硬閘門零證據否決與全管線不崩潰；

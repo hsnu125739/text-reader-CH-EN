@@ -46,6 +46,7 @@ describe('M3 Clean 收攏', () => {
   it('宣告式步驟清單順序鎖定（順序即行為）', () => {
     expect(CLEAN_STEP_NAMES).toEqual([
       'normalize-block-identity',
+      'rehome-standalone-labels',
       'detect-features',
       'bible-heading-spacing',
       'rule-registry',

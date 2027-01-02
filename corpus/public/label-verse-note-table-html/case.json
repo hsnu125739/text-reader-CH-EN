@@ -1,0 +1,27 @@
+{
+  "id": "label-verse-note-table-html",
+  "license": "synthetic",
+  "category": "prose",
+  "sourceFormat": "gdoc",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      {
+        "startsWith": "8:11",
+        "role": "verse"
+      },
+      {
+        "startsWith": "12#1",
+        "role": "body"
+      }
+    ],
+    "spoken": [
+      "12#1 註解：生命的光",
+      "你們必認識真理"
+    ],
+    "mustNotSpeak": [
+      "8:11；",
+      "12#1；"
+    ]
+  }
+}

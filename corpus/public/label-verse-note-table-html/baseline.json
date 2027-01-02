@@ -1,0 +1,148 @@
+{
+  "version": 2,
+  "blockCount": 6,
+  "roleCounts": {
+    "body": 2,
+    "heading": 1,
+    "verse": 3
+  },
+  "sentenceCount": 7,
+  "totalBillableChars": 448,
+  "sentenceHashes": [
+    "cef40b74a30047f13faeaa84c5154415bf90becbf001c8f7f1ebf4978722feef",
+    "ef2d25734378576b90c4a66dd9efefa087764e1cbcec3d0c60e9be592186b00c",
+    "5ac4aa3efe36fc2ef59a5ce0fee9d9b431aaeefc4b125879869e5a1dc45d7455",
+    "7c1b64399c628896b21145b4c6b23ebaa8027b23a9a7896bdc34a5b376c09c40",
+    "e8dae4ff25a141bf5cf6d446e9589cfcadd6f59c0fc7726f41e3ee511000d8c7",
+    "b1df872b813a2d3eb73a0445a56ad8e0b7566438b2649276458a9a0969e9b561",
+    "afae27eaebdbead4ebfc785aa4ec580e38da85006c86cb1e3381ea3d21c650a5"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "textHash": "1d6651849289c254c730ef08fe76771cd6538e48a4f9b6e2734ad0c5c37e2f56",
+      "textPreview": "讀經與註解"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "textHash": "780bb62007c519ceda3bad0b2ad5ce77d884e8ab94bdcfc36399db47d809d28a",
+      "textPreview": "8:11 耶穌說，我也不定你的罪；去罷，從今以後不要再犯罪了。"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "textHash": "60dfee4296794f6c62d93c7cbc6ef89258676c158a8ee7ad460830e2ce10cc43",
+      "textPreview": "8:12 我是世界的光，跟從我的，就絕不在黑暗裡行，必要得著生命的光。"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "textHash": "99ebcdda00f2510f0eecad2b06b7831d5620bf727282e75584441605ba2fbdf3",
+      "textPreview": "8:32 你們必認識真理，真理必叫你們得以自由。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "0a4c9bfdc227039870ec63a4cb89059366be5ccfc59b00bfa9f80bcd49ec3b9e",
+      "textPreview": "12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "45cd9052f06a56095b2d93c7e4d9c9d6e437f2ed713d683c3d2e9b990e3649da",
+      "textPreview": "32#1 這真理並不是道理上的真理，乃是神聖事物的實際。"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "1d6651849289c254c730ef08fe76771cd6538e48a4f9b6e2734ad0c5c37e2f56",
+      "textPreview": "讀經與註解"
+    },
+    {
+      "block": 1,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "a1231d3871d1fd31892621a775c464032e2d9c91c9e745f92756bad5f8edbd4d",
+      "textPreview": "8:11 耶穌說，我也不定你的罪；"
+    },
+    {
+      "block": 1,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "52de9d3d5f00ed99961651d482ddc949b30c6ae35ba84272d914d2f73452eb86",
+      "textPreview": "去罷，從今以後不要再犯罪了。"
+    },
+    {
+      "block": 2,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "60dfee4296794f6c62d93c7cbc6ef89258676c158a8ee7ad460830e2ce10cc43",
+      "textPreview": "8:12 我是世界的光，跟從我的，就絕不在黑暗裡行，必要得著生命的光。"
+    },
+    {
+      "block": 3,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "99ebcdda00f2510f0eecad2b06b7831d5620bf727282e75584441605ba2fbdf3",
+      "textPreview": "8:32 你們必認識真理，真理必叫你們得以自由。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "0a4c9bfdc227039870ec63a4cb89059366be5ccfc59b00bfa9f80bcd49ec3b9e",
+      "textPreview": "12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀。"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "45cd9052f06a56095b2d93c7e4d9c9d6e437f2ed713d683c3d2e9b990e3649da",
+      "textPreview": "32#1 這真理並不是道理上的真理，乃是神聖事物的實際。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "cef40b74a30047f13faeaa84c5154415bf90becbf001c8f7f1ebf4978722feef",
+      "chars": 105,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">讀經與註解</prosody><bre…"
+    },
+    {
+      "hash": "ef2d25734378576b90c4a66dd9efefa087764e1cbcec3d0c60e9be592186b00c",
+      "chars": 32,
+      "preview": "<speak>8:11 耶穌說，我也不定你的罪；</speak>"
+    },
+    {
+      "hash": "5ac4aa3efe36fc2ef59a5ce0fee9d9b431aaeefc4b125879869e5a1dc45d7455",
+      "chars": 50,
+      "preview": "<speak>去罷，從今以後不要再犯罪了。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "7c1b64399c628896b21145b4c6b23ebaa8027b23a9a7896bdc34a5b376c09c40",
+      "chars": 71,
+      "preview": "<speak>8:12 我是世界的光，跟從我的，就絕不在黑暗裡行，必要得著生命的光。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "e8dae4ff25a141bf5cf6d446e9589cfcadd6f59c0fc7726f41e3ee511000d8c7",
+      "chars": 60,
+      "preview": "<speak>8:32 你們必認識真理，真理必叫你們得以自由。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "b1df872b813a2d3eb73a0445a56ad8e0b7566438b2649276458a9a0969e9b561",
+      "chars": 66,
+      "preview": "<speak>12#1 註解：生命的光憑著人裏面生命的感覺，在人裏面照耀。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "afae27eaebdbead4ebfc785aa4ec580e38da85006c86cb1e3381ea3d21c650a5",
+      "chars": 64,
+      "preview": "<speak>32#1 這真理並不是道理上的真理，乃是神聖事物的實際。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

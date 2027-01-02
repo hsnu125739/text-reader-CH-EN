@@ -1,16 +1,15 @@
 {
   "version": 2,
-  "blockCount": 3,
+  "blockCount": 5,
   "roleCounts": {
-    "body": 2,
-    "verse": 1
+    "verse": 5
   },
   "sentenceCount": 5,
-  "totalBillableChars": 286,
+  "totalBillableChars": 328,
   "sentenceHashes": [
     "c0595062391d4da97c0701ceb08690dc4025e0d678b54c947f8fc998ffaefa56",
-    "30990e639dcfbbc667081585c324f5e54e0fa058aacfe4f8c8e1d1c7312d3cef",
-    "c226b04591c2063c53ce9f66df9f8c8d2004051ee0b07886885bea6c6c68d22f",
+    "050c90633f71bf7bdceb769d68793c726856be8f50706a4a270850ae9763cdff",
+    "ee6716cd461fb4308385ffcd315b2128e231142cee92f5f43184423da98731de",
     "9d2c091e0b6f69d8d1afb7bba8b073a12062e9550b22998b5392b2ae87ec9559",
     "598a49496541af9f8bfc9afc16ad7afc6f3a462a0da1b8f0ad45ba6b4df7afc4"
   ],
@@ -23,14 +22,28 @@
       "textPreview": "讀經：帖前二章"
     },
     {
-      "role": "body",
+      "role": "verse",
       "skipped": false,
       "page": 1,
-      "textHash": "aed7734dd2b9d69fcdf8299988efd14957fa02a765d43b86641fa000cbc9eaa3",
-      "textPreview": "2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。 2:8 我們既這樣愛你們，…"
+      "textHash": "e961ce19f82dcb6035f7f8557b19325ae5c55a55ff73c85ab9da738bfd671d58",
+      "textPreview": "2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。"
     },
     {
-      "role": "body",
+      "role": "verse",
+      "skipped": false,
+      "page": 1,
+      "textHash": "322eca06a27f1066ec6dd9ab3bda1bae2c23f9198efe9c26a95c992e9d503407",
+      "textPreview": "2:8 我們既這樣愛你們，不但願意將福音傳給你們，連自己的性命也願意給，因為你們是我們所疼愛的弟…"
+    },
+    {
+      "role": "verse",
+      "skipped": false,
+      "page": 1,
+      "textHash": "c21e49f9b22a8cfb8d2de7931bbadb25f37b89ee28ff46423f2f50c649fdd984",
+      "textPreview": "2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道給你們眾人聽。"
+    },
+    {
+      "role": "verse",
       "skipped": false,
       "page": 1,
       "textHash": "53f18303876947c2dc16905309a00dc40d4f37d56a40c43473bbd14ee06d5e69",
@@ -47,28 +60,28 @@
     },
     {
       "block": 1,
-      "role": "body",
+      "role": "verse",
       "lang": "zh",
       "textHash": "e961ce19f82dcb6035f7f8557b19325ae5c55a55ff73c85ab9da738bfd671d58",
       "textPreview": "2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。"
     },
     {
-      "block": 1,
-      "role": "body",
+      "block": 2,
+      "role": "verse",
       "lang": "zh",
       "textHash": "322eca06a27f1066ec6dd9ab3bda1bae2c23f9198efe9c26a95c992e9d503407",
       "textPreview": "2:8 我們既這樣愛你們，不但願意將福音傳給你們，連自己的性命也願意給，因為你們是我們所疼愛的弟兄。"
     },
     {
-      "block": 1,
-      "role": "body",
+      "block": 3,
+      "role": "verse",
       "lang": "zh",
       "textHash": "c21e49f9b22a8cfb8d2de7931bbadb25f37b89ee28ff46423f2f50c649fdd984",
       "textPreview": "2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道給你們眾人聽。"
     },
     {
-      "block": 2,
-      "role": "body",
+      "block": 4,
+      "role": "verse",
       "lang": "zh",
       "textHash": "53f18303876947c2dc16905309a00dc40d4f37d56a40c43473bbd14ee06d5e69",
       "textPreview": "2:10 我們向你們是何等聖潔公義無可指摘。"
@@ -81,14 +94,14 @@
       "preview": "<speak>本篇讀經：帖前二章<break time=\"320ms\"/></speak>"
     },
     {
-      "hash": "30990e639dcfbbc667081585c324f5e54e0fa058aacfe4f8c8e1d1c7312d3cef",
-      "chars": 49,
-      "preview": "<speak>2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。</speak>"
+      "hash": "050c90633f71bf7bdceb769d68793c726856be8f50706a4a270850ae9763cdff",
+      "chars": 70,
+      "preview": "<speak>2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。<break time=\"320ms\"/></speak>"
     },
     {
-      "hash": "c226b04591c2063c53ce9f66df9f8c8d2004051ee0b07886885bea6c6c68d22f",
-      "chars": 65,
-      "preview": "<speak>2:8 我們既這樣愛你們，不但願意將福音傳給你們，連自己的性命也願意給，因為你們是我們所疼愛的弟兄。</speak>"
+      "hash": "ee6716cd461fb4308385ffcd315b2128e231142cee92f5f43184423da98731de",
+      "chars": 86,
+      "preview": "<speak>2:8 我們既這樣愛你們，不但願意將福音傳給你們，連自己的性命也願意給，因為你們是我們所疼愛的弟兄。<break time=\"320ms\"/></…"
     },
     {
       "hash": "9d2c091e0b6f69d8d1afb7bba8b073a12062e9550b22998b5392b2ae87ec9559",
