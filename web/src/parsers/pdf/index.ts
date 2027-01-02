@@ -504,7 +504,8 @@ export async function parsePdfFile(
       hintedBlocks.map((b) => hintsById.get(b.id)),
       dominantCategory,
       pageCategories,
-      options?.priorStyleState
+      options?.priorStyleState,
+      { onDegradation: (d) => degradations.push(d) }
     );
 
     const firstH1 = blocks.find(

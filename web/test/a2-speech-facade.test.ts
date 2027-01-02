@@ -125,7 +125,7 @@ describe('A2 播放器門面（core/player）', () => {
       if (rel === `core${path.sep}sentences.ts`) continue;
       const src = readFileSync(file, 'utf8');
       if (
-        /from\s+['"][^'"]*(speech\/(lexicon|normalizer|options|prepare|script|ssml-builder)|player\/(facade|reader-player|synthesis|preload))['"]/.test(
+        /from\s+['"][^'"]*(speech\/(lexicon|lexicon-data|normalizer|options|prepare|script|ssml-builder)|player\/(facade|ports|reader-player|synthesis|preload))['"]/.test(
           src,
         )
       ) {

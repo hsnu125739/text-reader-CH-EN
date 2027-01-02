@@ -158,10 +158,8 @@ export function fromFinalBlock(block: FinalBlock): PersistedBlock {
   return flags.length > 0 ? { ...rest, flags } : rest;
 }
 
-/** parser 產出 → ExtractedDoc（adapter 邊界；同步入口與續載共用） */
-export function toExtractedDoc(parsed: WebParseResult): ExtractedDoc {
-  const items = parsed.blocks.map((block, i) => toExtractedItem(block, parsed.layoutHints?.[i]));
-  const meta: ExtractedDocMeta = {
+function toExtractedDocMeta(parsed: WebParseResult): ExtractedDocMeta {
+  return {
     title: parsed.title,
     sourceFormat: parsed.sourceFormat,
     detectedLayout: parsed.detectedLayout,
@@ -182,7 +180,12 @@ export function toExtractedDoc(parsed: WebParseResult): ExtractedDoc {
       ? { puaFonts: parsed.puaFonts }
       : {}),
   };
-  return { meta, items };
+}
+
+/** parser 產出 → ExtractedDoc（adapter 邊界；同步入口與續載共用） */
+export function toExtractedDoc(parsed: WebParseResult): ExtractedDoc {
+  const items = parsed.blocks.map((block, i) => toExtractedItem(block, parsed.layoutHints?.[i]));
+  return { meta: toExtractedDocMeta(parsed), items };
 }
 
 /**
@@ -211,7 +214,7 @@ export function toStructuredDoc(
     degradations: [],
   };
   return {
-    meta: toExtractedDoc(parsed).meta,
+    meta: toExtractedDocMeta(parsed),
     decision,
     blocks: parsed.blocks.map(toStructuredBlock),
   };

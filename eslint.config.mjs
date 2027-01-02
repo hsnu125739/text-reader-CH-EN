@@ -72,13 +72,14 @@ import reactHooks from 'eslint-plugin-react-hooks';
 // speech-text is a shared leaf and stays importable).
 const speechInternalModules = [
   'lexicon',
+  'lexicon-data',
   'normalizer',
   'options',
   'prepare',
   'script',
   'ssml-builder',
 ];
-const playerInternalModules = ['facade', 'reader-player', 'synthesis', 'preload'];
+const playerInternalModules = ['facade', 'ports', 'reader-player', 'synthesis', 'preload'];
 const internalImportPatterns = (dir, modules, message) => ({
   group: modules.flatMap((name) => [
     `**/${dir}/${name}`,
@@ -104,13 +105,13 @@ const speechPlayerInternalPatterns = [
 const speechPlayerInternalSyntaxSelectors = [
   {
     selector:
-      'ImportExpression[source.value=/[/]speech[/](lexicon|normalizer|options|prepare|script|ssml-builder)$/]',
+      'ImportExpression[source.value=/[/]speech[/](lexicon|lexicon-data|normalizer|options|prepare|script|ssml-builder)$/]',
     message:
       'speech internals are not importable here; go through the core/speech facade (A2).',
   },
   {
     selector:
-      'ImportExpression[source.value=/[/]player[/](facade|reader-player|synthesis|preload)$/]',
+      'ImportExpression[source.value=/[/]player[/](facade|ports|reader-player|synthesis|preload)$/]',
     message:
       'player internals are not importable here; go through the core/player facade (A2).',
   },
@@ -384,6 +385,72 @@ const layeringPlugin = {
                 `${cycle.map((f) => relative(WEB_SRC, f).split(sep).join('/')).join(' -> ')}. ` +
                 'Break the cycle (extract shared types/logic downward or inject via ports).',
             });
+          },
+        };
+      },
+    },
+    // M2 格式分支禁令與 M5 中間層型別禁令設為獨立 rule，避免 flat-config
+    // 同名 no-restricted-syntax 互相覆蓋（並保留各層動態 import() 護欄）。
+    'no-format-branch': {
+      meta: { type: 'problem', schema: [] },
+      create(context) {
+        const FORMAT_RE = /^(txt|md|paste|docx|epub|pdf|url|gdoc)$/;
+        const EQ_OPS = new Set(['===', '!==', '==', '!=']);
+        const isFormatLiteral = (node) =>
+          node?.type === 'Literal' && typeof node.value === 'string' && FORMAT_RE.test(node.value);
+        return {
+          BinaryExpression(node) {
+            if (!EQ_OPS.has(node.operator)) return;
+            if (isFormatLiteral(node.left) || isFormatLiteral(node.right)) {
+              context.report({
+                node,
+                message:
+                  'orchestration must not branch on format names; read capabilities declarations instead (M2).',
+              });
+            }
+          },
+          SwitchStatement(node) {
+            const propName = node.discriminant?.property?.name;
+            if (propName === 'format' || propName === 'sourceFormat') {
+              context.report({
+                node,
+                message:
+                  'orchestration must not switch on format; read capabilities declarations instead (M2).',
+              });
+            }
+          },
+        };
+      },
+    },
+    'no-persisted-block': {
+      meta: {
+        type: 'problem',
+        schema: [
+          {
+            type: 'object',
+            properties: { allowPersistedBlock: { type: 'boolean' } },
+            additionalProperties: false,
+          },
+        ],
+      },
+      create(context) {
+        const allowPersistedBlock = Boolean(context.options[0]?.allowPersistedBlock);
+        return {
+          Identifier(node) {
+            if (node.name === 'TextBlock') {
+              context.report({
+                node,
+                message: allowPersistedBlock
+                  ? 'use PersistedBlock at the Enrich decision boundary, not TextBlock (M5 D-S4).'
+                  : 'intermediate layer must not reference TextBlock; circulate Raw/Cleaned/Structured/Final and convert at domain/block-boundary (M5 D-S4).',
+              });
+            } else if (!allowPersistedBlock && node.name === 'PersistedBlock') {
+              context.report({
+                node,
+                message:
+                  'intermediate layer must not reference PersistedBlock; circulate Raw/Cleaned/Structured/Final and convert at domain/block-boundary (M5 D-S4).',
+              });
+            }
           },
         };
       },
@@ -760,9 +827,8 @@ export default tseslint.config(
     },
   },
   {
-    // M2 DoD：編排無格式名分支——格式差異只經 capabilities 宣告與
-    // Probe/Extract adapter；以格式名字面量做相等比較或 switch 分派
-    // 一律 error（型別位置的格式聯集、資料欄位值不受限）。
+    // M2 DoD：編排無格式名分支——獨立 rule layering/no-format-branch，
+    // 不覆蓋前置 no-restricted-syntax（保留動態 import() 門面護欄）。
     files: [
       'web/src/app/orchestrator/**/*.ts',
       'web/src/app/import-document.ts',
@@ -772,27 +838,7 @@ export default tseslint.config(
       'web/src/core/ai-decisions.ts',
     ],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector:
-            "BinaryExpression[operator=/^(===|!==|==|!=)$/][left.type='Literal'][left.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
-          message:
-            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
-        },
-        {
-          selector:
-            "BinaryExpression[operator=/^(===|!==|==|!=)$/][right.type='Literal'][right.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
-          message:
-            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
-        },
-        {
-          selector:
-            'SwitchStatement[discriminant.property.name=/^(format|sourceFormat)$/]',
-          message:
-            'orchestration must not switch on format; read capabilities declarations instead (M2).',
-        },
-      ],
+      'layering/no-format-branch': 'error',
     },
   },
   {
@@ -832,10 +878,8 @@ export default tseslint.config(
   },
 
   {
-    // M5 DoD（D-S4）：中間層禁用持久化區塊型別——編排層與階段內部
-    // 只流通 Raw/Cleaned/Structured/Final；PersistedBlock 僅邊界模組
-    // 可見（block-boundary/rebuild/ai-decisions/edit-document/
-    // reanalyze/components/App 不在此清單），parser 內部依 §4.1 零改。
+    // M5 DoD（D-S4）：中間層禁用持久化區塊型別——獨立 rule layering/no-persisted-block，
+    // 不再覆蓋前置 M2 與動態 import() 護欄。
     files: [
       'web/src/app/orchestrator/**/*.ts',
       'web/src/app/import-document.ts',
@@ -860,52 +904,15 @@ export default tseslint.config(
       'web/src/domain/capabilities.ts',
     ],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: "Identifier[name='TextBlock']",
-          message:
-            'intermediate layer must not reference TextBlock; circulate Raw/Cleaned/Structured/Final and convert at domain/block-boundary (M5 D-S4).',
-        },
-        {
-          selector: "Identifier[name='PersistedBlock']",
-          message:
-            'intermediate layer must not reference PersistedBlock; circulate Raw/Cleaned/Structured/Final and convert at domain/block-boundary (M5 D-S4).',
-        },
-      ],
+      'layering/no-persisted-block': 'error',
     },
   },
   {
     // M5/O2：ai-decisions（domain 型別＋core 邏輯）為 Enrich 決策邊界（PersistedBlock 可見），
-    // 但同樣禁用 shared 原名，邊界形狀一律以 PersistedBlock 明示。
+    // 但同樣禁用 shared 原名 TextBlock；M2 格式分支禁令已由獨立 rule 保障，無需重複貼上。
     files: ['web/src/domain/ai-decisions.ts', 'web/src/core/ai-decisions.ts'],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: "Identifier[name='TextBlock']",
-          message:
-            'use PersistedBlock at the Enrich decision boundary, not TextBlock (M5 D-S4).',
-        },
-        {
-          selector:
-            "BinaryExpression[operator=/^(===|!==|==|!=)$/][left.type='Literal'][left.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
-          message:
-            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
-        },
-        {
-          selector:
-            "BinaryExpression[operator=/^(===|!==|==|!=)$/][right.type='Literal'][right.value=/^(txt|md|paste|docx|epub|pdf|url|gdoc)$/]",
-          message:
-            'orchestration must not branch on format names; read capabilities declarations instead (M2).',
-        },
-        {
-          selector:
-            'SwitchStatement[discriminant.property.name=/^(format|sourceFormat)$/]',
-          message:
-            'orchestration must not switch on format; read capabilities declarations instead (M2).',
-        },
-      ],
+      'layering/no-persisted-block': ['error', { allowPersistedBlock: true }],
     },
   },
   {

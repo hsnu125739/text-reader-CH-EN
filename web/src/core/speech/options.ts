@@ -15,7 +15,7 @@ import {
 import type { StructuredBlock } from '../../domain/types';
 import { detectDocumentFeatures } from '../features';
 import { getDistinctDocCategories } from '../rule-registry';
-import { resolveEffectiveLexicon } from './lexicon';
+import { resolveUserLexicon } from './lexicon';
 import { inferVoiceTier, type ProsodySpec } from './ssml-builder';
 
 export type SpanType =
@@ -641,7 +641,7 @@ export function resolveReadingProfile(
     },
     rolePolicy: resolveRolePolicy(settings),
     prosody,
-    lexicon: lexiconEnabled ? resolveEffectiveLexicon(userLexicon, category, features) : [],
+    lexicon: lexiconEnabled ? resolveUserLexicon(userLexicon, category, features) : [],
     twLocalizationEnabled,
     dialogueProsodyEnabled,
     hasDialogue,

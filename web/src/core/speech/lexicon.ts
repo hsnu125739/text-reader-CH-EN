@@ -233,6 +233,47 @@ function entryMatchesScope(
   return features.includes(entry.scope as FeatureId);
 }
 
+const EMPTY_LEXICON: readonly LexiconEntry[] = [];
+const scopedUserLexiconCache = new WeakMap<
+  readonly LexiconEntry[],
+  Map<string, readonly LexiconEntry[]>
+>();
+
+/**
+ * 解析目前類別／特徵生效的使用者詞條並以 WeakMap 維持穩定陣列參考：
+ * 內建三層詞庫由 `getBaseTrie(voiceCtx)` 單例快取，不混入此陣列，
+ * 讓下游 `userTrieCache` 在同文件逐句渲染時達 100% 命中。
+ */
+export function resolveUserLexicon(
+  userLexicon: readonly LexiconEntry[] | undefined,
+  category: DocCategory,
+  features: readonly FeatureId[] = []
+): readonly LexiconEntry[] {
+  if (!userLexicon || userLexicon.length === 0) return EMPTY_LEXICON;
+  const scopeKey = `${category}|${features.join(',')}`;
+  let byScope = scopedUserLexiconCache.get(userLexicon);
+  if (byScope) {
+    const cached = byScope.get(scopeKey);
+    if (cached) return cached;
+  } else {
+    byScope = new Map();
+    scopedUserLexiconCache.set(userLexicon, byScope);
+  }
+  const byMatch = new Map<string, LexiconEntry>();
+  for (const entry of userLexicon) {
+    const key = entry.match.trim();
+    if (!key) continue;
+    if (!entryMatchesScope(entry, category, features)) continue;
+    byMatch.set(key, { ...entry, match: key });
+  }
+  const resolved: readonly LexiconEntry[] =
+    byMatch.size === 0
+      ? EMPTY_LEXICON
+      : Array.from(byMatch.values()).sort((a, b) => b.match.length - a.match.length);
+  byScope.set(scopeKey, resolved);
+  return resolved;
+}
+
 /**
  * 合併內建與使用者詞典並依優先序去重：使用者 > 類別／特徵內建 > 通用內建，同優先序以長詞優先。
  */
@@ -386,9 +427,9 @@ export function applyReplaceLexiconToText(
   entries: readonly LexiconEntry[],
   voiceCtx?: VoiceLexiconContext
 ): string {
-  const replaceOnly = entries.filter((e) => e.action === 'replace');
-  if (replaceOnly.length === 0 && !voiceCtx) return text;
-  const hits = scanLexiconSpans(text, replaceOnly, voiceCtx).filter(
+  if (entries.length === 0 && !voiceCtx) return text;
+  // 直接傳原 entries 參考以命中 userTrieCache，再過濾 replace 命中
+  const hits = scanLexiconSpans(text, entries, voiceCtx).filter(
     (h) => h.entry.action === 'replace'
   );
   if (hits.length === 0) return text;

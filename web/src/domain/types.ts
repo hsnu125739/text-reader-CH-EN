@@ -139,6 +139,7 @@ export type DocumentSummary = Omit<
   | 'unmatchedOverrides'
   | 'glyphMap'
   | 'glyphSuggestions'
+  | 'puaFonts'
   | 'aiPreviewCache'
   | 'styleState'
   | 'fingerprintSignature'

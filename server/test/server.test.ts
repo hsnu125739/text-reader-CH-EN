@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import type { SQLInputValue } from 'node:sqlite';
 import { createApp } from '../src/app.js';
@@ -46,19 +47,24 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 
 describe('AC-01: portable core', () => {
   it('app.ts and its imported modules do not import node:* modules', async () => {
-    const portableFiles = [
-      '../src/app.ts',
-      '../src/auth.ts',
-      '../src/errors.ts',
-      '../src/quota-store.ts',
-      '../src/gcp-tts.ts',
-      '../src/fetch-url.ts',
-      '../src/gemini.ts',
-      '../src/d1-quota-store.ts',
-      '../src/worker.ts',
-    ];
+    const srcRoot = fileURLToPath(new URL('../src', import.meta.url));
+    const nodeOnlyFiles = new Set(['index.ts', 'file-quota-store.ts']);
+    const portableFiles: string[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.name.endsWith('.ts')) {
+          const rel = relative(srcRoot, full).replace(/\\/g, '/');
+          if (!nodeOnlyFiles.has(rel)) portableFiles.push(rel);
+        }
+      }
+    };
+    await walk(srcRoot);
+    assert.ok(portableFiles.length >= 10, `expected >= 10 portable files, got ${portableFiles.length}`);
     for (const rel of portableFiles) {
-      const content = await readFile(new URL(rel, import.meta.url), 'utf-8');
+      const content = await readFile(join(srcRoot, rel), 'utf-8');
       assert.doesNotMatch(content, /from\s+['"]node:/, `${rel} must not import node:* modules`);
       assert.doesNotMatch(content, /@google-cloud\//, `${rel} must not import @google-cloud/*`);
     }

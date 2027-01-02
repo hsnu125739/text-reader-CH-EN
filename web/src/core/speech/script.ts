@@ -26,7 +26,6 @@ import {
   TRAILING_DASH_CITATION_RE,
 } from '../../domain/bible';
 import { bareUrlRe, footnoteRe } from './speech-text';
-import { getEffectiveCategory } from '../rule-registry';
 import { PUA_CHAR_RE, puaRunRe } from '../pua';
 import {
   applyReplaceLexiconToText,
@@ -796,14 +795,18 @@ export function renderDocumentScript(
   const blockOrder: string[] = [];
   const spokenByBlock = new Map<string, Array<{ spoken: string; lang: SentenceItem['lang'] }>>();
 
+  const fallbackCategory = doc.category ?? 'prose';
   for (const sentence of doc.sentences) {
-    const category = getEffectiveCategory(doc, sentence.blockId);
+    const pageNumber = blockPageMap.get(sentence.blockId);
+    const category =
+      (doc.pageCategories && pageNumber !== undefined
+        ? doc.pageCategories[pageNumber]
+        : undefined) ?? fallbackCategory;
     let profile = profileCache.get(category);
     if (!profile) {
       profile = resolveReadingProfile(category, settings, features, userLexicon);
       profileCache.set(category, profile);
     }
-    const pageNumber = blockPageMap.get(sentence.blockId);
     const isSlidePageStart =
       profile.category === 'slides' && pageNumber !== undefined && pageNumber !== prevSlidePage;
     if (profile.category === 'slides' && pageNumber !== undefined) {

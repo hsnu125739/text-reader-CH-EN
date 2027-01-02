@@ -314,10 +314,12 @@ describe('M5 型別強制（D-S4）與 pipeline 解散（§7.2）', () => {
     }
   });
 
-  it('eslint D-S4 規則存在且涵蓋中間層', () => {
+  it('eslint D-S4 規則存在且涵蓋中間層（獨立 rule 不覆蓋前置 M2／動態 import 護欄）', () => {
     const config = readFileSync(path.join(HERE, '../../eslint.config.mjs'), 'utf8');
-    expect(config).toContain("Identifier[name='TextBlock']");
-    expect(config).toContain("Identifier[name='PersistedBlock']");
+    expect(config).toContain("'layering/no-persisted-block'");
+    expect(config).toContain("'layering/no-format-branch'");
+    expect(config).toContain("node.name === 'TextBlock'");
+    expect(config).toContain("node.name === 'PersistedBlock'");
     expect(config).toContain('app/enrich-subpipeline.ts');
     expect(config).toContain('M5 D-S4');
   });

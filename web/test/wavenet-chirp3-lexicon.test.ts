@@ -1,5 +1,6 @@
 import type { DocumentRecord, SentenceItem } from '@reader/shared';
 import { describe, expect, it } from 'vitest';
+import { resolveUserLexicon } from '../src/core/speech/lexicon';
 import {
   BUILTIN_POLYPHONE_RULES,
   BUILTIN_TW_LOCALIZATION_RULES,
@@ -183,5 +184,16 @@ describe('WaveNet / Chirp 3: HD 實證分層詞典與 Trie 引擎', () => {
     const naturalWei4 = '捨己為人、為人類福祉、為人民服務，因為人需要成為人與作為人。';
     expect(speak(naturalWei4, WAVENET_PLAIN)).toBe(naturalWei4);
     expect(speak(naturalWei4, CHIRP3_PLAIN)).toBe(naturalWei4);
+  });
+
+  it('resolveUserLexicon 維持穩定陣列參考（不混入內建詞條，確保 userTrieCache 命中）', () => {
+    expect(resolveUserLexicon(undefined, 'prose', [])).toBe(resolveUserLexicon([], 'prose', []));
+    const custom: LexiconEntry[] = [
+      { id: 'u1', match: '專名', action: 'replace', value: '磚名', source: 'user' },
+    ];
+    const first = resolveUserLexicon(custom, 'prose', ['bible_refs']);
+    const second = resolveUserLexicon(custom, 'prose', ['bible_refs']);
+    expect(first).toBe(second);
+    expect(first).toHaveLength(1);
   });
 });

@@ -1,6 +1,6 @@
 import { synthesizeTts } from '../api/client';
 import { audioCacheStore } from '../adapters/db';
-import type { PlayerAdapters } from '../core/player/ports';
+import type { PlayerAdapters } from '../core/player';
 import type { BackgroundTaskRunner } from './background-tasks';
 
 /**
