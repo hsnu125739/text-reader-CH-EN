@@ -22,7 +22,7 @@ import {
 } from '../src/core/rebuild';
 import {
   applyAiDecisions,
-} from '../src/domain/ai-decisions';
+} from '../src/core/ai-decisions';
 import {
   applyOverridesToBlocks,
   assignBlockAnchors,

@@ -4,7 +4,7 @@
  * cleaner.ts 已刪除（36 export 內部化，DoD ≤3 見 core/clean/index 門面）。
  * 合法消費者僅：Clean 步驟（rule-registry）、Extract 內部預清理
  * （parsers/*，含 pdf 複合階段內部）、Finalize 句切（sentences 的
- * isDecorativeSeparator）、Enrich（domain/ai-decisions 的目錄/章節判定）。
+ * isDecorativeSeparator）、Enrich（core/ai-decisions 的目錄/章節判定）。
  * app／components／hooks／adapters 禁止直 import（eslint 強制），
  * 一律經 Clean 階段入口。聖經知識住 domain/bible、朗讀清理住
  * core/speech/speech-text，不再經此轉手。

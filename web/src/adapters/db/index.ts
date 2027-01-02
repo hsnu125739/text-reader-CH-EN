@@ -31,14 +31,30 @@ import {
   saveSettings,
   saveSource,
   saveTemplate,
+  updateDocument,
   updateDocumentProgress,
+  type DocWriteOrigin,
   type LibraryImportInput,
   type LibraryImportResult,
   type LibrarySnapshot,
+  type UpdateDocumentOptions,
+  type UpdateDocumentResult,
 } from './repository';
 
 export { DB_NAME } from './repository';
-export type { LibraryImportInput, LibraryImportResult, LibrarySnapshot };
+export type {
+  DocWriteOrigin,
+  LibraryImportInput,
+  LibraryImportResult,
+  LibrarySnapshot,
+  UpdateDocumentOptions,
+  UpdateDocumentResult,
+};
+export {
+  subscribeDocChanges,
+  type DocChangeMessage,
+} from './broadcast';
+export { revOf } from './doc-merge';
 export { deriveSummary, fillSettingsDefaults } from './schema';
 export { StorageError, classifyStorageError, type StorageErrorCode } from './errors';
 
@@ -53,11 +69,16 @@ export { StorageError, classifyStorageError, type StorageErrorCode } from './err
  * 維持具名 export；錯誤型別同理。
  */
 
-/** 文件兩層（摘要＋完整文件同交易；刪除寫 tombstone） */
+/**
+ * 文件兩層（摘要＋完整文件同交易；刪除寫 tombstone）。
+ * update 為 O3 統一寫入入口（CAS rev＋欄位級 merge＋跨分頁廣播）；
+ * save 為相容包裝，新程式碼用 update 取回落盤文件同步 rev。
+ */
 export const documentStore = {
   listSummaries,
   get: getDocument,
   save: saveDocument,
+  update: updateDocument,
   updateProgress: updateDocumentProgress,
   delete: deleteDocument,
   isTombstoned,

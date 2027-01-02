@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DocumentRecord } from '@reader/shared';
 import type { BackgroundTaskRunner } from '../app/background-tasks';
+import { createPlayerAdapters } from '../app/player-assembly';
 import {
   ReaderPlayer,
   type PlayerFacade,
@@ -47,7 +48,7 @@ export function usePlayer(ports: UsePlayerPorts) {
       null,
       (docId, index) => portsRef.current.onProgress(docId, index),
       (docId) => portsRef.current.onCacheChange(docId),
-      { backgroundTasks: portsRef.current.backgroundTasks },
+      createPlayerAdapters(portsRef.current.backgroundTasks),
     );
     playerRef.current = player;
     // A2 門面狀態訂閱：先取初值再訂閱（建構與訂閱間無狀態變化）

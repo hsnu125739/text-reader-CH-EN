@@ -88,8 +88,8 @@ describe('AC-02: passcode gate & SSRF protection', () => {
 
     const health = await app.request('/api/health');
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { ok: true, contractVersion: 2 });
-    assert.equal(health.headers.get('X-Contract-Version'), '2');
+    assert.deepEqual(await health.json(), { ok: true, contractVersion: 3 });
+    assert.equal(health.headers.get('X-Contract-Version'), '3');
 
     const missing = await app.request('/api/quota');
     assert.equal(missing.status, 401);
@@ -106,7 +106,7 @@ describe('AC-02: passcode gate & SSRF protection', () => {
       headers: AUTH_HEADERS,
     });
     assert.equal(ok.status, 200);
-    assert.deepEqual(await ok.json(), { ok: true, contractVersion: 2 });
+    assert.deepEqual(await ok.json(), { ok: true, contractVersion: 3 });
 
     assert.equal(verifyPasscode(PASSCODE, PASSCODE), true);
     assert.equal(verifyPasscode(PASSCODE, undefined), false);
@@ -1187,7 +1187,7 @@ describe('Cloudflare Workers & D1QuotaStore', () => {
 
       const healthRes = await worker.fetch(new Request('https://api.example/api/health'), env);
       assert.equal(healthRes.status, 200);
-      assert.deepEqual(await healthRes.json(), { ok: true, contractVersion: 2 });
+      assert.deepEqual(await healthRes.json(), { ok: true, contractVersion: 3 });
 
       const quotaRes = await worker.fetch(
         new Request('https://api.example/api/quota', { headers: AUTH_HEADERS }),

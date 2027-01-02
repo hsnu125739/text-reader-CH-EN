@@ -20,6 +20,7 @@ import {
   libraryStore,
   settingsStore,
   sourceStore,
+  subscribeDocChanges,
   templateStore,
 } from './adapters/db';
 import type { PipelineNotice } from './app/notices';
@@ -178,6 +179,20 @@ export function App() {
     sessionRef.current = session;
   }, [session]);
 
+  // O3 跨分頁同步：他分頁 doc-updated/deleted 廣播→重載書架摘要，
+  // 目前文件由 session 重載/提示（編輯中延後套用，不丟草稿）。
+  useEffect(
+    () =>
+      subscribeDocChanges((message) => {
+        void documentStore
+          .listSummaries()
+          .then(setDocs)
+          .catch(() => undefined);
+        void sessionRef.current?.handleExternalDocChange(message);
+      }),
+    [setDocs],
+  );
+
   // S4 背景任務組裝：enrichment／PUA／segment 續載共用同一 runner
   // （防重入、真取消、tombstone 檢查集中）；狀態回報轉入 session。
   const [{ runner: backgroundRunner, enrichment, segmentLoader }] = useState(() => {
@@ -187,7 +202,7 @@ export function App() {
         getActiveDoc: () => session.getActiveDoc(),
         getSettings: () => settingsRef.current,
         getPlayerIndex: () => session.getPlayerIndex(),
-        commitDoc: (doc) => session.commitDocument(doc, { persist: true }),
+        commitDoc: (doc) => session.commitDocument(doc, { persist: true, origin: 'ai' }),
         onAiBusyChange: session.setAiBusy,
         onAiNotice: session.setAiNotice,
         onPuaBusyChange: session.setPuaBusyDocId,
@@ -200,7 +215,7 @@ export function App() {
       {
         getActiveDoc: () => session.getActiveDoc(),
         getSettings: () => settingsRef.current,
-        saveDoc: session.saveDocument,
+        saveDoc: (doc) => session.saveDocument(doc, 'system'),
         commitDoc: (doc) => void session.commitDocument(doc),
         onBusyChange: session.setChunkBusy,
         onMissingSource: session.setMissingSourceDocId,
@@ -506,6 +521,15 @@ export function App() {
     setDocs(loadedDocs);
     setTemplates(loadedTemplates);
     setLexicon(loadedLexicon);
+    // O3：匯入覆蓋目前開啟的文件時同步 session（編輯中延後套用）
+    for (const doc of result.documents) {
+      void session.handleExternalDocChange({
+        type: 'doc-updated',
+        docId: doc.id,
+        rev: doc.rev ?? 0,
+        originTabId: 'self-import',
+      });
+    }
     if (selection.includeSettings) hydrateSettings(result.settings);
     await refreshCacheStats();
     return {

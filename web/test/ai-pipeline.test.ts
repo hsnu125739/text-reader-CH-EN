@@ -24,7 +24,7 @@ import {
   selectBlocksForAiClean,
   selectBlocksForAiHierarchy,
   selectCrossPageMergePairs,
-} from '../src/domain/ai-decisions';
+} from '../src/core/ai-decisions';
 
 describe('AI 決策與管線（domain/ai-decisions / pipeline）', () => {
   it('applyAiDecisions 依信心合併、100% 保留原文，restoreRuleRoles 完整還原並記錄 aiAutoRan', () => {

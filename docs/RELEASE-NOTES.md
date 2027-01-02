@@ -53,7 +53,7 @@
 每項記錄：日期、裝置/瀏覽器、結果。AI/TTS 項目會消耗真實免費額度，短句/小文件即可。
 
 ### 3.1 後端與解鎖
-- [ ] `GET /api/health` 回 ok 且 `contractVersion` 與前端一致（v2）
+- [ ] `GET /api/health` 回 ok 且 `contractVersion` 與前端一致（v3，O1 起；含 X-Request-Id header）
 - [ ] 錯誤通行碼：401、錯誤格式 `{error:{code,message}}`、停留解鎖畫面
 - [ ] 正確通行碼解鎖進入書架；重新整理後仍解鎖（localStorage，D-02）
 - [ ] 後端不可達時重新整理：離線放行可看書架並有提示（C-02）

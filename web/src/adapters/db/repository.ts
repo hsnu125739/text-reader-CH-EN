@@ -14,7 +14,16 @@ import {
   type SourceBlobRecord,
   type TombstoneRecord,
 } from '../../types/storage';
+import { broadcastDocChange } from './broadcast';
+import {
+  mergeDocuments,
+  revOf,
+  type DocMergeOptions,
+  type DocWriteOrigin,
+} from './doc-merge';
 import { classifyStorageError, StorageError } from './errors';
+
+export type { DocWriteOrigin } from './doc-merge';
 import {
   deriveSummary,
   fillSettingsDefaults,
@@ -180,23 +189,93 @@ export async function getDocument(id: string): Promise<FullDocument | undefined>
   });
 }
 
+export interface UpdateDocumentOptions extends DocMergeOptions {
+  /**
+   * 寫入者基底版本（CAS）：省略時取 doc.rev（舊文件無 rev 視為 0）。
+   * 與 IDB 現行 rev 不符時同交易重讀並欄位級 merge（doc-merge），
+   * 不做 last-write-wins 覆蓋。
+   */
+  expectedRev?: number;
+  /** 寫入來源（merge 欄位所有權判定）；預設 'user' */
+  origin?: DocWriteOrigin;
+  /**
+   * 意圖性整體覆蓋（匯入覆蓋等）：跳過 merge、以 incoming 為準，
+   * rev 仍單調遞增（max(現行, incoming)+1）。進度亦以 incoming 為準。
+   */
+  force?: boolean;
+}
+
+export type UpdateDocumentResult =
+  | { status: 'saved'; doc: FullDocument; rev: number; merged: boolean }
+  | { status: 'deleted' };
+
 /**
- * 摘要衍生＋完整文件同交易寫入（原子：任一失敗整筆 rollback）。
- * 文件已刪除（tombstone 命中）時丟棄背景寫入並回傳 false，不復活（C-166）。
+ * updateDoc 統一寫入入口（O3）：全部全文件寫入（使用者編輯/AI 背景/
+ * 分段續載/匯入/重新分析）皆經此，禁止繞過直寫 documents store。
+ * IDB 同交易內：查 tombstone（命中丟棄不復活 C-166）→ 重讀現行
+ * 文件與摘要 → CAS 檢查 expectedRev：相符直接寫入、rev+1；
+ * 不符欄位級 merge（AI 決策合併、不覆蓋使用者進度/編輯，見
+ * doc-merge）後 rev=現行+1。進度以摘要層錨點為權威（C-165）：
+ * 非 force 寫入一律保留現行摘要進度，全文件快照的舊進度不回滾。
+ * 成功後 BroadcastChannel 廣播 doc-updated（跨分頁同步）。
  */
-export async function saveDocument(doc: FullDocument): Promise<boolean> {
-  return guard(async () => {
+export async function updateDocument(
+  doc: FullDocument,
+  options: UpdateDocumentOptions = {},
+): Promise<UpdateDocumentResult> {
+  const result = await guard(async () => {
     const db = await getDb();
-    const summary = deriveSummary(doc);
     const tx = db.transaction(['summaries', 'documents', 'tombstones'], 'readwrite');
-    return withTx(tx, async () => {
+    return withTx(tx, async (): Promise<UpdateDocumentResult> => {
       const tombstone = await tx.objectStore('tombstones').get(doc.id);
-      if (tombstone) return false;
-      await tx.objectStore('summaries').put(summary);
-      await tx.objectStore('documents').put(doc);
-      return true;
+      if (tombstone) return { status: 'deleted' };
+      const [rawStored, rawSummary] = await Promise.all([
+        tx.objectStore('documents').get(doc.id),
+        tx.objectStore('summaries').get(doc.id),
+      ]);
+      const stored = rawStored ? validateFullDocument(rawStored) : undefined;
+      const storedRev = revOf(stored);
+      const expectedRev = options.expectedRev ?? revOf(doc);
+      const origin = options.origin ?? 'user';
+      let merged = false;
+      let next: FullDocument;
+      if (!stored || options.force) {
+        next = { ...doc };
+      } else if (expectedRev === storedRev) {
+        next = { ...doc };
+      } else {
+        next = mergeDocuments(stored, doc, origin, options);
+        merged = true;
+      }
+      // 進度權威在摘要層：非 force 且已有摘要時保留現行進度，
+      // 避免舊快照（AI 背景/他分頁）把進度回滾。
+      if (!options.force && rawSummary) {
+        const summary = validateSummary(rawSummary);
+        next = { ...next, lastSentenceIndex: summary.lastSentenceIndex };
+        if (summary.progressAnchor) next.progressAnchor = summary.progressAnchor;
+        else delete next.progressAnchor;
+      }
+      const rev = Math.max(storedRev, revOf(doc)) + 1;
+      next = { ...next, rev };
+      await tx.objectStore('summaries').put(deriveSummary(next));
+      await tx.objectStore('documents').put(next);
+      return { status: 'saved', doc: next, rev, merged };
     });
   });
+  if (result.status === 'saved') {
+    broadcastDocChange({ type: 'doc-updated', docId: doc.id, rev: result.rev });
+  }
+  return result;
+}
+
+/**
+ * 相容包裝（既有呼叫端/測試）：語意同 updateDocument 預設
+ * （origin='user'、CAS+merge），回傳是否落盤。新程式碼應直接用
+ * updateDocument 取回實際落盤文件（含新 rev/merge 結果）同步狀態。
+ */
+export async function saveDocument(doc: FullDocument): Promise<boolean> {
+  const result = await updateDocument(doc);
+  return result.status === 'saved';
 }
 
 /**
@@ -235,7 +314,7 @@ export async function updateDocumentProgress(
  * 不刪 templates／lexicon／settings（既有能力 C-146）。
  */
 export async function deleteDocument(id: string): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     const tx = db.transaction(
       ['summaries', 'documents', 'sources', 'audioCache', 'tombstones', 'bookmarks'],
@@ -255,6 +334,8 @@ export async function deleteDocument(id: string): Promise<void> {
     }
     });
   });
+  // O3 跨分頁：他分頁關閉已刪文件並重載書架
+  broadcastDocChange({ type: 'doc-deleted', docId: id });
 }
 
 export async function isTombstoned(documentId: string): Promise<boolean> {
@@ -309,26 +390,37 @@ export async function getSourcesUsage(): Promise<{ bytes: number; count: number 
   });
 }
 
-/** 清除全部原始檔，並於同一交易移除兩層的 sourceId（不誤覆寫內容） */
+/**
+ * 清除全部原始檔，並於同一交易移除兩層的 sourceId（不誤覆寫內容）。
+ * O3：受影響文件 rev+1（舊快照寫入將走 merge、不會把 sourceId 寫回），
+ * 交易後逐本廣播 doc-updated。
+ */
 export async function clearAllSources(): Promise<void> {
-  return guard(async () => {
+  const changed = await guard(async () => {
     const db = await getDb();
     const tx = db.transaction(['sources', 'summaries', 'documents'], 'readwrite');
     return withTx(tx, async () => {
     await tx.objectStore('sources').clear();
+    const affected = new Map<string, number>();
     for (const storeName of ['summaries', 'documents'] as const) {
       let cursor = await tx.objectStore(storeName).openCursor();
       while (cursor) {
         if (cursor.value.sourceId) {
           const next = { ...cursor.value };
           delete next.sourceId;
+          next.rev = revOf(cursor.value) + 1;
+          affected.set(cursor.value.id, next.rev);
           await cursor.update(next);
         }
         cursor = await cursor.continue();
       }
     }
+    return [...affected.entries()].map(([docId, rev]) => ({ docId, rev }));
     });
   });
+  for (const { docId, rev } of changed) {
+    broadcastDocChange({ type: 'doc-updated', docId, rev });
+  }
 }
 
 export async function requestPersistentStorage(): Promise<boolean> {
@@ -696,7 +788,7 @@ export async function getLibraryImportState(): Promise<{
 export async function importLibraryData(
   input: LibraryImportInput,
 ): Promise<LibraryImportResult> {
-  return guard(async () => {
+  const result = await guard(async () => {
     const db = await getDb();
     const tx = db.transaction(
       ['summaries', 'documents', 'sources', 'settings', 'templates', 'lexicon', 'tombstones', 'bookmarks'],
@@ -718,6 +810,7 @@ export async function importLibraryData(
       let overwrittenDocumentCount = 0;
       let revivedDocumentCount = 0;
       let writtenBookmarkCount = 0;
+      const writtenDocuments: FullDocument[] = [];
       for (const doc of input.documents) {
         if (existingDocs.has(doc.id)) overwrittenDocumentCount += 1;
         if (tombstoned.has(doc.id)) {
@@ -732,8 +825,16 @@ export async function importLibraryData(
         for (const key of sourceKeys) {
           await tx.objectStore('sources').delete(key);
         }
-        await tx.objectStore('summaries').put(deriveSummary(doc));
-        await tx.objectStore('documents').put(doc);
+        // O3：匯入覆蓋為意圖性 force（進度以備份為準），rev 單調遞增
+        // （max(現行, 備份)+1；舊備份無 rev 視為 0），舊快照後續寫入走 merge。
+        const existing = await tx.objectStore('documents').get(doc.id);
+        const written: FullDocument = {
+          ...doc,
+          rev: Math.max(revOf(existing), revOf(doc)) + 1,
+        };
+        writtenDocuments.push(written);
+        await tx.objectStore('summaries').put(deriveSummary(written));
+        await tx.objectStore('documents').put(written);
         if (input.bookmarks !== null) {
           // 書籤隨書覆蓋：先清該書既有書籤，再寫入備份中該書的書籤
           const bookmarkKeys = await tx
@@ -771,7 +872,7 @@ export async function importLibraryData(
       }
 
       return {
-        documents: input.documents,
+        documents: writtenDocuments,
         settings,
         lexicon: input.lexicon,
         templates: input.templates,
@@ -783,4 +884,8 @@ export async function importLibraryData(
       };
     });
   });
+  for (const doc of result.documents) {
+    broadcastDocChange({ type: 'doc-updated', docId: doc.id, rev: revOf(doc) });
+  }
+  return result;
 }

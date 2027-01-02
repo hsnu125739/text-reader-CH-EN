@@ -48,7 +48,7 @@ import {
   recordUserOverride,
   restorePreviousSnapshot,
 } from '../src/core/reanalyze';
-import { restoreRuleRoles } from '../src/domain/ai-decisions';
+import { restoreRuleRoles } from '../src/core/ai-decisions';
 import { deriveProgressAnchor } from '../src/domain/progress-anchor';
 import { DEFAULT_SETTINGS } from '../src/types/settings';
 

@@ -26,7 +26,7 @@ import {
   reanalyzeDocument,
   restorePreviousSnapshot,
 } from '../src/core/reanalyze';
-import { carryAiDecisionsExact, describeNextAiAction } from '../src/domain/ai-decisions';
+import { carryAiDecisionsExact, describeNextAiAction } from '../src/core/ai-decisions';
 import { deriveProgressAnchor } from '../src/domain/progress-anchor';
 import { DEFAULT_SETTINGS } from '../src/types/settings';
 
@@ -445,8 +445,8 @@ describe('S6 C-170 speech 重合成原則', () => {
       removeEventListener(): void {}
     }
     const signals: AbortSignal[] = [];
-    const adapters: Partial<PlayerAdapters> = {
-      synthesizeTts: async (req, signal) => {
+    const adapters: PlayerAdapters = {
+      synthesizeFn: async (req, signal) => {
         if (signal) signals.push(signal);
         // 預跑句合成掛起，模擬進行中的預跑（供中止斷言）
         if (req.content.includes('第三') || req.content.includes('第四')) {
@@ -454,8 +454,11 @@ describe('S6 C-170 speech 重合成原則', () => {
         }
         return { blob: new Blob([req.content]), mimeType: 'audio/mpeg', charsCharged: 1, tierRemaining: 1 };
       },
-      getAudio: async () => undefined,
-      putAudio: async () => true,
+      cacheStore: {
+        get: async () => undefined,
+        has: async () => false,
+        put: async () => true,
+      },
       createAudio: () => new FakeAudio(),
       createObjectURL: () => 'blob:x',
       revokeObjectURL: () => {},

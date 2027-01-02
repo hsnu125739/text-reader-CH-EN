@@ -1,5 +1,4 @@
 import type { DocumentRecord, SentenceItem, VoiceTier } from '@reader/shared';
-import { ApiClientError } from '../../api/client';
 import type { UserSettings } from '../../types/settings';
 import type { LexiconEntry } from '../../types/storage';
 import {
@@ -13,6 +12,7 @@ import type {
   PreloadRange,
 } from './facade';
 import type { SentenceAudioSource } from './synthesis';
+import { asSynthesisApiError } from './ports';
 
 /**
  * 離線預載引擎（F3，player 內部）：範圍夾限與逐句朗讀稿計畫、
@@ -138,13 +138,14 @@ export async function estimatePreloadPlan(
 
 /** 致命錯誤：續跑只會逐句重複失敗（且徒增請求），整批提前停止 */
 function fatalPreloadError(err: unknown): string | null {
-  if (!(err instanceof ApiClientError)) return null;
-  if (err.code === 'QUOTA_EXCEEDED') {
-    return err.message || '本月免費額度已用完，預載已停止。';
+  const apiErr = asSynthesisApiError(err);
+  if (!apiErr) return null;
+  if (apiErr.code === 'QUOTA_EXCEEDED') {
+    return apiErr.message || '本月免費額度已用完，預載已停止。';
   }
-  if (err.code === 'UNAUTHORIZED') return '通行碼已失效，請重新解鎖後再預載。';
-  if (err.code === 'CONFIG_MISSING') {
-    return err.message || '後端尚未設定 GCP TTS 憑證，預載已停止。';
+  if (apiErr.code === 'UNAUTHORIZED') return '通行碼已失效，請重新解鎖後再預載。';
+  if (apiErr.code === 'CONFIG_MISSING') {
+    return apiErr.message || '後端尚未設定 GCP TTS 憑證，預載已停止。';
   }
   return null;
 }

@@ -97,10 +97,26 @@ export function isBlockedHostOrIp(host: string): boolean {
   return isBlockedIpv4(h) || isBlockedIpv6(h);
 }
 
+/**
+ * SSRF 防禦縱深（O1）：拒絕 URL userinfo（`https://expected@evil/` 型
+ * 混淆與憑證外送）與非標準 port（僅 80/443；URL 解析器已將預設 port
+ * 正規化為空字串，故明示 :80/:443 與未明示同等放行）。每一跳轉址
+ * 經 assertSafeUrl 重驗時同樣適用。
+ */
+function assertNoUserinfoOrBadPort(url: URL): void {
+  if (url.username !== '' || url.password !== '') {
+    throw new HttpError(400, 'URL_BLOCKED', '網址不可包含使用者資訊（userinfo）。');
+  }
+  if (url.port !== '' && url.port !== '80' && url.port !== '443') {
+    throw new HttpError(400, 'URL_BLOCKED', '僅允許標準 port（80/443）的網址。');
+  }
+}
+
 export async function assertSafeUrl(url: URL, resolveHostname?: HostResolver): Promise<void> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new HttpError(400, 'URL_BLOCKED', '僅允許 http:// 或 https:// 協定。');
   }
+  assertNoUserinfoOrBadPort(url);
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (isBlockedHostOrIp(host)) {
     throw new HttpError(403, 'URL_BLOCKED', '禁止存取本機、內網或雲端中繼資料位址。');
@@ -125,6 +141,10 @@ export function normalizeTargetUrl(rawUrl: string): { url: URL; sourceFormat: 'g
     parsed = new URL(rawUrl);
   } catch {
     throw new HttpError(400, 'INVALID_INPUT', '網址格式無效。');
+  }
+  // O1：gdoc 正規化會重組 URL，先在原始 URL 驗 userinfo/port，避免被洗掉
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    assertNoUserinfoOrBadPort(parsed);
   }
   if (parsed.hostname === 'docs.google.com') {
     const match = /^\/document\/d\/([a-zA-Z0-9_-]+)/.exec(parsed.pathname);

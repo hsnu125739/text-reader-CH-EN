@@ -1,74 +1,23 @@
 import type { DocumentRecord, SentenceItem } from '@reader/shared';
-import {
-  synthesizeTts,
-  type TtsRequest,
-  type TtsResponse,
-} from '../../api/client';
-import { audioCacheStore } from '../../adapters/db';
-import type { BackgroundTaskRunner } from '../../app/background-tasks';
-import type { AudioCacheEntry } from '../../types/storage';
 import type { PreparedSentenceSpeech } from '../speech/prepare';
+import type { PlayerAdapters } from './ports';
+
+export type {
+  AudioCacheStorePort,
+  BackgroundTaskPort,
+  PlayerAdapters,
+  PlayerAudioElement,
+  SynthesizeFn,
+  TtsSynthesisResult,
+} from './ports';
 
 /**
  * 合成／音訊快取封裝（A2）：TTS 請求、內容定址快取鍵、in-flight
  * 去重與取消全在此門面後，UI 與播放狀態機只拿到 Blob。
+ * O2：合成／快取經 ports 注入（synthesizeFn／cacheStore），
+ * 本模組不直依 api/client 與 adapters/db；組裝在 app/player-assembly。
  * 本模組為 player 內部，外部不得直引（eslint 強制；測試除外）。
  */
-
-export interface PlayerAudioElement {
-  preload: string;
-  playbackRate: number;
-  src: string;
-  readonly ended: boolean;
-  play(): Promise<void>;
-  pause(): void;
-  addEventListener(type: 'ended' | 'error' | 'pause' | 'play', listener: () => void): void;
-  removeEventListener(type: 'ended' | 'error' | 'pause' | 'play', listener: () => void): void;
-}
-
-export interface PlayerAdapters {
-  synthesizeTts: (req: TtsRequest, signal?: AbortSignal) => Promise<TtsResponse>;
-  getAudio: (key: string) => Promise<AudioCacheEntry | undefined>;
-  /** 快取存在探測（F3 預載估算；不載入 Blob、不觸碰 LRU） */
-  hasAudio: (key: string) => Promise<boolean>;
-  putAudio: (entry: AudioCacheEntry, limitBytes: number) => Promise<boolean | void>;
-  createAudio: () => PlayerAudioElement;
-  createObjectURL: (blob: Blob) => string;
-  revokeObjectURL: (url: string) => void;
-  hashKey: (input: string) => Promise<string>;
-  now: () => number;
-  setInterval: (fn: () => void, ms: number) => number;
-  clearInterval: (id: number) => void;
-  mediaSession: MediaSession | null;
-  /** S4：speech 預跑共用背景任務抽象（防重入/取消/tombstone）；未注入時維持原行為 */
-  backgroundTasks?: BackgroundTaskRunner;
-}
-
-async function sha256Hex(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-export function createDefaultPlayerAdapters(): PlayerAdapters {
-  return {
-    synthesizeTts,
-    getAudio: audioCacheStore.get,
-    hasAudio: audioCacheStore.has,
-    putAudio: audioCacheStore.put,
-    createAudio: () => new Audio(),
-    createObjectURL: (blob) => URL.createObjectURL(blob),
-    revokeObjectURL: (url) => URL.revokeObjectURL(url),
-    hashKey: sha256Hex,
-    now: () => Date.now(),
-    setInterval: (fn, ms) => window.setInterval(fn, ms),
-    clearInterval: (id) => window.clearInterval(id),
-    mediaSession:
-      typeof navigator !== 'undefined' && 'mediaSession' in navigator
-        ? navigator.mediaSession
-        : null,
-  };
-}
 
 /**
  * C-170 speech 重合成原則：重新整理／分析後只依設定預跑朗讀定位後 N 句，
@@ -164,7 +113,7 @@ export class SentenceAudioSource {
   ): Promise<'cached' | 'inflight' | 'pending'> {
     const cacheKey = await this.adapters.hashKey(prepared.cacheKeyInput);
     if (this.inFlight.has(cacheKey)) return 'inflight';
-    return (await this.adapters.hasAudio(cacheKey)) ? 'cached' : 'pending';
+    return (await this.adapters.cacheStore.has(cacheKey)) ? 'cached' : 'pending';
   }
 
   async fetch(
@@ -176,7 +125,7 @@ export class SentenceAudioSource {
   ): Promise<AudioFetchResult> {
     const cacheKey = await this.adapters.hashKey(prepared.cacheKeyInput);
 
-    const cached = await this.adapters.getAudio(cacheKey);
+    const cached = await this.adapters.cacheStore.get(cacheKey);
     if (cached) return { blob: cached.blob, source: 'cached' };
 
     const existing = this.inFlight.get(cacheKey);
@@ -192,7 +141,7 @@ export class SentenceAudioSource {
       waiters: new Map(),
       promise: (async () => {
         try {
-          const res = await this.adapters.synthesizeTts(
+          const res = await this.adapters.synthesizeFn(
             {
               inputType: prepared.inputType,
               content: prepared.content,
@@ -201,9 +150,11 @@ export class SentenceAudioSource {
               tier: prepared.tier,
             },
             controller.signal,
+            // O1/D-16：冪等鍵＝音訊快取鍵，後端 60 秒去重防重送重扣
+            cacheKey,
           );
           const now = this.adapters.now();
-          await this.adapters.putAudio(
+          await this.adapters.cacheStore.put(
             {
               key: cacheKey,
               documentId: doc.id,

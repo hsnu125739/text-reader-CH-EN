@@ -7,7 +7,7 @@ import type {
   AiMergePairInput as ContractAiMergePairInput,
   AiOcrGlyphsRequest,
 } from '@reader/shared/contract';
-import { HttpError } from './errors.js';
+import { HttpError, upstreamFetchError } from './errors.js';
 
 export type AiCleanBlockInput = ContractAiCleanBlockInput;
 
@@ -146,15 +146,21 @@ async function requestDecisions(
   const { apiKey, model } = resolveDecisionModel(options);
   const fetchFn = options.fetchFn ?? fetch;
 
-  const res = await fetchFn(DECISIONS_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({ model, input: payload.input, questions: payload.questions }),
-    signal: AbortSignal.timeout(30_000),
-  });
+  let res: Response;
+  try {
+    res = await fetchFn(DECISIONS_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({ model, input: payload.input, questions: payload.questions }),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (err) {
+    // O1：逾時 504、網路錯誤 502，不再以未攔截例外變 500
+    throw upstreamFetchError('Gemini Decisions API 呼叫', err);
+  }
 
   if (res.status === 429) {
     const retryAfterSec = parseRetryAfterSec(res.headers.get('retry-after'));
@@ -164,7 +170,9 @@ async function requestDecisions(
     throw upstreamError('Gemini Decisions API 呼叫', res.status, await res.text());
   }
 
-  const body = (await res.json()) as { answers?: Record<string, DecisionAnswer> };
+  const body = (await res.json().catch(() => {
+    throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini Decisions API 回應格式無效。');
+  })) as { answers?: Record<string, DecisionAnswer> };
   if (!body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) {
     throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini Decisions API 回應缺少 answers 物件。');
   }
@@ -640,12 +648,8 @@ async function requestVisionModel(
       signal: controller.signal,
     });
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new RetryableVisionError(
-        new HttpError(502, 'UPSTREAM_ERROR', 'Gemini 視覺辨識逾時。')
-      );
-    }
-    throw err;
+    // O1：逾時 504、網路錯誤 502；兩者皆可退備援模型（RetryableVisionError）
+    throw new RetryableVisionError(upstreamFetchError('Gemini 視覺辨識', err));
   } finally {
     clearTimeout(timer);
   }
@@ -664,7 +668,9 @@ async function requestVisionModel(
     throw err;
   }
 
-  const data = (await res.json()) as {
+  const data = (await res.json().catch(() => {
+    throw new HttpError(502, 'UPSTREAM_ERROR', 'Gemini 視覺辨識回應格式無效。');
+  })) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
   };
   const parts = data.candidates?.[0]?.content?.parts ?? [];

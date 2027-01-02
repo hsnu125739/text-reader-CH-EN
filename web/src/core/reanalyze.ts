@@ -33,7 +33,7 @@ import { buildDocStyleState } from './structure/hierarchy';
 import { detectPrimaryLang } from './sentences';
 import { computeSha256Hex } from './staged-loader';
 import { PipelineError } from '../domain/errors';
-import { carryAiDecisionsExact } from '../domain/ai-decisions';
+import { carryAiDecisionsExact } from './ai-decisions';
 import { deriveProgressAnchor, resolveProgressAnchor } from '../domain/progress-anchor';
 import { applyGlyphMapToBlocks } from './pua';
 import type { NoticeSink } from '../app/notices';

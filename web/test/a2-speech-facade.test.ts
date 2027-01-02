@@ -219,14 +219,14 @@ function makeDoc(): DocumentRecord {
 }
 
 function createFacadeHarness(
-  synthesize?: PlayerAdapters['synthesizeTts'],
+  synthesize?: PlayerAdapters['synthesizeFn'],
 ): { player: PlayerFacade & PlayerPreloadPort; audio: FakeAudio; ttsContents: string[] } {
   const audio = new FakeAudio();
   const cache = new Map<string, AudioCacheEntry>();
   const ttsContents: string[] = [];
   let urlSeq = 0;
   const adapters: PlayerAdapters = {
-    synthesizeTts: async (req, signal) => {
+    synthesizeFn: async (req, signal) => {
       ttsContents.push(req.content);
       if (synthesize) return synthesize(req, signal);
       const res: TtsResponse = {
@@ -237,10 +237,12 @@ function createFacadeHarness(
       };
       return res;
     },
-    getAudio: async (key) => cache.get(key),
-    hasAudio: async (key) => cache.has(key),
-    putAudio: async (entry) => {
+    cacheStore: {
+      get: async (key) => cache.get(key),
+      has: async (key) => cache.has(key),
+      put: async (entry) => {
       cache.set(entry.key, entry);
+      },
     },
     createAudio: () => audio,
     createObjectURL: () => `blob:a2-${++urlSeq}`,

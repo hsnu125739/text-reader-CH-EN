@@ -138,3 +138,34 @@ UPDATE_CORPUS_BASELINE=1 npm run corpus
 npm.cmd run corpus
 $env:UPDATE_CORPUS_BASELINE='1'; npm.cmd run corpus; Remove-Item Env:UPDATE_CORPUS_BASELINE
 ```
+
+## 本機私有真實 corpus（O4 / D-16）
+
+真實檔案永不入 GitHub。repo 內只有工具與說明；真實檔、case.json、baseline
+全在本機 `corpus/private/`（gitignore），baseline 明細只存 hash 不存原文。
+
+```bash
+# 1. 建立本機 manifest（corpus/private-manifest.local.json，已 gitignore）：
+#    [{ "id": "f1-sheet-music", "category": "sheet_music", "source": "/abs/path/real.pdf" }, ...]
+#    category 為指定類別（fake 分類，不打真 AI）。
+# 2. 複製真實檔進 corpus/private/<id>/ 並產生 case.json
+node corpus/tools/setup-private-corpus.mjs
+# 3. 本機產生 baseline（先依 Q-18 人審差異報告）
+UPDATE_CORPUS_BASELINE=1 npm run corpus
+# 4. 之後回歸比對（public＋private 一起跑；CI 無 private 會警告但不失敗）
+npm run corpus
+# 5. 確認真實檔與 private baseline 未被 git 追蹤（輸出應不含 corpus/private）
+git status --porcelain
+```
+
+## E2E 冒煙（O4 / D-16）
+
+三條 Playwright 冒煙（`e2e/smoke.spec.ts`，後端全 mock、不真打 AI/TTS）：
+匯入播放進度留存、刪除 tombstone 跨分頁不復活、AI 分類 429 降級提示。
+
+```bash
+npx playwright install chromium   # 首次；或 PLAYWRIGHT_CHROMIUM_PATH=/path/to/chrome
+npm run e2e
+```
+
+CI 範本在 `docs/ci/e2e.yml`（手動複製到 `.github/workflows/` 啟用）。

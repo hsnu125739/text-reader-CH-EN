@@ -1,6 +1,6 @@
 import type { TtsLanguageCode, VoiceTier } from '@reader/shared';
 import { resolveVoiceTier } from '@reader/shared/contract';
-import { HttpError } from './errors.js';
+import { HttpError, upstreamFetchError } from './errors.js';
 
 export interface ServiceAccountKey {
   client_email: string;
@@ -365,16 +365,24 @@ export class GcpTtsClient {
       const jwt = `${unsigned}.${base64UrlEncode(new Uint8Array(sigBuf))}`;
 
       const doFetch = this.fetchFn;
-      const res = await doFetch(tokenUri, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
-        signal: AbortSignal.timeout(10_000),
-      });
+      let res: Response;
+      try {
+        res = await doFetch(tokenUri, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch (err) {
+        // O1：逾時 504、網路錯誤 502
+        throw upstreamFetchError('GCP OAuth 換發權杖', err);
+      }
       if (!res.ok) {
         throw upstreamError('GCP OAuth 換發權杖', res.status, await res.text());
       }
-      const data = (await res.json()) as { access_token?: string; expires_in?: number };
+      const data = (await res.json().catch(() => {
+        throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP OAuth 回應格式無效。');
+      })) as { access_token?: string; expires_in?: number };
       if (!data.access_token) {
         throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP OAuth 回應缺少 access_token。');
       }
@@ -410,22 +418,30 @@ export class GcpTtsClient {
     };
 
     const doFetch = this.fetchFn;
-    const res = await doFetch(TTS_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
-    });
+    let res: Response;
+    try {
+      res = await doFetch(TTS_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (err) {
+      // O1：逾時 504、網路錯誤 502（呼叫端退款路徑照常觸發）
+      throw upstreamFetchError('GCP Cloud TTS 合成', err);
+    }
 
     if (!res.ok) {
       const detail = await res.text();
       return { ok: false, status: res.status, message: extractGcpErrorMessage(detail) };
     }
 
-    const data = (await res.json()) as { audioContent?: string };
+    const data = (await res.json().catch(() => {
+      throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP Cloud TTS 回應格式無效。');
+    })) as { audioContent?: string };
     if (!data.audioContent) {
       throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP Cloud TTS 回應缺少 audioContent。');
     }
@@ -483,15 +499,23 @@ export class GcpTtsClient {
 
     const token = await this.getAccessToken();
     const doFetch = this.fetchFn;
-    const res = await doFetch(VOICES_ENDPOINT, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
+    let res: Response;
+    try {
+      res = await doFetch(VOICES_ENDPOINT, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (err) {
+      // O1：逾時 504、網路錯誤 502
+      throw upstreamFetchError('取得 GCP 聲線清單', err);
+    }
     if (!res.ok) {
       throw upstreamError('取得 GCP 聲線清單', res.status, await res.text());
     }
 
-    const data = (await res.json()) as {
+    const data = (await res.json().catch(() => {
+      throw new HttpError(502, 'UPSTREAM_ERROR', 'GCP 聲線清單回應格式無效。');
+    })) as {
       voices?: Array<{ name: string; languageCodes?: string[]; ssmlGender?: string }>;
     };
     const filtered: VoiceInfo[] = [];

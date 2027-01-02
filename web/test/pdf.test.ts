@@ -4,7 +4,7 @@ import { cleanTextForSpeech } from '../src/core/speech/speech-text';
 import {
   parseLocalFile,
 } from '../src/app/orchestrator';
-import { selectCrossPageMergePairs } from '../src/domain/ai-decisions';
+import { selectCrossPageMergePairs } from '../src/core/ai-decisions';
 import { PipelineError } from '../src/domain/errors';
 import { parsePdfFile } from '../src/parsers/pdf';
 import { buildPdfBytes, type PdfPageSpec, type PdfTextDrawOp } from './pdf-builder';

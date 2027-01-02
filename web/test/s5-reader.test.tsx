@@ -145,6 +145,10 @@ function renderReader(
       document: {
         get: vi.fn(async () => doc),
         save: callbacks.onSaveDocument as (d: DocumentRecord) => Promise<boolean>,
+        update: (async (d: DocumentRecord) => {
+          await callbacks.onSaveDocument(d);
+          return { status: 'saved', doc: d, rev: (d.rev ?? 0) + 1, merged: false };
+        }) as never,
         delete: vi.fn(async () => {}),
         isTombstoned: vi.fn(async () => false),
         updateProgress: vi.fn(async () => {}),

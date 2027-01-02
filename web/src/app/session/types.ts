@@ -212,7 +212,7 @@ export interface ReaderSessionPorts {
   stores?: {
     document?: Pick<
       typeof documentStore,
-      'get' | 'save' | 'delete' | 'isTombstoned' | 'updateProgress'
+      'get' | 'save' | 'update' | 'delete' | 'isTombstoned' | 'updateProgress'
     >;
     source?: Pick<typeof sourceStore, 'getByDocumentId'>;
     template?: Pick<typeof templateStore, 'save'>;

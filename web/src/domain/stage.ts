@@ -15,7 +15,7 @@
  *
  * D-S4 落地（M5）：lint 強制中間層禁用持久化區塊型別
  * （持久化區塊型別），僅邊界模組可見 PersistedBlock
- * （domain/block-boundary、core/rebuild、domain/ai-decisions、
+ * （domain/block-boundary、core/rebuild、core/ai-decisions、
  * app/edit-document、core/reanalyze、components、App 組裝層）；
  * parser 內部依 §4.1 零改（Extract 內部形狀，邊界轉換為 Raw）。
  */

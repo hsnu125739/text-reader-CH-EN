@@ -114,6 +114,10 @@ export function validateSummary(value: unknown): DocumentSummary {
   requireString(value, 'summaries', 'updatedAt');
   requireNumber(value, 'summaries', 'totalSentencesCount');
   requireArray(value, 'summaries', 'sentenceEstimatedSeconds');
+  // O3 rev：舊摘要無此欄位視為 0；有值須為非負有限數
+  if (value.rev !== undefined && (typeof value.rev !== 'number' || !Number.isFinite(value.rev) || value.rev < 0)) {
+    throw invalid('summaries', 'rev');
+  }
   if ('blocks' in value || 'sentences' in value) throw invalid('summaries', 'blocks/sentences');
   return value as unknown as DocumentSummary;
 }
@@ -125,6 +129,9 @@ export function validateFullDocument(value: unknown): FullDocument {
   requireArray(value, 'documents', 'blocks');
   requireArray(value, 'documents', 'sentences');
   requireNumber(value, 'documents', 'lastSentenceIndex');
+  if (value.rev !== undefined && (typeof value.rev !== 'number' || !Number.isFinite(value.rev) || value.rev < 0)) {
+    throw invalid('documents', 'rev');
+  }
   return value as unknown as FullDocument;
 }
 

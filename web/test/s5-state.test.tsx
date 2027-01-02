@@ -344,6 +344,12 @@ describe('S5 ScriptView 渲染視窗', () => {
         document: {
           get: vi.fn(async () => doc),
           save: vi.fn(async () => true),
+          update: vi.fn(async (d: DocumentRecord) => ({
+            status: 'saved' as const,
+            doc: d,
+            rev: (d.rev ?? 0) + 1,
+            merged: false,
+          })),
           delete: vi.fn(async () => {}),
           isTombstoned: vi.fn(async () => false),
           updateProgress: vi.fn(async () => {}),

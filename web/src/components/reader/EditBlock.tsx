@@ -15,7 +15,7 @@ import { useDebouncedDraft } from '../../hooks/useDebouncedDraft';
 import type { BlockRole } from '@reader/shared';
 import type { BlockEditOp } from '../../app/edit-document';
 import { BLOCK_FLAG_LABELS, getFlagGroup } from '../../core/confidence';
-import { isDefaultSkippedRole } from '../../domain/ai-decisions';
+import { isDefaultSkippedRole } from '../../core/ai-decisions';
 import { readerRenderStats } from './render-stats';
 
 export const EDIT_DEBOUNCE_MS = 400;

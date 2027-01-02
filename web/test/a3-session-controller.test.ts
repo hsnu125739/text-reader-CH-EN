@@ -93,6 +93,12 @@ function makeSession(doc: DocumentRecord = makeDoc()) {
       document: {
         get: vi.fn(async () => doc),
         save: vi.fn(async () => true),
+        update: vi.fn(async (d: DocumentRecord) => ({
+          status: 'saved' as const,
+          doc: d,
+          rev: (d.rev ?? 0) + 1,
+          merged: false,
+        })),
         delete: vi.fn(async () => {}),
         isTombstoned: vi.fn(async () => false),
         updateProgress: vi.fn(async () => {}),
@@ -113,7 +119,7 @@ async function openDoc(
 ) {
   await controller.openDocument({ id: doc.id });
   // 開書若句子重建有變會落盤一次（既有行為），後續斷言只計意圖落盤
-  ports?.stores.document.save.mockClear();
+  ports?.stores.document.update.mockClear();
 }
 
 describe('A3 session 門面（app/session）', () => {
@@ -212,7 +218,7 @@ describe('A3 controller 狀態機', () => {
       expect.any(String),
     );
     expect(ports.stores.document.updateProgress).toHaveBeenCalled();
-    expect(ports.stores.document.save).not.toHaveBeenCalled();
+    expect(ports.stores.document.update).not.toHaveBeenCalled();
   });
 
   it('commit 進度同步：背景 commit 落後不倒退進度', async () => {
@@ -227,8 +233,8 @@ describe('A3 controller 狀態機', () => {
     const { controller, ports, doc } = makeSession();
     await openDoc(controller, doc, ports);
     controller.intents.updateBlock('doc-1', 'b2', { role: 'heading' });
-    await vi.waitFor(() => expect(ports.stores.document.save).toHaveBeenCalledTimes(1));
-    const saved = (ports.stores.document.save.mock.calls as unknown[][])[0][0] as DocumentRecord;
+    await vi.waitFor(() => expect(ports.stores.document.update).toHaveBeenCalledTimes(1));
+    const saved = (ports.stores.document.update.mock.calls as unknown[][])[0][0] as DocumentRecord;
     const b2 = saved.blocks.find((b) => b.id === 'b2');
     expect(b2?.role).toBe('heading');
     expect(b2?.level).toBe(1);
@@ -249,7 +255,7 @@ describe('A3 controller 狀態機', () => {
     await vi.waitFor(() =>
       expect(controller.getState().ai.notice?.message).toContain('至少一個區塊'),
     );
-    expect(ports.stores.document.save).not.toHaveBeenCalled();
+    expect(ports.stores.document.update).not.toHaveBeenCalled();
   });
 
   it('還原二選一：有手動修正先待確認，確認後還原並提示', async () => {
@@ -260,9 +266,9 @@ describe('A3 controller 狀態機', () => {
     await openDoc(controller, doc, ports);
     controller.intents.requestRestore('rules');
     expect(controller.getState().pendingRestore).not.toBeNull();
-    expect(ports.stores.document.save).not.toHaveBeenCalled();
+    expect(ports.stores.document.update).not.toHaveBeenCalled();
     controller.confirmRestore('keep-user');
-    await vi.waitFor(() => expect(ports.stores.document.save).toHaveBeenCalled());
+    await vi.waitFor(() => expect(ports.stores.document.update).toHaveBeenCalled());
     expect(controller.getState().pendingRestore).toBeNull();
     await vi.waitFor(() =>
       expect(controller.getState().ai.notice?.message).toContain('已還原規則引擎原始判斷'),
@@ -283,7 +289,7 @@ describe('A3 controller 狀態機', () => {
     expect(controller.getState().pendingReanalyze).not.toBeNull();
     controller.cancelReanalyze();
     expect(controller.getState().pendingReanalyze).toBeNull();
-    expect(ports.stores.document.save).not.toHaveBeenCalled();
+    expect(ports.stores.document.update).not.toHaveBeenCalled();
   });
 
   it('倍速意圖同時轉發播放器與落設定', async () => {

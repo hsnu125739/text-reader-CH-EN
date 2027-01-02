@@ -4,7 +4,6 @@ import type {
 } from '@reader/shared';
 import type { UserSettings } from '../../types/settings';
 import type { LexiconEntry } from '../../types/storage';
-import { ApiClientError } from '../../api/client';
 import {
   getDocOptionContext,
   getReadingOption,
@@ -29,12 +28,14 @@ import type {
 } from './facade';
 import { estimatePreloadPlan, planPreload, runPreload } from './preload';
 import {
-  createDefaultPlayerAdapters,
   planPrefetchIndices,
   SentenceAudioSource,
+} from './synthesis';
+import {
+  asSynthesisApiError,
   type PlayerAdapters,
   type PlayerAudioElement,
-} from './synthesis';
+} from './ports';
 
 // 8-sample 靜音 WAV（8kHz 16-bit mono），於 user gesture 內同步解鎖單一 <audio> 元素
 const SILENT_WAV_DATA_URI =
@@ -87,11 +88,12 @@ function formatError(err: unknown, unlockError?: string | null): string {
       ? `瀏覽器阻擋自動播放，請再點一次播放鍵。（${extra}）`
       : '瀏覽器阻擋自動播放，請再點一次播放鍵。';
   }
-  if (err instanceof ApiClientError) {
-    if (err.code === 'QUOTA_EXCEEDED') return err.message;
-    if (err.code === 'UNAUTHORIZED') return '通行碼已失效，請重新解鎖。';
-    if (err.code === 'CONFIG_MISSING') return err.message || '後端尚未設定 GCP TTS 憑證。';
-    return err.message;
+  const apiErr = asSynthesisApiError(err);
+  if (apiErr) {
+    if (apiErr.code === 'QUOTA_EXCEEDED') return apiErr.message;
+    if (apiErr.code === 'UNAUTHORIZED') return '通行碼已失效，請重新解鎖。';
+    if (apiErr.code === 'CONFIG_MISSING') return apiErr.message || '後端尚未設定 GCP TTS 憑證。';
+    return apiErr.message;
   }
   if (err instanceof Error) return `音訊載入失敗：${err.message}`;
   return '網路連線異常，已暫停播放。';
@@ -139,10 +141,11 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
     // 相容舊呼叫端的狀態回呼；新呼叫端改用 subscribe()（A2 門面），可傳 null
     onState: ((state: PlayerState) => void) | null,
     onProgress: (documentId: string, index: number) => void,
-    onCacheChange?: (documentId: string) => void,
-    adapters?: Partial<PlayerAdapters>
+    onCacheChange: ((documentId: string) => void) | undefined,
+    // O2 DI：外部依賴全經 ports 注入，組裝在 app/player-assembly
+    adapters: PlayerAdapters
   ) {
-    this.adapters = { ...createDefaultPlayerAdapters(), ...adapters };
+    this.adapters = adapters;
     this.settings = settings;
     this.onState = onState ?? (() => {});
     this.onProgress = onProgress;

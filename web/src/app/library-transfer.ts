@@ -169,6 +169,10 @@ function validateDocument(value: unknown, path: string): void {
   requireFiniteNumber(value, 'lastSentenceIndex', path);
   requireFiniteNumber(value, 'totalEstimatedSeconds', path);
   optionalFiniteNumber(value, 'userBlockEditCount', path);
+  // O3 rev：舊備份無此欄位視為 0（匯入時 rev 單調遞增重發）；
+  // 新備份帶 rev 匯出、舊版匯入忽略未知欄位（雙向相容）。
+  optionalFiniteNumber(value, 'rev', path);
+  if (typeof value.rev === 'number' && value.rev < 0) throw invalid(`${path}.rev`);
   if (typeof value.aiCleaned !== 'boolean') throw invalid(`${path}.aiCleaned`);
   if (!Array.isArray(value.blocks) || value.blocks.length === 0) {
     throw invalid(`${path}.blocks`);

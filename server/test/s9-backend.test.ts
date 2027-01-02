@@ -131,12 +131,12 @@ describe('S9: 錯誤格式全端點統一＋契約 handshake', () => {
       const body = (await res.json()) as { error: { code: string; message: string } };
       assert.equal(body.error.code, 'UNAUTHORIZED', path);
       assert.equal(typeof body.error.message, 'string', path);
-      assert.equal(res.headers.get('X-Contract-Version'), '2', path);
+      assert.equal(res.headers.get('X-Contract-Version'), '3', path);
     }
 
     const notFound = await app.request('/api/nope', { headers: AUTH });
     assert.equal(notFound.status, 404);
-    assert.equal(notFound.headers.get('X-Contract-Version'), '2');
+    assert.equal(notFound.headers.get('X-Contract-Version'), '3');
     assert.equal(((await notFound.json()) as { error: { code: string } }).error.code, 'NOT_FOUND');
 
     const badBody = await app.request('/api/tts', { method: 'POST', headers: AUTH, body: 'not-json' });

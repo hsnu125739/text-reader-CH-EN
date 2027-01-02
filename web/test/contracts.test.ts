@@ -192,7 +192,7 @@ describe('shared/contract guard', () => {
       await getQuota();
       expect(onMismatch).toHaveBeenCalledTimes(1);
       expect(onMismatch).toHaveBeenCalledWith(99);
-      expect(seenHeaders[0].get('X-Contract-Version')).toBe('2');
+      expect(seenHeaders[0].get('X-Contract-Version')).toBe('3');
     } finally {
       vi.unstubAllGlobals();
       dispose();
