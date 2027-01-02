@@ -9,7 +9,7 @@
 import type { StyleFingerprint } from '@reader/shared';
 import type { PdfjsModule } from '../../core/pdfjs-loader';
 import { pickModeKey } from '../../core/structure/style';
-import type { DividerLine, PageLine, RawGlyph } from './types';
+import type { DividerLine, PageLine, PatternPath, RawGlyph } from './types';
 
 const BOLD_FONT_NAME_RE = /bold|black|heavy|semibold|demi|medi/i;
 const FONT_WEIGHT_SUFFIX_RE =
@@ -92,6 +92,8 @@ export function extractTextOpStyles(
   colors: (string | undefined)[] | null;
   dividers: DividerLine[];
   hasLargeImage: boolean;
+  /** 圖樣矩形路徑（pattern-rects v3.1）：含曲線／填色路徑與圖片 bbox */
+  patternPaths: PatternPath[];
 } {
   let hasFakeBold = false;
   let hasNonBlackColor = false;
@@ -111,16 +113,23 @@ export function extractTextOpStyles(
     if (hasFakeBold && hasNonBlackColor && hasPaths && hasImages) break;
   }
   if (!hasFakeBold && !hasNonBlackColor && !hasPaths && !hasImages) {
-    return { fakeBold: null, colors: null, dividers: [], hasLargeImage: false };
+    return { fakeBold: null, colors: null, dividers: [], hasLargeImage: false, patternPaths: [] };
   }
 
   const fakeBold: boolean[] | null = hasFakeBold ? [] : null;
   const colors: (string | undefined)[] | null = hasNonBlackColor ? [] : null;
   const dividers: DividerLine[] = [];
+  const patternPaths: PatternPath[] = [];
   let hasLargeImage = false;
-  const stateStack: { tr: number; color: string | undefined; ctm: number[] }[] = [];
+  const stateStack: {
+    tr: number;
+    color: string | undefined;
+    strokeColor: string | undefined;
+    ctm: number[];
+  }[] = [];
   let tr = 0;
   let color: string | undefined;
+  let strokeColor: string | undefined;
   let ctm: number[] = [1, 0, 0, 1, 0, 0];
 
   const pushSegment = (x1: number, y1: number, x2: number, y2: number) => {
@@ -149,11 +158,12 @@ export function extractTextOpStyles(
     const fn = opList.fnArray[i];
     const args = opList.argsArray[i] as unknown[];
     if (fn === ops.save) {
-      stateStack.push({ tr, color, ctm });
+      stateStack.push({ tr, color, strokeColor, ctm });
     } else if (fn === ops.restore) {
       const prev = stateStack.pop();
       tr = prev?.tr ?? 0;
       color = prev?.color;
+      strokeColor = prev?.strokeColor;
       ctm = prev?.ctm ?? [1, 0, 0, 1, 0, 0];
     } else if (fn === ops.transform && Array.isArray(args) && args.length >= 6) {
       ctm = mulMatrix(ctm, args as number[]);
@@ -161,23 +171,106 @@ export function extractTextOpStyles(
       tr = args[0];
     } else if (fn === ops.setFillRGBColor) {
       color = rgbArgsToHex(args);
+    } else if (fn === ops.setStrokeRGBColor) {
+      strokeColor = rgbArgsToHex(args);
     } else if (hasPaths && fn === ops.constructPath && Array.isArray(args)) {
-      // 僅收集真正會描邊繪製的線條／外框，排除 eoClip / clip / fill / endPath 等不可見裁切框
+      // 分隔線僅收集真正會描邊繪製的線條／外框，排除 eoClip / clip /
+      // endPath 等不可見裁切框；圖樣矩形（pattern-rects v3.1）另收
+      // 填色與含曲線路徑的 bbox——圓角問題框即因貝茲曲線被分隔線
+      // 收集的 straightOnly 丟棄，改由圖樣矩形強邊界看見。
       const nextFn = opList.fnArray[i + 1];
-      if (
-        nextFn !== ops.stroke &&
-        nextFn !== ops.closeStroke &&
-        nextFn !== ops.fillStroke &&
-        nextFn !== ops.eoFillStroke &&
-        nextFn !== ops.closeFillStroke &&
-        nextFn !== ops.closeEOFillStroke
-      ) {
-        continue;
-      }
+      const isStrokePaint =
+        nextFn === ops.stroke ||
+        nextFn === ops.closeStroke ||
+        nextFn === ops.fillStroke ||
+        nextFn === ops.eoFillStroke ||
+        nextFn === ops.closeFillStroke ||
+        nextFn === ops.closeEOFillStroke;
+      const isFillPaint =
+        nextFn === ops.fill ||
+        nextFn === ops.eoFill ||
+        nextFn === ops.fillStroke ||
+        nextFn === ops.eoFillStroke ||
+        nextFn === ops.closeFillStroke ||
+        nextFn === ops.closeEOFillStroke;
+      if (!isStrokePaint && !isFillPaint) continue;
       const subOps = args[0] as number[] | undefined;
       const coords = args[1] as ArrayLike<number> | undefined;
       if (!subOps || !coords) continue;
-      // 僅處理直線與矩形（跳過含曲線的圖示／QR／字形路徑）
+
+      // 圖樣矩形：所有可見路徑（含曲線，控制點 bbox 近似）一律矩形化，
+      // 不做形狀分類；雜訊過濾與合併在 pattern-rects 階段 1–2。
+      if (patternPaths.length < 8000) {
+        let px0 = Infinity;
+        let px1 = -Infinity;
+        let py0 = Infinity;
+        let py1 = -Infinity;
+        let closed = false;
+        let pci = 0;
+        const addPoint = (x: number, y: number) => {
+          const [tx, ty] = applyMatrix(ctm, x, y);
+          if (tx < px0) px0 = tx;
+          if (tx > px1) px1 = tx;
+          if (ty < py0) py0 = ty;
+          if (ty > py1) py1 = ty;
+        };
+        for (const op of subOps) {
+          if (op === ops.moveTo || op === ops.lineTo) {
+            if (pci + 1 < coords.length) addPoint(coords[pci], coords[pci + 1]);
+            pci += 2;
+          } else if (op === ops.curveTo) {
+            for (let k = 0; k < 3; k++) {
+              if (pci + 2 * k + 1 < coords.length) {
+                addPoint(coords[pci + 2 * k], coords[pci + 2 * k + 1]);
+              }
+            }
+            pci += 6;
+          } else if (op === ops.curveTo2 || op === ops.curveTo3) {
+            for (let k = 0; k < 2; k++) {
+              if (pci + 2 * k + 1 < coords.length) {
+                addPoint(coords[pci + 2 * k], coords[pci + 2 * k + 1]);
+              }
+            }
+            pci += 4;
+          } else if (op === ops.rectangle) {
+            if (pci + 3 < coords.length) {
+              const rx = coords[pci];
+              const ry = coords[pci + 1];
+              const rw = coords[pci + 2];
+              const rh = coords[pci + 3];
+              addPoint(rx, ry);
+              addPoint(rx + rw, ry + rh);
+            }
+            pci += 4;
+            closed = true;
+          } else if (op === ops.closePath) {
+            closed = true;
+          }
+        }
+        if (Number.isFinite(px0) && Number.isFinite(py0)) {
+          const paint: PatternPath['paint'] =
+            isStrokePaint && isFillPaint
+              ? 'fillStroke'
+              : isFillPaint
+                ? 'fill'
+                : 'stroke';
+          const pathColor = paint === 'stroke' ? strokeColor : color;
+          patternPaths.push({
+            x0: px0,
+            x1: px1,
+            y0: py0,
+            y1: py1,
+            source: 'vector',
+            closed,
+            paint,
+            ...(pathColor ? { color: pathColor } : {}),
+            segmentCount: subOps.length,
+          });
+        }
+      }
+
+      if (!isStrokePaint) continue;
+      // 分隔線僅處理直線與矩形（跳過含曲線的圖示／QR／字形路徑）
       const straightOnly = subOps.every(
         (op) =>
           op === ops.moveTo ||
@@ -220,12 +313,31 @@ export function extractTextOpStyles(
       }
     } else if (
       hasImages &&
-      !hasLargeImage &&
-      pageArea > 0 &&
       (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject)
     ) {
-      const area = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]);
-      if (area >= pageArea * 0.15) hasLargeImage = true;
+      if (!hasLargeImage && pageArea > 0) {
+        const area = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]);
+        if (area >= pageArea * 0.15) hasLargeImage = true;
+      }
+      // 圖片直接矩形化（pattern-rects 階段 1）：單位正方形經 CTM 映射
+      if (patternPaths.length < 8000) {
+        const corners = [
+          applyMatrix(ctm, 0, 0),
+          applyMatrix(ctm, 1, 0),
+          applyMatrix(ctm, 0, 1),
+          applyMatrix(ctm, 1, 1),
+        ];
+        patternPaths.push({
+          x0: Math.min(...corners.map((c) => c[0])),
+          x1: Math.max(...corners.map((c) => c[0])),
+          y0: Math.min(...corners.map((c) => c[1])),
+          y1: Math.max(...corners.map((c) => c[1])),
+          source: 'image',
+          closed: true,
+          paint: 'fill',
+          segmentCount: 1,
+        });
+      }
     } else if (
       (fakeBold || colors) &&
       (fn === ops.showText ||
@@ -261,7 +373,7 @@ export function extractTextOpStyles(
     );
     if (!dup) deduped.push(d);
   }
-  return { fakeBold, colors, dividers: deduped, hasLargeImage };
+  return { fakeBold, colors, dividers: deduped, hasLargeImage, patternPaths };
 }
 
 export function pickDominantFontFamily(

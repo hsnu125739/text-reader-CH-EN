@@ -12,6 +12,7 @@ import { isStyleCompatible } from '../../core/structure/style';
 import { getBand, isStandalonePageNumber } from './band';
 import { STRICT_SENTENCE_END_RE } from './constants';
 import { lineStyleView } from './font-style';
+import { analyzePatternRects } from './pattern-rects';
 import {
   analyzeRecursiveCut,
   detectFramedRegions,
@@ -310,12 +311,29 @@ export function splitPageIntoRegions(
             ? { ...d, pos: d.pos - baseY, start: d.start - baseX, end: d.end - baseX }
             : { ...d, pos: d.pos - baseX, start: d.start - baseY, end: d.end - baseY }
         );
+      // 圖樣路徑一併平移保留（restore 圖樣框原子判定、框內獨立
+      // 滿行基準用）；僅保留與區域 bbox 相交者
+      const regionPatternPaths = (page.patternPaths ?? [])
+        .filter(
+          (p) =>
+            p.x1 >= xLo - pad && p.x0 <= xHi + pad && p.y1 >= yLo - pad && p.y0 <= yHi + pad
+        )
+        .map((p) => ({
+          ...p,
+          x0: p.x0 - baseX,
+          x1: p.x1 - baseX,
+          y0: p.y0 - baseY,
+          y1: p.y1 - baseY,
+        }));
       const normPage: PageData = {
         pageNumber: page.pageNumber,
         width,
         height,
         items: items.map((it) => ({ ...it, x: it.x - baseX, y: it.y - baseY })),
         ...(regionDividers.length > 0 ? { dividers: regionDividers } : {}),
+        ...(regionPatternPaths.length > 0
+          ? { patternPaths: regionPatternPaths }
+          : {}),
       };
       return {
         page: normPage,
@@ -334,6 +352,8 @@ export function splitPageIntoRegions(
       pageWidth: page.width,
       pageHeight: page.height,
       dividers: pageDividers,
+      patternPaths: page.patternPaths ?? [],
+      layout: docLayout,
       enableTwoColumnSplit: options?.enableTwoColumnSplit ?? true,
     });
     if (analysis.adopted && analysis.leaves.length >= 2) {
@@ -353,10 +373,17 @@ export function splitPageIntoRegions(
 
   // 修法 C：線框內部分隔線（表格網格）不得作為切頁分隔線，
   // 否則高表格會被既有 cutNode 沿內部直線誤切成欄序
-  const framedBoxes =
-    pageDividers.length >= 4
+  const framedBoxes = [
+    ...(pageDividers.length >= 4
       ? detectFramedRegions(bodyItems, pageDividers, page.width, page.height)
-      : [];
+      : []),
+    // 圖樣框（圓角框等）內部分隔線同樣不得作為切頁分隔線
+    ...(page.patternPaths && page.patternPaths.length > 0
+      ? analyzePatternRects(bodyItems, page.patternPaths, page.width, page.height, {
+          layout: docLayout,
+        }).frames
+      : []),
+  ];
   const isFrameInternalDivider = (d: (typeof pageDividers)[number]): boolean =>
     framedBoxes.some((box) =>
       d.orientation === 'v'

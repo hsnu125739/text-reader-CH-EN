@@ -37,6 +37,18 @@ export interface PdfPageSpec {
   /** 選用不可見 eoClip 裁切矩形（供確認裁切框不被誤判為分隔線） */
   clipRects?: { x: number; y: number; w: number; h: number }[];
   /**
+   * 選用圓角矩形路徑（貝茲曲線，pattern-rects v3.1 測試用）：
+   * 描邊繪製，fillRgb 指定時先填色再描邊（同 Google 文件問題框）。
+   */
+  roundedRects?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    r: number;
+    fillRgb?: [number, number, number];
+  }[];
+  /**
    * 選用頁面內容變換矩陣 [a, b, c, d, e, f]：內容串流開頭以
    * `a b c d e f cm` 套用，供 operator list transform／矩陣運算路徑測試。
    * ops／lines 座標皆在變換後空間撰寫。
@@ -222,6 +234,28 @@ export function buildPdfBytes(pages: PdfPageSpec[], options?: PdfBuildOptions): 
 
     for (const ln of page.lines ?? []) {
       cmds.push(`${ln.x1} ${ln.y1} m ${ln.x2} ${ln.y2} l S`);
+    }
+
+    for (const rr of page.roundedRects ?? []) {
+      const { x, y, w: rw, h: rh, r } = rr;
+      const k = r * 0.5523;
+      const path = [
+        `${x + r} ${y} m`,
+        `${x + rw - r} ${y} l`,
+        `${x + rw - r + k} ${y} ${x + rw} ${y + r - k} ${x + rw} ${y + r} c`,
+        `${x + rw} ${y + rh - r} l`,
+        `${x + rw} ${y + rh - r + k} ${x + rw - r + k} ${y + rh} ${x + rw - r} ${y + rh} c`,
+        `${x + r} ${y + rh} l`,
+        `${x + r - k} ${y + rh} ${x} ${y + rh - r + k} ${x} ${y + rh - r} c`,
+        `${x} ${y + r} l`,
+        `${x} ${y + r - k} ${x + r - k} ${y} ${x + r} ${y} c`,
+        'h',
+      ].join(' ');
+      if (rr.fillRgb) {
+        const [fr, fg, fb] = rr.fillRgb;
+        cmds.push(`q ${fr} ${fg} ${fb} rg ${path} f Q`);
+      }
+      cmds.push(`${path} S`);
     }
 
     if (page.transform) {

@@ -41,6 +41,30 @@ export interface PageData {
   height: number;
   items: RawGlyph[];
   dividers?: DividerLine[];
+  /** 圖樣路徑（v3.1 pattern-rects 輸入）：含曲線路徑的幾何矩形化 bbox */
+  patternPaths?: PatternPath[];
+}
+
+/**
+ * 非文字圖樣路徑的幾何矩形（pattern-rects v3.1 階段 1 輸入）：
+ * 不做形狀分類，圓角框／表格網格／填色塊／圖片一律以 bbox 表示，
+ * 曲線以控制點 bbox 近似（圓角矩形控制點即落在框邊，bbox 精確）。
+ * 座標與 RawGlyph 同系（PDF 座標，y 向上）。
+ */
+export interface PatternPath {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  source: 'vector' | 'image';
+  /** 路徑是否閉合（closePath／rectangle／圖片恆 true） */
+  closed: boolean;
+  /** 繪製方式：描邊／填色／兩者（背景與高亮過濾判讀用） */
+  paint: 'stroke' | 'fill' | 'fillStroke';
+  /** 填色（fill／fillStroke）或描邊色（stroke）；預設黑／未知為 undefined */
+  color?: string;
+  /** 路徑子操作數（圖表密度判讀用） */
+  segmentCount: number;
 }
 
 export interface PageLine {

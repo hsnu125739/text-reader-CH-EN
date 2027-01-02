@@ -18,8 +18,13 @@
 // 遞迴、進展保證），依本專案量測修正：不設密度門檻（glyph 級失效）、
 // 門檻字級相對、X 刀全過既有四護欄（欄內字距／行尾逗號／頁碼／
 // 窄欄）與歌譜記譜啟發式排除。程式為依演算法重寫，非移植。
+import {
+  analyzePatternRects,
+  type DividerBar,
+  type PatternFrame,
+} from './pattern-rects';
 import { PURE_PAGE_NUM_TOKEN_RE, TOC_TAIL_PAGE_NUM_RE, median } from './text-join';
-import type { DividerLine, RawGlyph } from './types';
+import type { DividerLine, PatternPath, RawGlyph } from './types';
 
 export type FramedKind = 'table' | 'image' | 'text';
 
@@ -33,12 +38,16 @@ export interface FramedRegion {
   chars: number;
   /** 框內部分隔線數（表格網格證據） */
   internalDividers: number;
+  /** 來源：既有直線線框偵測或圖樣矩形 v3.1（圓角框／填色框／圖片） */
+  source?: 'divider' | 'pattern';
 }
 
 export interface CutLeaf {
   items: RawGlyph[];
   /** 葉為單一線框原子時標記其判定；一般流動葉為 undefined */
   framedKind?: FramedKind;
+  /** 葉含圖樣矩形 v3.1 框（採用判定用） */
+  fromPattern?: boolean;
   bbox: { x0: number; x1: number; y0: number; y1: number };
 }
 
@@ -50,6 +59,8 @@ export interface RecursiveCutStats {
   /** 圖表強邊界隔離次數（線框表格／圖片沿四邊切成獨立葉） */
   strongCuts: number;
   framed: FramedKind[];
+  /** 圖樣矩形 v3.1 頂層框數（圓角框等直線偵測看不見者） */
+  patternFrames: number;
   /** X 切分時任一側含線框原子（側欄／表格與正文並排） */
   framedSeparatedByX: boolean;
   /** 存在跨度未達 restore 單溝門檻的雙欄帶（部分高度漏切形狀） */
@@ -68,6 +79,12 @@ export interface RecursiveCutOptions {
   pageWidth: number;
   pageHeight: number;
   dividers?: DividerLine[];
+  /** 圖樣路徑（v3.1）：產出圖樣框原子與 divider 強邊界，補強直線線框 */
+  patternPaths?: PatternPath[];
+  /** 版面方向由外部傳入（pattern 階段 0 邊界判讀用） */
+  layout?: 'horizontal' | 'vertical';
+  /** 框內遞迴深度（內部用，防框中框同框重偵測無限遞迴） */
+  frameDepth?: number;
   /** 類別排除法：歌譜（sheet_music）傳 false 完全不切 X 刀 */
   enableTwoColumnSplit?: boolean;
   minRowsPerSide?: number;
@@ -403,6 +420,8 @@ interface CutUnit {
   unitKind: 'glyph' | 'framed-text' | 'graphic';
   items: RawGlyph[];
   framedKind?: FramedKind;
+  /** 圖樣矩形 v3.1 來源（採用判定 pattern-frame 用） */
+  fromPattern?: boolean;
   x0: number;
   x1: number;
   y0: number;
@@ -414,6 +433,10 @@ interface CutContext {
   pageWidth: number;
   pageHeight: number;
   dividers: DividerLine[];
+  /** 圖樣細線分隔線（階段 4 divider 三條件強切） */
+  patternDividers: DividerBar[];
+  /** 階段 0 頁碼標記（divider 兩側正文判定排除） */
+  marginNoise: Set<RawGlyph>;
   enableTwoColumnSplit: boolean;
   minRowsPerSide: number;
   stats: RecursiveCutStats;
@@ -433,6 +456,7 @@ function toLeaf(units: CutUnit[]): CutLeaf {
   return {
     items: units.flatMap((u) => u.items),
     ...(single?.framedKind ? { framedKind: single.framedKind } : {}),
+    ...(units.some((u) => u.fromPattern) ? { fromPattern: true } : {}),
     bbox: unitBBox(units),
   };
 }
@@ -726,6 +750,85 @@ function partitionAroundGraphic(
   return { above, left, center, right, below };
 }
 
+/**
+ * 階段 4 divider 強切（v3.1）：圖樣細線分隔線滿足三條件才優先
+ * 強切，否則交既有自適應 XY-cut：
+ * 1. 不貫穿文字行／原子盒（tol 1.5pt：無單位跨越線位且與線段
+ *    範圍重疊；框內部線段落在原子盒內自然被此條件擋下）
+ * 2. 排除頁碼後兩側皆有正文（各 ≥15 字，與其他切分一致）
+ * 3. 水平寬 ≥0.6 區寬，或 ≥0.25 區寬且下方字級較小（腳註線）；
+ *    垂直高 ≥0.6 區高（無短線特例）
+ */
+function tryPatternDividerCut(
+  units: readonly CutUnit[],
+  box: CutLeaf['bbox'],
+  medianFs: number,
+  ctx: CutContext
+): { pair: [CutUnit[], CutUnit[]]; orientation: 'h' | 'v' } | null {
+  const regW = box.x1 - box.x0;
+  const regH = box.y1 - box.y0;
+  const bodyChars = (side: readonly CutUnit[]): number =>
+    side.reduce(
+      (sum, u) =>
+        sum +
+        u.items
+          .filter((it) => !ctx.marginNoise.has(it))
+          .reduce((s, it) => s + it.str.replace(/\s+/g, '').length, 0),
+      0
+    );
+  const sideMedianFs = (side: readonly CutUnit[]): number =>
+    median(side.flatMap((u) => u.items.map((it) => it.fontSize))) || medianFs;
+
+  let best: {
+    pair: [CutUnit[], CutUnit[]];
+    orientation: 'h' | 'v';
+    score: number;
+  } | null = null;
+  for (const d of ctx.patternDividers) {
+    const span = d.end - d.start;
+    if (d.orientation === 'h') {
+      if (d.pos <= box.y0 + medianFs || d.pos >= box.y1 - medianFs) continue;
+      const overlapW = Math.min(d.end, box.x1) - Math.max(d.start, box.x0);
+      if (overlapW < regW * 0.25) continue;
+      const crosses = units.some(
+        (u) =>
+          u.y0 < d.pos - 1.5 &&
+          u.y1 > d.pos + 1.5 &&
+          u.x1 > d.start &&
+          u.x0 < d.end
+      );
+      if (crosses) continue;
+      const pair = splitUnits(units, 'y', d.pos);
+      if (pair[0].length === 0 || pair[1].length === 0) continue;
+      if (bodyChars(pair[0]) < 15 || bodyChars(pair[1]) < 15) continue;
+      const isFootnoteLine =
+        overlapW >= regW * 0.25 && sideMedianFs(pair[1]) < sideMedianFs(pair[0]);
+      if (overlapW < regW * 0.6 && !isFootnoteLine) continue;
+      const score = span;
+      if (!best || score > best.score) best = { pair, orientation: 'h', score };
+    } else {
+      if (d.pos <= box.x0 + medianFs || d.pos >= box.x1 - medianFs) continue;
+      const overlapH = Math.min(d.end, box.y1) - Math.max(d.start, box.y0);
+      if (overlapH < regH * 0.6) continue;
+      const crosses = units.some(
+        (u) =>
+          u.x0 < d.pos - 1.5 &&
+          u.x1 > d.pos + 1.5 &&
+          u.y1 > d.start &&
+          u.y0 < d.end
+      );
+      if (crosses) continue;
+      const pair = splitUnits(units, 'x', d.pos);
+      if (pair[0].length === 0 || pair[1].length === 0) continue;
+      if (bodyChars(pair[0]) < 15 || bodyChars(pair[1]) < 15) continue;
+      if (!columnSplitAllowed(units, ctx)) continue;
+      const score = span;
+      if (!best || score > best.score) best = { pair, orientation: 'v', score };
+    }
+  }
+  return best ? { pair: best.pair, orientation: best.orientation } : null;
+}
+
 function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
   if (units.length <= 1) {
     return [toLeaf(units)];
@@ -734,8 +837,15 @@ function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
   // 0. 圖表強邊界隔離：優先於分隔線與空白溝競爭，且不受深度／
   //    字數停止條件限制（每隔離一次移除一個圖案，必然終止）。
   //    取最上（同高取最左）圖案先隔離，其餘圖案在子區遞迴處理。
+  //    圖樣矩形 v3.1 文字框（圓角問題框等）同為強邊界原子盒：
+  //    矩形邊必切，框獨立成葉以獨立滿行基準還原（階段 4–5）；
+  //    既有直線線框文字（側欄）維持原行為不強隔離。
   const graphics = units
-    .filter((u) => u.unitKind === 'graphic')
+    .filter(
+      (u) =>
+        u.unitKind === 'graphic' ||
+        (u.unitKind === 'framed-text' && u.fromPattern)
+    )
     .sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
   if (graphics.length > 0) {
     const partition = partitionAroundGraphic(units, graphics[0]);
@@ -858,6 +968,13 @@ function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
     }
   }
 
+  // 1.5 圖樣 divider 強切（v3.1 階段 4）：三條件全過才切，
+  //     優先於空白溝競爭；不過則落回既有自適應 XY-cut。
+  const patternDivider = tryPatternDividerCut(units, box, medianFs, ctx);
+  if (patternDivider) {
+    return recursePair(patternDivider.pair, 'divider');
+  }
+
   // 2. 投影最大空白溝 X/Y 競爭：X 溝 1.1×字級、Y 溝 max(1.2×字級,
   //    2.5% 頁高)。X 溝貫穿節點全高時欄連續性優先，Y 溝須達其
   //    正規化分數 2 倍才搶先（避免雙欄在對齊段落間距被橫切錯序）；
@@ -940,7 +1057,50 @@ export function analyzeRecursiveCut(
     options.pageWidth,
     options.pageHeight
   );
-  const framedItemSet = new Set(frames.flatMap((f) => f.items));
+  // 圖樣矩形 v3.1（階段 1–3）：圓角框／填色框／圖片等直線線框
+  // 看不見的框在此補上；與既有線框大幅重疊者以既有判定優先
+  // （護欄不重寫），其餘作為原子盒注入（階段 4）。
+  const pattern =
+    options.patternPaths && options.patternPaths.length > 0
+      ? analyzePatternRects(items, options.patternPaths, options.pageWidth, options.pageHeight, {
+          layout: options.layout ?? 'horizontal',
+        })
+      : null;
+  const patternKind = (f: PatternFrame): FramedKind =>
+    f.kind === 'dense-table' ? 'table' : f.kind === 'visual-figure' ? 'image' : 'text';
+  const patternFrames: FramedRegion[] = (pattern?.frames ?? [])
+    // 類別排除法：歌譜（enableTwoColumnSplit=false）記譜路徑會
+    // 形成假框吞和弦，不注入圖樣框；dense-table 例外（同
+    // columnSplitAllowed 的誤判類別防線，經文表仍須切欄）
+    .filter(
+      (f) => options.enableTwoColumnSplit !== false || f.kind === 'dense-table'
+    )
+    .filter((f) => {
+      const fArea = Math.max(1, (f.x1 - f.x0) * (f.y1 - f.y0));
+      return !frames.some((existing) => {
+        const ix = Math.min(f.x1, existing.x1) - Math.max(f.x0, existing.x0);
+        const iy = Math.min(f.y1, existing.y1) - Math.max(f.y0, existing.y0);
+        if (ix <= 0 || iy <= 0) return false;
+        const existingArea = Math.max(
+          1,
+          (existing.x1 - existing.x0) * (existing.y1 - existing.y0)
+        );
+        return ix * iy > Math.min(fArea, existingArea) * 0.5;
+      });
+    })
+    .map((f) => ({
+      kind: patternKind(f),
+      x0: f.x0,
+      x1: f.x1,
+      y0: f.y0,
+      y1: f.y1,
+      items: f.items,
+      chars: f.chars,
+      internalDividers: 0,
+      source: 'pattern' as const,
+    }));
+  const allFrames = [...frames, ...patternFrames];
+  const framedItemSet = new Set(allFrames.flatMap((f) => f.items));
   const units: CutUnit[] = [
     ...items
       .filter((it) => !framedItemSet.has(it))
@@ -953,10 +1113,11 @@ export function analyzeRecursiveCut(
         y1: it.y + Math.max(it.fontSize, 1),
         chars: it.str.replace(/\s+/g, '').length,
       })),
-    ...frames.map((f) => ({
+    ...allFrames.map((f) => ({
       unitKind: f.kind === 'text' ? ('framed-text' as const) : ('graphic' as const),
       items: f.items,
       framedKind: f.kind,
+      ...(f.source === 'pattern' ? { fromPattern: true } : {}),
       x0: f.x0,
       x1: f.x1,
       y0: f.y0,
@@ -971,7 +1132,8 @@ export function analyzeRecursiveCut(
     bandCuts: 0,
     dividerCuts: 0,
     strongCuts: 0,
-    framed: frames.map((f) => f.kind),
+    framed: allFrames.map((f) => f.kind),
+    patternFrames: patternFrames.length,
     framedSeparatedByX: false,
     hasPartialBand: false,
   };
@@ -979,6 +1141,9 @@ export function analyzeRecursiveCut(
     pageWidth: options.pageWidth,
     pageHeight: options.pageHeight,
     dividers,
+    patternDividers:
+      options.enableTwoColumnSplit === false ? [] : (pattern?.dividers ?? []),
+    marginNoise: pattern?.marginNoise ?? new Set(),
     enableTwoColumnSplit: options.enableTwoColumnSplit ?? true,
     minRowsPerSide: options.minRowsPerSide ?? 3,
     stats,
@@ -986,11 +1151,34 @@ export function analyzeRecursiveCut(
 
   let leaves = units.length > 0 ? cutNode(units, 0, ctx) : [];
 
-  // 線框文字葉（側欄／引文框）：框內遞迴切分後攤平
+  // 線框文字葉（側欄／引文框）：框內遞迴切分後攤平。階段 5：
+  // 含文字框內層子節點＋直屬文字獨立 XY-cut（框內圖樣路徑一併
+  // 傳入，排除與葉 bbox 幾乎重合的框自身邊界避免無限遞迴）；
+  // visual-figure／dense table 為 graphic 葉整體保留不遞迴。
   leaves = leaves.flatMap((leaf) => {
     if (leaf.framedKind !== 'text' || leaf.items.length === 0) return [leaf];
+    if ((options.frameDepth ?? 0) >= 3) return [leaf];
     const inner = analyzeRecursiveCut(leaf.items, {
       ...options,
+      frameDepth: (options.frameDepth ?? 0) + 1,
+      patternPaths: (options.patternPaths ?? []).filter((p) => {
+        const cx = (p.x0 + p.x1) / 2;
+        const cy = (p.y0 + p.y1) / 2;
+        if (cx < leaf.bbox.x0 - 2 || cx > leaf.bbox.x1 + 2) return false;
+        if (cy < leaf.bbox.y0 - 2 || cy > leaf.bbox.y1 + 2) return false;
+        const leafArea = Math.max(
+          1,
+          (leaf.bbox.x1 - leaf.bbox.x0) * (leaf.bbox.y1 - leaf.bbox.y0)
+        );
+        const pathArea = Math.max(0, p.x1 - p.x0) * Math.max(0, p.y1 - p.y0);
+        const sameBox =
+          (Math.abs(p.x0 - leaf.bbox.x0) <= 2 &&
+            Math.abs(p.x1 - leaf.bbox.x1) <= 2 &&
+            Math.abs(p.y0 - leaf.bbox.y0) <= 2 &&
+            Math.abs(p.y1 - leaf.bbox.y1) <= 2) ||
+          pathArea >= leafArea * 0.9;
+        return !sameBox;
+      }),
       dividers: dividers.filter((d) =>
         d.orientation === 'v'
           ? d.pos > leaf.bbox.x0 &&
@@ -1035,6 +1223,13 @@ export function analyzeRecursiveCut(
       reasons.push('framed-atomic');
     }
     if (stats.framedSeparatedByX) reasons.push('framed-sidebar');
+    // 圖樣文字框（圓角問題框等）已獨立成葉：採用遞迴結果，
+    // 使框內以獨立滿行基準還原，不與同欄寬正文逐行切碎
+    if (
+      leaves.some((leaf) => leaf.fromPattern && leaf.framedKind === 'text')
+    ) {
+      reasons.push('pattern-frame');
+    }
   }
 
   return { leaves, stats, adopted: reasons.length > 0, reasons };
