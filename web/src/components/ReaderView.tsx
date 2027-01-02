@@ -45,7 +45,7 @@ import {
 } from '../app/session';
 import type { ReaderSettingsSlice } from '../types/settings';
 import { PuaBanner } from './reader/PuaBanner';
-import { ReaderBlock } from './reader/ReaderBlock';
+import { ReaderBlockList } from './reader/ReaderBlock';
 import { ReaderNotices, ReaderSubToolbar, ReaderTopBar } from './reader/ReaderToolbar';
 import { ReviewBar, type ReviewTab } from './reader/ReviewBar';
 import { ScriptView, type ScriptEditSelection, type ScriptFixDraft } from './reader/ScriptView';
@@ -135,9 +135,10 @@ export function ReaderView(props: ReaderViewProps) {
   const editMode = mode.kind === 'edit';
   const scriptMode = mode.kind === 'script';
 
-  // 切換文件收合開頭新增表單（草稿不跨文件）
+  // 切換文件收合開頭新增表單與已跳過展開狀態（草稿不跨文件）
   useEffect(() => {
     setAddAtStartOpen(false);
+    setExpandedSkipped(new Set());
   }, [doc.id]);
 
   const tocId = useId();
@@ -195,9 +196,12 @@ export function ReaderView(props: ReaderViewProps) {
     [applicableOptions],
   );
   const rolePolicy = useMemo(() => resolveRolePolicy(settings), [settings]);
-  const isSkippedDisplay = (block: PersistedBlock): boolean =>
-    block.role === 'noise' || !isBlockIncludedByPolicy(block, rolePolicy) ||
-    rolePolicy[block.role] === 'skip';
+  const isSkippedDisplay = useCallback(
+    (block: PersistedBlock): boolean =>
+      block.role === 'noise' || !isBlockIncludedByPolicy(block, rolePolicy) ||
+      rolePolicy[block.role] === 'skip',
+    [rolePolicy],
+  );
   const isSkimMode = getReadingOption(settings, 'reading.preset') === 'skim';
 
   const reviewQueues = useMemo(() => deriveReviewQueues(doc.blocks), [doc.blocks]);
@@ -261,11 +265,11 @@ export function ReaderView(props: ReaderViewProps) {
     (op: Parameters<ReaderSessionIntents['blockEdit']>[1]) => intents.blockEdit(doc.id, op),
     [intents, doc.id],
   );
-  const toggleSkippedPeek = useCallback((blockId: string) => {
+  const toggleSkipped = useCallback((blockIds: readonly string[], expanded: boolean) => {
     setExpandedSkipped((prev) => {
       const next = new Set(prev);
-      if (next.has(blockId)) next.delete(blockId);
-      else next.add(blockId);
+      if (expanded) blockIds.forEach((id) => next.delete(id));
+      else if (blockIds[0]) next.add(blockIds[0]);
       return next;
     });
   }, []);
@@ -861,8 +865,8 @@ export function ReaderView(props: ReaderViewProps) {
                   ▲ 顯示前段（還有 {visibleStart} 個區塊）
                 </button>
               )}
-              {visibleBlocks.map((block) =>
-                editMode ? (
+              {editMode ? (
+                visibleBlocks.map((block) => (
                   <EditBlock
                     key={`${doc.id}:${block.id}`}
                     block={block}
@@ -875,23 +879,22 @@ export function ReaderView(props: ReaderViewProps) {
                     onBlockEdit={handleBlockEdit}
                     registerBlockRef={registerBlockRef}
                   />
-                ) : (
-                  <ReaderBlock
-                    key={`${doc.id}:${block.id}`}
-                    block={block}
-                    sentences={sentencesByBlock.get(block.id)}
-                    activeSentencePos={
-                      block.id === currentSentence?.blockId ? playerState.currentIndex : -1
-                    }
-                    skipped={isSkippedDisplay(block)}
-                    expanded={expandedSkipped.has(block.id)}
-                    onToggleSkipped={toggleSkippedPeek}
-                    onPlaySentence={handlePlaySentence}
-                    searchSpans={search.highlights?.get(block.id)}
-                    registerBlockRef={registerBlockRef}
-                    registerSentenceRef={registerSentenceRef}
-                  />
-                ),
+                ))
+              ) : (
+                <ReaderBlockList
+                  docId={doc.id}
+                  blocks={visibleBlocks}
+                  sentencesByBlock={sentencesByBlock}
+                  currentBlockId={currentSentence?.blockId ?? null}
+                  activeSentencePos={playerState.currentIndex}
+                  isSkippedDisplay={isSkippedDisplay}
+                  expandedSkipped={expandedSkipped}
+                  onToggleSkipped={toggleSkipped}
+                  onPlaySentence={handlePlaySentence}
+                  searchHighlights={search.highlights}
+                  registerBlockRef={registerBlockRef}
+                  registerSentenceRef={registerSentenceRef}
+                />
               )}
               {isWindowed && visibleEnd < doc.blocks.length && (
                 <button

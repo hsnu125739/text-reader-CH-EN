@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentRecord, TextBlock } from '@reader/shared';
 import { ReaderView } from '../src/components/ReaderView';
+import { groupReadItems } from '../src/components/reader/ReaderBlock';
 import { ReaderSessionController } from '../src/app/session';
 import { readerRenderStats } from '../src/components/reader/render-stats';
 import type { PlayerState } from '../src/core/player';
@@ -424,6 +425,160 @@ describe('S5 編輯 debounce＋本地草稿', () => {
     const [savedDoc] = callbacks.onSaveDocument.mock.calls[0] as [DocumentRecord];
     const nextBlocks = savedDoc.blocks;
     expect(nextBlocks.find((b) => b.id === 'b2')?.text).toBe('切換模式前的草稿。');
+    act(() => root.unmount());
+  });
+});
+
+describe('已跳過區塊摺疊（純呈現層）', () => {
+  it('groupReadItems：連續 ≥2 段已跳過摺疊為群組、單段維持單一區塊、空標題不拆群組亦不計數', () => {
+    const blocks: TextBlock[] = [
+      block({ id: 's1', order: 0, role: 'toc', ruleRole: 'toc', skipped: true, text: '目錄' }),
+      block({ id: 'empty-h', order: 1, role: 'heading', ruleRole: 'heading', level: 2, text: '   ' }),
+      block({ id: 's2', order: 2, role: 'toc', ruleRole: 'toc', skipped: true, text: '第一章' }),
+      block({ id: 'b1', order: 3, text: '正文段落。' }),
+      block({ id: 's3', order: 4, role: 'noise', ruleRole: 'noise', skipped: true, text: '頁碼 1' }),
+      block({ id: 'b2', order: 5, text: '第二段正文。' }),
+      block({ id: 's4', order: 6, role: 'footnote', ruleRole: 'footnote', skipped: true, text: '註一' }),
+      block({ id: 's5', order: 7, role: 'footnote', ruleRole: 'footnote', skipped: true, text: '註二' }),
+    ];
+    const items = groupReadItems(blocks, (b) => b.skipped || b.role === 'noise');
+    expect(items.map((i) => (i.kind === 'skipped-group' ? `group:${i.blocks.length}` : `${i.skipped ? 'skip' : 'body'}:${i.block.id}`))).toEqual([
+      'group:2',
+      'body:b1',
+      'skip:s3',
+      'body:b2',
+      'group:2',
+    ]);
+  });
+
+  it('閱讀模式連續已跳過區塊預設摺疊為摘要，可點擊展開／收合並維持 aria-expanded 與 aria-controls', () => {
+    const doc = makeDoc({
+      blocks: [
+        block({ id: 't1', order: 0, role: 'toc', ruleRole: 'toc', skipped: true, text: '目錄' }),
+        block({ id: 't2', order: 1, role: 'toc', ruleRole: 'toc', skipped: true, text: '第一章 導論' }),
+        block({ id: 't3', order: 2, role: 'toc', ruleRole: 'toc', skipped: true, text: '第二章 實作' }),
+        block({ id: 'b1', order: 3, text: '正文第一句。' }),
+      ],
+      sentences: [
+        { id: 's1', blockId: 'b1', index: 0, text: '正文第一句。', lang: 'zh', role: 'body', isBlockEnd: true, estimatedSeconds: 2 },
+      ],
+    });
+    const { container, root, callbacks } = renderReader(doc, {
+      playerState: { ...idlePlayer, currentIndex: 0 },
+    });
+
+    const toggle = container.querySelector<HTMLButtonElement>('.skipped-group-toggle');
+    expect(toggle).not.toBeNull();
+    expect(toggle!.tagName).toBe('BUTTON');
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle!.getAttribute('aria-controls')).toBeNull();
+    expect(toggle!.textContent).toContain('已跳過 3 段');
+    expect(toggle!.textContent).toContain('展開');
+    expect(container.querySelector('.skipped-group-list')).toBeNull();
+    expect(container.textContent).not.toContain('第二章 實作');
+    expect(container.textContent).toContain('正文第一句。');
+
+    // 點擊展開：顯示各段原文並綁定 aria-controls
+    click(toggle!);
+    expect(toggle!.getAttribute('aria-expanded')).toBe('true');
+    const panelId = toggle!.getAttribute('aria-controls');
+    expect(panelId).toBeTruthy();
+    const panel = document.getElementById(panelId!);
+    expect(panel).not.toBeNull();
+    const items = [...container.querySelectorAll('.skipped-group-item')];
+    expect(items.map((el) => el.textContent)).toEqual(['目錄', '第一章 導論', '第二章 實作']);
+    expect(toggle!.textContent).toContain('收合');
+
+    // 再點收合
+    click(toggle!);
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('.skipped-group-list')).toBeNull();
+
+    // 純呈現層：未觸發文件落盤，且正文句子點擊仍對應原本句索引 0
+    expect(callbacks.onSaveDocument).not.toHaveBeenCalled();
+    click(buttonByText(container, '正文第一句。'));
+    expect(callbacks.onPlaySentence).toHaveBeenCalledWith(0);
+    act(() => root.unmount());
+  });
+
+  it('單一已跳過區塊維持原單行 chip，多組連續區段獨立展開／收合，編輯模式不受影響', () => {
+    const doc = makeDoc({
+      blocks: [
+        block({ id: 't1', order: 0, role: 'toc', ruleRole: 'toc', skipped: true, text: '目錄甲' }),
+        block({ id: 't2', order: 1, role: 'toc', ruleRole: 'toc', skipped: true, text: '目錄乙' }),
+        block({ id: 'b1', order: 2, text: '第一段正文。' }),
+        block({ id: 'n1', order: 3, role: 'noise', ruleRole: 'noise', skipped: true, text: '單獨頁碼 12' }),
+        block({ id: 'b2', order: 4, text: '第二段正文。' }),
+        block({ id: 'f1', order: 5, role: 'footnote', ruleRole: 'footnote', skipped: true, text: '註解一' }),
+        block({ id: 'f2', order: 6, role: 'footnote', ruleRole: 'footnote', skipped: true, text: '註解二' }),
+        block({ id: 'f3', order: 7, role: 'footnote', ruleRole: 'footnote', skipped: true, text: '註解三' }),
+      ],
+      sentences: [
+        { id: 's1', blockId: 'b1', index: 0, text: '第一段正文。', lang: 'zh', role: 'body', isBlockEnd: true, estimatedSeconds: 2 },
+        { id: 's2', blockId: 'b2', index: 1, text: '第二段正文。', lang: 'zh', role: 'body', isBlockEnd: true, estimatedSeconds: 2 },
+      ],
+    });
+    const { container, root } = renderReader(doc, {
+      playerState: { ...idlePlayer, currentIndex: 0 },
+    });
+
+    const groupToggles = [...container.querySelectorAll<HTMLButtonElement>('.skipped-group-toggle')];
+    expect(groupToggles).toHaveLength(2);
+    expect(groupToggles[0].textContent).toContain('已跳過 2 段');
+    expect(groupToggles[1].textContent).toContain('已跳過 3 段');
+    // 單一已跳過區塊維持 .skipped-chip（檢視按鈕）
+    expect(container.querySelector('.skipped-preview')?.textContent).toContain('單獨頁碼 12');
+
+    // 展開第一組不影響第二組
+    click(groupToggles[0]);
+    expect(groupToggles[0].getAttribute('aria-expanded')).toBe('true');
+    expect(groupToggles[1].getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelectorAll('.skipped-group-item')).toHaveLength(2);
+
+    // 切換編輯模式：全部 8 個區塊各自呈現 textarea，不摺疊
+    click(buttonByText(container, '編輯／跳過'));
+    expect(container.querySelectorAll('textarea')).toHaveLength(8);
+    expect(container.querySelector('.skipped-group')).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it('搜尋命中摺疊群組內的已跳過區塊時自動展開群組並高亮關鍵字', () => {
+    vi.useFakeTimers();
+    const doc = makeDoc({
+      blocks: [
+        block({ id: 't1', order: 0, role: 'toc', ruleRole: 'toc', skipped: true, text: '目錄' }),
+        block({ id: 't2', order: 1, role: 'toc', ruleRole: 'toc', skipped: true, text: '附錄 專屬關鍵詞' }),
+        block({ id: 'b1', order: 2, text: '正文內容。' }),
+      ],
+      sentences: [
+        { id: 's1', blockId: 'b1', index: 0, text: '正文內容。', lang: 'zh', role: 'body', isBlockEnd: true, estimatedSeconds: 2 },
+      ],
+    });
+    const { container, root } = renderReader(doc, {
+      playerState: { ...idlePlayer, currentIndex: 0 },
+    });
+
+    const toggle = container.querySelector<HTMLButtonElement>('.skipped-group-toggle')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    click(container.querySelector<HTMLButtonElement>('button[aria-label="文件內搜尋"]')!);
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="搜尋關鍵字"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, '專屬關鍵詞');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    const hit = container.querySelector<HTMLButtonElement>('.search-panel-hit');
+    expect(hit).not.toBeNull();
+    click(hit!);
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const activeMark = container.querySelector('.skipped-group-item .search-mark--active');
+    expect(activeMark?.textContent).toBe('專屬關鍵詞');
     act(() => root.unmount());
   });
 });
