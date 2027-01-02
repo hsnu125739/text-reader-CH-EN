@@ -20,7 +20,7 @@ import {
 } from '../../core/glyph-map';
 import { extractTextOpStyles, resolvePdfFontInfo } from './font-style';
 import { extractPageStructHints, type PdfStructHint } from './structure-hints';
-import type { DividerLine, PageData, RawGlyph } from './types';
+import type { DividerLine, PageData, PatternPath, RawGlyph } from './types';
 
 const SCANNED_PDF_ERROR =
   '此 PDF 疑似為掃描圖片檔（無內嵌文字層），目前不支援 OCR，請改用可選取文字的 PDF 或其他格式。';
@@ -85,6 +85,7 @@ export async function extractPages(
     let fakeBoldFlags: boolean[] | null = null;
     let fillColorFlags: (string | undefined)[] | null = null;
     let pageDividers: DividerLine[] = [];
+    let pagePatternPaths: PatternPath[] = [];
     const resolvedFonts = new Map<string, { fontFamily: string; isBold: boolean }>();
     try {
       const opList = await page.getOperatorList();
@@ -92,6 +93,7 @@ export async function extractPages(
       fakeBoldFlags = opStyles.fakeBold;
       fillColorFlags = opStyles.colors;
       pageDividers = opStyles.dividers;
+      pagePatternPaths = opStyles.patternPaths;
       if (opStyles.hasLargeImage) largeImagePageSet.add(pageNum);
       for (const fname of Object.keys(styles ?? {})) {
         const commonObj = page.commonObjs.has(fname) ? page.commonObjs.get(fname) : null;
@@ -179,6 +181,7 @@ export async function extractPages(
       height: viewport.height,
       items,
       ...(pageDividers.length > 0 ? { dividers: pageDividers } : {}),
+      ...(pagePatternPaths.length > 0 ? { patternPaths: pagePatternPaths } : {}),
     });
 
     const pageStruct = await extractPageStructHints(page, pageNum);

@@ -12,6 +12,7 @@ import { pickModeKey, quantizeFontSize } from '../../core/structure/style';
 import { getBand, isStandalonePageNumber } from './band';
 import { LEADING_OUTLINE_NUM_RE, STRICT_SENTENCE_END_RE } from './constants';
 import { isDistinctGlyphStyle, pickDominantFontFamily } from './font-style';
+import { analyzePatternRects } from './pattern-rects';
 import { detectFramedRegions } from './recursive-cut';
 import {
   PURE_PAGE_NUM_TOKEN_RE,
@@ -404,7 +405,20 @@ export function restoreHorizontalPage(
             frame.chars >= totalChars * 0.6
         )
       : false;
-  if (!enableTwoColumnSplit || framedAtomic) {
+  // 圖樣矩形 v3.1：圓角框／填色框等直線偵測看不見的框，區域
+  // 內容多數落在圖樣框內時同樣不做雙欄溝掃描——表格／圖片整體
+  // 還原（≥60%），文字框以框寬為獨立滿行基準（≥90%，階段 5），
+  // 框內窄行不與欄外寬行共用基準逐行切碎。
+  const patternAtomic =
+    page.patternPaths && page.patternPaths.length > 0 && totalChars > 0
+      ? analyzePatternRects(splitItems, page.patternPaths, pageWidth, pageHeight).frames.some(
+          (frame) =>
+            ((frame.kind === 'dense-table' || frame.kind === 'visual-figure') &&
+              frame.chars >= totalChars * 0.6) ||
+            (frame.kind === 'frame-text' && frame.chars >= totalChars * 0.9)
+        )
+      : false;
+  if (!enableTwoColumnSplit || framedAtomic || patternAtomic) {
     return [
       ...buildHorizontalLines(splitItems, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,
