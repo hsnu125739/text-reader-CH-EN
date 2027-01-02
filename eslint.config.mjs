@@ -49,7 +49,7 @@
 //     flow from higher layers to lower ones (no cycles, no same-layer
 //     imports). Layers, low to high:
 //       L0 types, constants
-//       L1 text-join, band, font-style, structure-hints, layout-policy (M4: PDF policy internalized)
+//       L1 text-join, band, font-style, glyph-dedupe, structure-hints, layout-policy (M4: PDF policy internalized)
 //       L2 pattern-rects (圖樣矩形 v3.1 階段 0–3；只依 L1)
 //       L3 recursive-cut (XY-cut＋圖樣原子注入階段 4–5；依 L1–L2)
 //       L4 layout, noise, restore, heading
@@ -178,7 +178,7 @@ const parsersSyntaxSelectors = [
 // imports are banned, which also makes cycles impossible.
 const pdfLayers = [
   ['types', 'constants'],
-  ['text-join', 'band', 'font-style', 'structure-hints', 'layout-policy'],
+  ['text-join', 'band', 'font-style', 'glyph-dedupe', 'structure-hints', 'layout-policy'],
   ['pattern-rects'],
   ['recursive-cut'],
   ['layout', 'noise', 'restore', 'heading'],

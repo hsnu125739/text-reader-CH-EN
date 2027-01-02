@@ -19,6 +19,7 @@ import {
   type PuaFontRecord,
 } from '../../core/glyph-map';
 import { extractTextOpStyles, resolvePdfFontInfo } from './font-style';
+import { createGlyphDeduper } from './glyph-dedupe';
 import { extractPageStructHints, type PdfStructHint } from './structure-hints';
 import type { DividerLine, PageData, PatternPath, RawGlyph } from './types';
 
@@ -104,6 +105,8 @@ export async function extractPages(
     }
 
     const items: RawGlyph[] = [];
+    // 字元層去重（雙重繪製）：opCursor 對齊照常推進，僅不收重複 item
+    const deduper = createGlyphDeduper();
     let opCursor = 0;
     for (const raw of textContent.items) {
       if (!('str' in raw) || !raw.str) continue;
@@ -153,15 +156,7 @@ export async function extractPages(
             : fontSize * cleanStr.length * 0.55;
       const height = raw.height > 0 ? raw.height : fontSize;
 
-      totalEffectiveChars += nonWsCount;
-      // F3：PUA 造字逐字記錄實際字體（fontInfo 已正規化字族名）
-      for (const ch of cleanStr) {
-        const cp = ch.codePointAt(0);
-        if (cp !== undefined && isPuaCodePoint(cp)) {
-          recordPuaFont(puaFonts, ch, fontInfo.fontFamily);
-        }
-      }
-      items.push({
+      const item: RawGlyph = {
         str: cleanStr,
         x: tx,
         y: ty,
@@ -172,7 +167,17 @@ export async function extractPages(
         isRotatedVertical,
         isBold,
         ...(glyphColor ? { color: glyphColor } : {}),
-      });
+      };
+      if (deduper.isDuplicate(item)) continue;
+      totalEffectiveChars += nonWsCount;
+      // F3：PUA 造字逐字記錄實際字體（fontInfo 已正規化字族名）
+      for (const ch of cleanStr) {
+        const cp = ch.codePointAt(0);
+        if (cp !== undefined && isPuaCodePoint(cp)) {
+          recordPuaFont(puaFonts, ch, fontInfo.fontFamily);
+        }
+      }
+      items.push(item);
     }
 
     pages.push({
