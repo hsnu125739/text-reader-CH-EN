@@ -1015,7 +1015,35 @@ function pruneTree(
  * 注入 XY-cut。超時（>150ms）降級：保留圖片、含文字框、大型
  * 無字圖表（≥5% 頁面），其餘捨棄不打斷續接。
  */
+const analysisCache = new WeakMap<object, WeakMap<object, Map<string, PatternAnalysis>>>();
+
+/**
+ * 同頁 layout shadow 與 framed 判定會以相同 items/paths 參照重算；
+ * 純函數結果以參照快取（僅無自訂 marginNoise 時），避免 3x 重算。
+ */
 export function analyzePatternRects(
+  items: readonly RawGlyph[],
+  paths: readonly PatternPath[],
+  pageWidth: number,
+  pageHeight: number,
+  options?: PatternOptions
+): PatternAnalysis {
+  if (options?.marginNoise) {
+    return analyzePatternRectsUncached(items, paths, pageWidth, pageHeight, options);
+  }
+  const key = `${pageWidth}x${pageHeight}:${options?.layout ?? 'horizontal'}`;
+  let byPaths = analysisCache.get(items);
+  if (!byPaths) { byPaths = new WeakMap(); analysisCache.set(items, byPaths); }
+  let byKey = byPaths.get(paths);
+  if (!byKey) { byKey = new Map(); byPaths.set(paths, byKey); }
+  const hit = byKey.get(key);
+  if (hit) return hit;
+  const result = analyzePatternRectsUncached(items, paths, pageWidth, pageHeight, options);
+  byKey.set(key, result);
+  return result;
+}
+
+function analyzePatternRectsUncached(
   items: readonly RawGlyph[],
   paths: readonly PatternPath[],
   pageWidth: number,
