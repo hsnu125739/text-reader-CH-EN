@@ -50,6 +50,13 @@ pdf.ts 解構階段 1–6（`parsers/pdf.ts` 分解為 `parsers/pdf/` 目錄）�
 （雙欄投影片每側 2 列）、`bible-outline-number-guard-pdf`（綱目編號欄誤切護欄）、
 `bible-verse-label-column-pdf`（節號窄欄垂直置中歸位行首）。
 
+
+歌譜判定負例（2027-01-02）：`neg-prog-*`／`neg-math-*`／`neg-lit-*`／`neg-md-*`
+共 12 案例（程式、數學、文學、Markdown 各三，公開樣本去識別重構，
+文學為公有領域節錄），鎖定歌譜硬閘門零證據否決與全管線不崩潰；
+case.json 以 `sampleGroup`／`expectedGate` 標組別與預期判定，
+閘門斷言見 `web/test/sheet-music-gate.test.ts`。
+
 ### 關鍵設定對照
 
 | 設定 | 覆蓋方式 |

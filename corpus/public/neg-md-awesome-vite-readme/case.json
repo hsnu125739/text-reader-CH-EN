@@ -1,0 +1,11 @@
+{
+  "id": "neg-md-awesome-vite-readme",
+  "license": "synthetic-deidentified",
+  "category": "prose",
+  "sampleGroup": "markdown",
+  "expectedGate": "veto-sheet-music",
+  "sourceNote": "awesome-vite README feature-preserving reconstruction",
+  "expect": {
+    "category": "prose"
+  }
+}

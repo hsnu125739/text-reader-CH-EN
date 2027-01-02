@@ -1,0 +1,537 @@
+{
+  "version": 2,
+  "blockCount": 13,
+  "roleCounts": {
+    "body": 13
+  },
+  "sentenceCount": 34,
+  "totalBillableChars": 4359,
+  "sentenceHashes": [
+    "bb8e703f06cdc4c995e2e936d9f6c0f42e450f407ae9e712cf6144bb37a5ab63",
+    "2acafc94cb2167423ab2fb8af4c5f31a7ca018720de2d8c4dea3cbf02a159413",
+    "444364f90536495b3424c83bdc06866f5ae4f1a4cbcb82461bac4988afba8a53",
+    "d498b31b7e8fc1dbb621ea63edc64be71110cb07c03d6a25df3fc463786f78b2",
+    "2c16dd2e2ea1ed86d142ec8b5a27c447c7620c5572a8d125fb4a8f39ac731874",
+    "ebc2f8f279c92d7ea3cf69a90f52280ddbf09fcb3934cdee7cb4adcdfd422d33",
+    "3e6b6a87ce2f6715af77d47c76e448cc058b8292fc1d4a4ecda557c2c9562b20",
+    "cea7648fbb8b3f187657361c24d6eb6152b959287770f3c74e7e76e68b3b78d7",
+    "a0c9008e472a364a7069ffe2886cf13d0c9e6a0262170688d45853c0fc2a1a0b",
+    "9a6cc6cae10d232548b81943bdd1f5b37d67c8dccbbba57f337de0c514c422d9",
+    "033d02681304e380c270ab3ead01ba78d6f7cf34ac656aa2850a27f3ac5b397a",
+    "76fb3addc51942b0591099606f0faf7d69f60c91f9351d2289495d644ca0e79c",
+    "0ebaa2fce5a0829f3fd60d2e6c2ae205232c9a72a211ee9da9b0ea973bfb6c4d",
+    "7bcc5bbea1f916b9fa8c1467440312302c5cccc06f221151df1ade2679bb4e0a",
+    "f906d5c3c05adce26efd07405ffc474318f9c7c84d79e47d0dfb914a37dcd41e",
+    "3bc596f1fcacdb4f1ad6773facf7883d236904f5c4fcb95257edec19c1ff142f",
+    "283cbdf93774d7f6c330ad034a1eeb62bd88bb6b1c64644e8e52f2a5c7fb2716",
+    "f18a4913e37aa2c4c403b7d62154ed47b05f1954e737841769b5f2696adfdc59",
+    "478528cdbd173ccb8523d5ec5fc77f10411aa2d7932ca3a20504fc585f99dcbd",
+    "8a191b5c52dd2dd4532534902fb1039ab699cf6197231b910e3ac8522d7d8fbc",
+    "4b2fbc9be600b8b00f7bc64bce7d8abec669b576fd3371fac671d70a56c60e26",
+    "7ea5f1dd88761becb9835367f9c395e416d39784c09c1bf1f1d6bd15e96b8a85",
+    "bbc3d433fe7196f1d090e2382d583afa6f3419e82ad5d509db09100cc8998e1c",
+    "01fe27fd10ed88ed4d6dae313936cdeeb895d90171ba49eeb64a8c6479165665",
+    "3748d3a9777943414aa3999fb17f41ac83ec5ca3c8de821fc000eee2f4253388",
+    "49ad35efe36fedbc7ed605665f11e6edefa938286061b9b85137a44ac49a5fd0",
+    "520a2b18282fb979fececf3aa0603165d4ed7877bf28d70b72ae1aa47f2c3e49",
+    "489be5752dc0b9ce54e75c369d0adf58fd5667a47c9c504d93c65c8fb8579a2c",
+    "bca8ed983edc6cd728102a89b9bd76b06df720fd2d3f0f3605794cc662bb8310",
+    "b9bab9e9ed046a15234c71d008eb4210cc98d52cf5fd5341280ca94d96814261",
+    "f6d8cee97bc37bbf880a8fca5578e8236b9bc0e0ad5b5618057c246a72964931",
+    "d57fb9cb6e4bf9576f09620eda1563f0e4d64d0c383e169b549b3ada475fca2f",
+    "073bd712c82f2792863136050c80adee71a2553a380ee1c534efb58f2a781e05",
+    "98bf9a931ad7d923b4f0d6a36a6282b368324ab726abf7c146870adec49fd252"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "384418bf47efa322b9a8034ca0288bd04bec71120bf2e6bd9187b18164a477a0",
+      "textPreview": "ALICE'S ADVENTURES IN WONDERLAND"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "49b7d89861ec04c116c27d36b138ceb4114ab6d112d2f4af9ccc91e7ba8f4ea5",
+      "textPreview": "Lewis Carroll"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "9388117a30258a00d390f75f725b598eb86861e4ebd470d55550dcc58a464c68",
+      "textPreview": "_THE MILLENNIUM FULCRUM EDITION 3.0_"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4b7015002ec322125c7f63b9a003e1ea6de8de759dd3f66631d5be99e4b7787c",
+      "textPreview": "CHAPTER I Down the Rabbit-Hole"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "8d32b61a551759082d784f4d94fedc7085c46e2efcae66c80721889362705e5a",
+      "textPreview": "Alice was beginning to get very tired of sitting…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "bcc1283dd130bea7e0770f8d354880f7ee1085748a4c5ee7d75cc59cef3d21fa",
+      "textPreview": "So she was considering in her own mind (as well …"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "dd436be63a9d56f09f32280594e4b1abde0014d788b6c8fcc11ad99791047891",
+      "textPreview": "There was nothing so _very_ remarkable in that; …"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "8bac4410bbd387155b5a0701e07729b603da4aef506337ab51f9f797cbf2a869",
+      "textPreview": "In another moment down went Alice after it, neve…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "b32a939f5efba10162e2bc37bb6360f27779cea25bad2fadf86f65d18ed690ad",
+      "textPreview": "The rabbit-hole went straight on like a tunnel f…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "e5311af5cc3ee82995ee6ad3187ffac6af1e8a714c0c974dcdeb51b313aa0ed8",
+      "textPreview": "Either the well was very deep, or she fell very …"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "00320e68319fc18b14d8076b3563b51f13e41f42d19045207e0cef599ea25cb8",
+      "textPreview": "'Well!' thought Alice to herself, 'after such a …"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "66276ca8a9e9f25753510a3444d7c887146328b4642e7aac2f5871ebec1f38f8",
+      "textPreview": "Down, down, down. Would the fall _never_ come to…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4126d1b67970566dbc88fd71f8a546e0a3665d7f588ee000a83ee0c05c8a8179",
+      "textPreview": "Presently she began again. 'I wo"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "en",
+      "textHash": "384418bf47efa322b9a8034ca0288bd04bec71120bf2e6bd9187b18164a477a0",
+      "textPreview": "ALICE'S ADVENTURES IN WONDERLAND"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "en",
+      "textHash": "49b7d89861ec04c116c27d36b138ceb4114ab6d112d2f4af9ccc91e7ba8f4ea5",
+      "textPreview": "Lewis Carroll"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "en",
+      "textHash": "9388117a30258a00d390f75f725b598eb86861e4ebd470d55550dcc58a464c68",
+      "textPreview": "_THE MILLENNIUM FULCRUM EDITION 3.0_"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "en",
+      "textHash": "4b7015002ec322125c7f63b9a003e1ea6de8de759dd3f66631d5be99e4b7787c",
+      "textPreview": "CHAPTER I Down the Rabbit-Hole"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "en",
+      "textHash": "8d32b61a551759082d784f4d94fedc7085c46e2efcae66c80721889362705e5a",
+      "textPreview": "Alice was beginning to get very tired of sitting by her sister o…"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "en",
+      "textHash": "bcc1283dd130bea7e0770f8d354880f7ee1085748a4c5ee7d75cc59cef3d21fa",
+      "textPreview": "So she was considering in her own mind (as well as she could, fo…"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "42d414cc0343d147cdc832737372e9e56427840202399ec13cd1d4ce0d05c167",
+      "textPreview": "There was nothing so _very_ remarkable in that;"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "1b4cc4fe02f2bc6a113e7152c2f20843e1223eb1e0f0d83adf656d4f5116573e",
+      "textPreview": "nor did Alice think it so _very_ much out of the way to hear the…"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "2198bba4987b0612594a79ad9ce5a8d2be44f6f2541cadfb7b80a7a9536cfd58",
+      "textPreview": "Oh dear!"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "d4b13f3ac3b122180a12b51b61acb63195f5284875e58d845cf88a38e15fcdc6",
+      "textPreview": "I shall be late!'"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "632ec217cc27c19305b1fbb56a57f2497a42bf89b6950086b7f2351367c2f049",
+      "textPreview": "(when she thought it over afterwards, it occurred to her that sh…"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "980e84a29ef36d8e52d595f940f1cbad2ae14a7c11d1c8d674af79ab883950a1",
+      "textPreview": "but when the Rabbit actually _took a watch out of its waistcoat-…"
+    },
+    {
+      "block": 7,
+      "role": "body",
+      "lang": "en",
+      "textHash": "8bac4410bbd387155b5a0701e07729b603da4aef506337ab51f9f797cbf2a869",
+      "textPreview": "In another moment down went Alice after it, never once consideri…"
+    },
+    {
+      "block": 8,
+      "role": "body",
+      "lang": "en",
+      "textHash": "b32a939f5efba10162e2bc37bb6360f27779cea25bad2fadf86f65d18ed690ad",
+      "textPreview": "The rabbit-hole went straight on like a tunnel for some way, and…"
+    },
+    {
+      "block": 9,
+      "role": "body",
+      "lang": "en",
+      "textHash": "a61f474add4a304703e2c1d2b4745e8bddfa120311bfcbcf2b906b07839cb565",
+      "textPreview": "Either the well was very deep, or she fell very slowly, for she …"
+    },
+    {
+      "block": 9,
+      "role": "body",
+      "lang": "en",
+      "textHash": "a8a1f6bc7a348de55ceb6e379875c89a32fe81a2fdfa9afeb253dca900ac911b",
+      "textPreview": "First, she tried to look down and make out what she was coming t…"
+    },
+    {
+      "block": 9,
+      "role": "body",
+      "lang": "en",
+      "textHash": "531f239a65a02187f12d494605d770ad4c126bb58c5b238e0273e56b3f2162b3",
+      "textPreview": "then she looked at the sides of the well, and noticed that they …"
+    },
+    {
+      "block": 9,
+      "role": "body",
+      "lang": "en",
+      "textHash": "885d35aa81a9e4ee16f12ff07313eb19a7f966b8024dd5d558982dfda65150a7",
+      "textPreview": "here and there she saw maps and pictures hung upon pegs."
+    },
+    {
+      "block": 9,
+      "role": "body",
+      "lang": "en",
+      "textHash": "f7cb605be2da71cb06ece215490424c1ef1e1cd78e7e728af2ea8a32987e0c1c",
+      "textPreview": "She took down a jar from one of the shelves as she passed;"
+    },
+    {
+      "block": 9,
+      "role": "body",
+      "lang": "en",
+      "textHash": "c2fbe7f0722dfe928c833747b734a857595f5444f3a64fd350a051e62f4efb90",
+      "textPreview": "it was labelled 'ORANGE MARMALADE', but to her great disappointm…"
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "2af5924da74f53d12cc8c1a779d57233a4347ad5f522dd8a24434d16422cac19",
+      "textPreview": "'Well!'"
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "ef728287dfb36263606b1681fcbe452a54730149c4a96253eaef17ac31d818dd",
+      "textPreview": "thought Alice to herself, 'after such a fall as this, I shall th…"
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "24db98192216605c12151a1a7d8063a60c83bec66b6d57d8470e6414501b9e86",
+      "textPreview": "How brave they'll all think me at home!"
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "1ce7076ef8e6abbf7614c6ccb9594936237bd696f11ee8a5e7d41129de501e01",
+      "textPreview": "Why, I wouldn't say anything about it, even if I fell off the to…"
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "f8cb4a466acb87d78dcb61d9e76596c60f408a1adabe07c2bb693d9cc0151b3d",
+      "textPreview": "(Which was very likely true.)"
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "11c0b12eb256c8637fdec97bcd065ad31cb8aa98859143f192891ec21a246c78",
+      "textPreview": "Down, down, down."
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "b7aad859c700f0eba8df367ebefe363b04a565a3589dd784f66840c5107e8ae0",
+      "textPreview": "Would the fall _never_ come to an end!"
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "ec882c5d07884bed426605169cd296b8122cbe960339a1ecaff0b7a42882247f",
+      "textPreview": "'I wonder how many miles I've fallen by this time?'"
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "a1eba56e2eebd76165615786569124f14dc1d2f0960df9dd526f287783fbb8a8",
+      "textPreview": "she said aloud."
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "f7dced9536867e67aaa548f7dfaf0e8626d2af9b58683683d8f4b8fd4f2e09d9",
+      "textPreview": "'I must be getting somewhere near the centre of the earth."
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "75b80fb1b944f8655966397c8e81b015693c26e6eeeb8616018b6b3d4a30259c",
+      "textPreview": "Let me see: that would be four thousand miles down, I think--' (…"
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "2fe8e0f85c4e230f45c03a3eee3c830931bec68fcc5992e7668761797514cb84",
+      "textPreview": "(Alice had no idea what Latitude was, or Longitude either, but t…"
+    },
+    {
+      "block": 12,
+      "role": "body",
+      "lang": "en",
+      "textHash": "dce7daa616718f68ba676cedf655956aaadec74103b5ac239876d32c7a7ea02a",
+      "textPreview": "Presently she began again."
+    },
+    {
+      "block": 12,
+      "role": "body",
+      "lang": "en",
+      "textHash": "28542a3efd94b7629d6f472bf3454ef949551f5136fbee7e68bcae00f3921993",
+      "textPreview": "'I wo"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "bb8e703f06cdc4c995e2e936d9f6c0f42e450f407ae9e712cf6144bb37a5ab63",
+      "chars": 73,
+      "preview": "<speak>ALICE&apos;S ADVENTURES IN WONDERLAND<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "2acafc94cb2167423ab2fb8af4c5f31a7ca018720de2d8c4dea3cbf02a159413",
+      "chars": 49,
+      "preview": "<speak>Lewis Carroll<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "444364f90536495b3424c83bdc06866f5ae4f1a4cbcb82461bac4988afba8a53",
+      "chars": 72,
+      "preview": "<speak>_THE MILLENNIUM FULCRUM EDITION 3.0_<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "d498b31b7e8fc1dbb621ea63edc64be71110cb07c03d6a25df3fc463786f78b2",
+      "chars": 66,
+      "preview": "<speak>CHAPTER I Down the Rabbit-Hole<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "2c16dd2e2ea1ed86d142ec8b5a27c447c7620c5572a8d125fb4a8f39ac731874",
+      "chars": 357,
+      "preview": "<speak>Alice was beginning to get very tired of sitting by her sister on the ban…"
+    },
+    {
+      "hash": "ebc2f8f279c92d7ea3cf69a90f52280ddbf09fcb3934cdee7cb4adcdfd422d33",
+      "chars": 325,
+      "preview": "<speak>So she was considering in her own mind (as well as she could, for the hot…"
+    },
+    {
+      "hash": "3e6b6a87ce2f6715af77d47c76e448cc058b8292fc1d4a4ecda557c2c9562b20",
+      "chars": 62,
+      "preview": "<speak>There was nothing so _very_ remarkable in that;</speak>"
+    },
+    {
+      "hash": "cea7648fbb8b3f187657361c24d6eb6152b959287770f3c74e7e76e68b3b78d7",
+      "chars": 116,
+      "preview": "<speak>nor did Alice think it so _very_ much out of the way to hear the Rabbit s…"
+    },
+    {
+      "hash": "a0c9008e472a364a7069ffe2886cf13d0c9e6a0262170688d45853c0fc2a1a0b",
+      "chars": 23,
+      "preview": "<speak>Oh dear!</speak>"
+    },
+    {
+      "hash": "9a6cc6cae10d232548b81943bdd1f5b37d67c8dccbbba57f337de0c514c422d9",
+      "chars": 37,
+      "preview": "<speak>I shall be late!&apos;</speak>"
+    },
+    {
+      "hash": "033d02681304e380c270ab3ead01ba78d6f7cf34ac656aa2850a27f3ac5b397a",
+      "chars": 158,
+      "preview": "<speak>(when she thought it over afterwards, it occurred to her that she ought t…"
+    },
+    {
+      "hash": "76fb3addc51942b0591099606f0faf7d69f60c91f9351d2289495d644ca0e79c",
+      "chars": 459,
+      "preview": "<speak>but when the Rabbit actually _took a watch out of its waistcoat-pocket,_ …"
+    },
+    {
+      "hash": "0ebaa2fce5a0829f3fd60d2e6c2ae205232c9a72a211ee9da9b0ea973bfb6c4d",
+      "chars": 145,
+      "preview": "<speak>In another moment down went Alice after it, never once considering how in…"
+    },
+    {
+      "hash": "7bcc5bbea1f916b9fa8c1467440312302c5cccc06f221151df1ade2679bb4e0a",
+      "chars": 255,
+      "preview": "<speak>The rabbit-hole went straight on like a tunnel for some way, and then dip…"
+    },
+    {
+      "hash": "f906d5c3c05adce26efd07405ffc474318f9c7c84d79e47d0dfb914a37dcd41e",
+      "chars": 177,
+      "preview": "<speak>Either the well was very deep, or she fell very slowly, for she had plent…"
+    },
+    {
+      "hash": "3bc596f1fcacdb4f1ad6773facf7883d236904f5c4fcb95257edec19c1ff142f",
+      "chars": 118,
+      "preview": "<speak>First, she tried to look down and make out what she was coming to, but it…"
+    },
+    {
+      "hash": "283cbdf93774d7f6c330ad034a1eeb62bd88bb6b1c64644e8e52f2a5c7fb2716",
+      "chars": 123,
+      "preview": "<speak>then she looked at the sides of the well, and noticed that they were fill…"
+    },
+    {
+      "hash": "f18a4913e37aa2c4c403b7d62154ed47b05f1954e737841769b5f2696adfdc59",
+      "chars": 71,
+      "preview": "<speak>here and there she saw maps and pictures hung upon pegs.</speak>"
+    },
+    {
+      "hash": "478528cdbd173ccb8523d5ec5fc77f10411aa2d7932ca3a20504fc585f99dcbd",
+      "chars": 73,
+      "preview": "<speak>She took down a jar from one of the shelves as she passed;</speak>"
+    },
+    {
+      "hash": "8a191b5c52dd2dd4532534902fb1039ab699cf6197231b910e3ac8522d7d8fbc",
+      "chars": 258,
+      "preview": "<speak>it was labelled &apos;ORANGE MARMALADE&apos;, but to her great disappoint…"
+    },
+    {
+      "hash": "4b2fbc9be600b8b00f7bc64bce7d8abec669b576fd3371fac671d70a56c60e26",
+      "chars": 32,
+      "preview": "<speak>&apos;Well!&apos;</speak>"
+    },
+    {
+      "hash": "7ea5f1dd88761becb9835367f9c395e416d39784c09c1bf1f1d6bd15e96b8a85",
+      "chars": 120,
+      "preview": "<speak>thought Alice to herself, &apos;after such a fall as this, I shall think …"
+    },
+    {
+      "hash": "bbc3d433fe7196f1d090e2382d583afa6f3419e82ad5d509db09100cc8998e1c",
+      "chars": 59,
+      "preview": "<speak>How brave they&apos;ll all think me at home!</speak>"
+    },
+    {
+      "hash": "01fe27fd10ed88ed4d6dae313936cdeeb895d90171ba49eeb64a8c6479165665",
+      "chars": 105,
+      "preview": "<speak>Why, I wouldn&apos;t say anything about it, even if I fell off the top of…"
+    },
+    {
+      "hash": "3748d3a9777943414aa3999fb17f41ac83ec5ca3c8de821fc000eee2f4253388",
+      "chars": 65,
+      "preview": "<speak>(Which was very likely true.)<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "49ad35efe36fedbc7ed605665f11e6edefa938286061b9b85137a44ac49a5fd0",
+      "chars": 32,
+      "preview": "<speak>Down, down, down.</speak>"
+    },
+    {
+      "hash": "520a2b18282fb979fececf3aa0603165d4ed7877bf28d70b72ae1aa47f2c3e49",
+      "chars": 53,
+      "preview": "<speak>Would the fall _never_ come to an end!</speak>"
+    },
+    {
+      "hash": "489be5752dc0b9ce54e75c369d0adf58fd5667a47c9c504d93c65c8fb8579a2c",
+      "chars": 81,
+      "preview": "<speak>&apos;I wonder how many miles I&apos;ve fallen by this time?&apos;</speak…"
+    },
+    {
+      "hash": "bca8ed983edc6cd728102a89b9bd76b06df720fd2d3f0f3605794cc662bb8310",
+      "chars": 30,
+      "preview": "<speak>she said aloud.</speak>"
+    },
+    {
+      "hash": "b9bab9e9ed046a15234c71d008eb4210cc98d52cf5fd5341280ca94d96814261",
+      "chars": 78,
+      "preview": "<speak>&apos;I must be getting somewhere near the centre of the earth.</speak>"
+    },
+    {
+      "hash": "f6d8cee97bc37bbf880a8fca5578e8236b9bc0e0ad5b5618057c246a72964931",
+      "chars": 458,
+      "preview": "<speak>Let me see: that would be four thousand miles down, I think--&apos; (for,…"
+    },
+    {
+      "hash": "d57fb9cb6e4bf9576f09620eda1563f0e4d64d0c383e169b549b3ada475fca2f",
+      "chars": 142,
+      "preview": "<speak>(Alice had no idea what Latitude was, or Longitude either, but thought th…"
+    },
+    {
+      "hash": "073bd712c82f2792863136050c80adee71a2553a380ee1c534efb58f2a781e05",
+      "chars": 41,
+      "preview": "<speak>Presently she began again.</speak>"
+    },
+    {
+      "hash": "98bf9a931ad7d923b4f0d6a36a6282b368324ab726abf7c146870adec49fd252",
+      "chars": 46,
+      "preview": "<speak>&apos;I wo<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

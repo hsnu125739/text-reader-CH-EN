@@ -178,7 +178,7 @@ async function extractPdf(
               classify,
               policy: PDF_CLASSIFY_POLICY,
             });
-            if (decision.source !== 'ai') {
+            if (decision.source !== 'ai' && decision.source !== 'rule') {
               // 分類失敗／無樣本：拋回 pdf/ 降級路徑（prose＋default），
               // D-P4 後降級事實由 pdf/ 原地記錄（CLASSIFY_FAILED），
               // 本層不重複 push，避免雙重 notice。
@@ -186,7 +186,11 @@ async function extractPdf(
             }
             // 成功路徑的降級事實（如 D-01 純文字分類）在此併入
             degradations.push(...decision.degradations);
-            return { category: decision.category, confidence: decision.confidence ?? 0 };
+            return {
+              category: decision.category,
+              confidence: decision.confidence ?? 0,
+              source: decision.source,
+            };
           }
         : undefined,
       classifyPages: classifyPages

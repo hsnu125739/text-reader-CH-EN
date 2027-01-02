@@ -1,0 +1,588 @@
+{
+  "version": 2,
+  "blockCount": 35,
+  "roleCounts": {
+    "body": 8,
+    "toc": 27
+  },
+  "sentenceCount": 28,
+  "totalBillableChars": 3671,
+  "sentenceHashes": [
+    "b29764e0f05cf2d4852a63476633228acb9c21dec89791dc70349c1f12e5b4dc",
+    "eedfa636f46894f7a3f9b1ac21a48f2a29672aafb24b81a19f75f797e5b057a2",
+    "3d0fddef96915115889328cfecdca33e52df07fa62362afba1636e5a4048ec47",
+    "57d7a148c999eb3d2688f0cae0544345be56bea456dd4917a4ee365f7054e218",
+    null,
+    "7b95217bf2f247270f88f27300b12b3be342f4384602ef3e9944b5b4ef0d63fe",
+    "222a15fd1e533424965b3fa3293cb688ea3842ca6c22e582c57bd094e8791f8f",
+    "fa3a49ca781266a049df15770f41fb40375b9076ecbfc6b35b7248a873209f2c",
+    "0c36c8e2befcf09dafc286470d37a874651b7ce85cea7d59ae4b4905e1138b8b",
+    "3e9cb8756c0c67b4a1efec6434e06bdcd79b36ebbebfd24030d1e7cc98f4cfaf",
+    "91e09ecc96dd759f9b11cdaf56dad6e50dbda14306f9ae37b0b5113cd5d97ed0",
+    "97095ffa0149e803750885e793677d55e78123efc25b3d64b548efadde353102",
+    "64cb5ec1e26cf68bf76ea57cedfbb63be5f57f83985386ae73233fca307a589d",
+    "1ebc0e83e7a88cbd4d214469cb9a23a3b6cdfceb789ddc993cef6325fb9c879c",
+    "dddd39171662ff7ba60cd6ab642c93bb0a33bdbbefe8cd08bbc235ac375d1354",
+    "7d3d27327653e74382688982609c39943453b102d4778bb4552826112221e87b",
+    "f25ab1ec18b89a8f3a51b1fb91623507724facb3fe7864a4e3850256080766cb",
+    "a6e6564df8c55ba609d54690481531cebd964abcb047d4a77aaa2b63eccd85f3",
+    "26540d3ad82b0c48374693b534f415bca348215bf4c44d1490ff0d605b2ec055",
+    "5cb7b1631fb6760bb30ec8462b13b271098e12ed949f3c79f1ec055ca6004cc4",
+    "391d8ff5a2e7b882cb8a13e984cbeaaa68126d1ce967636fef344ec5d26cbc1e",
+    "75e810c05f0e84011c4660f70cd5fa6b82a5c0b18ee29b7800d43057e4de2532",
+    "ac1ab014657d0f94508eb8d88b4cc94410ae9fbfef776e246195e68b45971fba",
+    "20f22741708c89af5dae7cb0de1e8dbf33b681c1398b58978f5a296ddccbbe13",
+    "bc9cd112c4b6ab46663dc73f02ce2229b87379d73d77a3993d4dcd72a6861994",
+    "a9c5536828056955257f965e4f6e17f149c6acc447d4815247c8ba7ae6d39baf",
+    "d9332ba6e3f18be645cbfcb86db3bb92c13bc9491f5303f4282cf8e0a10cbb61",
+    "bcfcd21d09b182c6208a268262b6b29686fcd7a668c1940dddea0b0294dad6de"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "9ef17a1f745d056e0773dde11880501d5a4d18eca81f611cc31e5007f5ea3f5f",
+      "textPreview": "Frankenstein;"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "93a8d89b44d9ec95dd67e2903749f6bb08e2f7ea55808a38575499df5c97c623",
+      "textPreview": "or, the Modern Prometheus"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "41afbfd5b67da2eaea7f71b140a90562532fce8d407e99b5fe26641df51f39a0",
+      "textPreview": "by Mary Wollstonecraft (Godwin) Shelley"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "eabe6aca2f0dcdbddb32c8f06e6edfa1b78618efaf57d677950d443b91d99175",
+      "textPreview": "CONTENTS"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "4eff404ac6ac18dca0cf9468d450caa797bf078a940f90243f7fbc2a9503adf1",
+      "textPreview": "Letter 1 Letter 2 Letter 3 Letter 4"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "3178a647e0f2bcd284eaa96aab1750e61d3211c14aa60f2b45b6bdd27da6a159",
+      "textPreview": "Chapter 1"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "11012a8623e958a2b46fc910d209280c789328566b5ab5b3652c71c1ccf7b4fb",
+      "textPreview": "Chapter 2"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "dfdb65bb4d966fe9475866f938e6c1c308e6385c4993de245aab47674daa30d6",
+      "textPreview": "Chapter 3"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "24eac3fefb58a26a9bb95f96a216fdb0b0dc0edda866f72e3a66442b0d70259f",
+      "textPreview": "Chapter 4"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "0940a074c41a3180574787bd455a928ea3b09aade3959e7595193eeba07bbc4d",
+      "textPreview": "Chapter 5"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "3ee2948142fe79dca50c89a316250540a95466ee4aedb4d7ef6af8ec4db23a5c",
+      "textPreview": "Chapter 6"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "fbb63c1265c0066cd59f517a642bacd87f052b050a191c9eecfb37761e86e4a4",
+      "textPreview": "Chapter 7"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "899522b4bde11bcf0bd7ff2341a4f1e26eb4141a6073a023d83d969f22f97f1f",
+      "textPreview": "Chapter 8"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "dba9b2bebb6be0feabec62e8dfe834330ccc3acf9a6a3618ec659e00f43a8e28",
+      "textPreview": "Chapter 9"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "0e20d5547bbae86c2d1fae728234ba750d4c4bba71d87ad2d3e088cb2515a528",
+      "textPreview": "Chapter 10"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "bca1e39cd700265ce1dd5de6c22deb154fc3e0e324f86b850af0f2f8fdd980db",
+      "textPreview": "Chapter 11"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "b070a8fd514252765e81ba6a750fd2e08275cd93fc213c44b7a011fd2901a8e8",
+      "textPreview": "Chapter 12"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "0b14bb3312fde351e48fc5c99cfc9fab38bc590de410162b9380295754021aaf",
+      "textPreview": "Chapter 13"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "1df92a1b3f416c14d6508197ab494a7f5ae057c523dd7f5037fe8dce4e1fb3a1",
+      "textPreview": "Chapter 14"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "ff0168b52817862d689dd532d368e0c71c7928fd9e1acc8450ed2c6c30484195",
+      "textPreview": "Chapter 15"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "c1ea9e8c34a9895f524a38e6354a8042882e91ab2730e38ab1269287d01a80fb",
+      "textPreview": "Chapter 16"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "2d581df504137e093663528e7149e05bdd45bc59f85900065fb22ab562e9983e",
+      "textPreview": "Chapter 17"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "0ab19c4bf1672d856c2505c6719a9e78d34989598cae005b70705b6eac9eabc3",
+      "textPreview": "Chapter 18"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "6dbade838c3e5bc17cd2e2d19c5a3fed2f37b154632e47bc3e7e73eafe81c3d0",
+      "textPreview": "Chapter 19"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "1f46460a447c70be605a8c44550e0054a0dc86886e15d15f53bb00b4878d1945",
+      "textPreview": "Chapter 20"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "d4b528b42828f2d695250370681b3224aaf8c12d4c39e646632df37c50235fbb",
+      "textPreview": "Chapter 21"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "a51ee56bbd3b46d7c378bc771447e5a921fda4aaf7568da841c617d45266174d",
+      "textPreview": "Chapter 22"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "84b70376330a2b777fd70953e0e15a0a8ca1436aef9a17df96363d2c819fc965",
+      "textPreview": "Chapter 23"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "50638229e1504a4cb5558d747297a248455bf545a4d3ae2f419eff97e548031e",
+      "textPreview": "Chapter 24"
+    },
+    {
+      "role": "toc",
+      "skipped": true,
+      "textHash": "2c758abf109836c7f8dbd1757f6a2a1b713dea74252ee21d286c2106efcc9716",
+      "textPreview": "Letter 1"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "0cbbd855d6c9e5118ceadb7c48b3cc6890dec7777cae1d3ba7fd7f681e33c168",
+      "textPreview": "_To Mrs. Saville, England._"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "3101e6517c85a2824013201ccaa201b0ad1268fc6b50c48d8ebfa256870d4439",
+      "textPreview": "St. Petersburgh, Dec. 11th, 17—."
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "6ce755c879b7111d159e1731a7b7a633bfc6df2b0517052cd2fe27d030358def",
+      "textPreview": "You will rejoice to hear that no disaster has ac…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "820afd9b2210c917143893139d7a4cd7a19e39088f59db6449bfa9365f70db34",
+      "textPreview": "I am already far north of London, and as I walk …"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "a672195ad25ce19f52afe8ac8946b21321c4caa7412b694a22320e147f8ef5b6",
+      "textPreview": "These reflections have dispelled the agitation w…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "en",
+      "textHash": "9ef17a1f745d056e0773dde11880501d5a4d18eca81f611cc31e5007f5ea3f5f",
+      "textPreview": "Frankenstein;"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "en",
+      "textHash": "93a8d89b44d9ec95dd67e2903749f6bb08e2f7ea55808a38575499df5c97c623",
+      "textPreview": "or, the Modern Prometheus"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "en",
+      "textHash": "41afbfd5b67da2eaea7f71b140a90562532fce8d407e99b5fe26641df51f39a0",
+      "textPreview": "by Mary Wollstonecraft (Godwin) Shelley"
+    },
+    {
+      "block": 30,
+      "role": "body",
+      "lang": "en",
+      "textHash": "43ffd7a1fd2b82498ea5bca05736af354d4f099905c752a04f128817a1729340",
+      "textPreview": "_To Mrs. Saville, England."
+    },
+    {
+      "block": 30,
+      "role": "body",
+      "lang": "en",
+      "textHash": "d2e2adf7177b7a8afddbc12d1634cf23ea1a71020f6a1308070a16400fb68fde",
+      "textPreview": "_"
+    },
+    {
+      "block": 31,
+      "role": "body",
+      "lang": "en",
+      "textHash": "8cca62888925bd44c4564a6dd26e362488bc3caf8c77f550dae7bc944031eb9e",
+      "textPreview": "St. Petersburgh, Dec."
+    },
+    {
+      "block": 31,
+      "role": "body",
+      "lang": "en",
+      "textHash": "14333ea2871149cdb4964d0942bccaf7b21551236df2a5c11b803456cd709c4d",
+      "textPreview": "11th, 17—."
+    },
+    {
+      "block": 32,
+      "role": "body",
+      "lang": "en",
+      "textHash": "761df4cf55b862f7084f8f9be574c3cc38ad6e047d758024efa8074f72c89503",
+      "textPreview": "You will rejoice to hear that no disaster has accompanied the co…"
+    },
+    {
+      "block": 32,
+      "role": "body",
+      "lang": "en",
+      "textHash": "457bd0b30397cc0321b4ae5fd11b657b9e34c3b96c9b761f4076872a865d49b5",
+      "textPreview": "I arrived here yesterday, and my first task is to assure my dear…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "b8fec848ac93ba61f165461f5a4b84583473206647c93428e6d3129be2e75afc",
+      "textPreview": "I am already far north of London, and as I walk in the streets o…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "ef73362ed3e2c0dc8e461a05bbfcc7ef2ea55728e7de7c6669ee6f4bf3fe13d7",
+      "textPreview": "Do you understand this feeling?"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "6371cdc02bfd3bcb15fcfde6a973ac1524d60bb9984c07a390d6e8520d3461e3",
+      "textPreview": "This breeze, which has travelled from the regions towards which …"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "7c6dccfa60355df45ff39250727a90df65362238d956ca45eba22af52b704075",
+      "textPreview": "Inspirited by this wind of promise, my daydreams become more fer…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "d2f9cbb743d61d705173699acd832b62188748bb6500e4bd609d827f7191e520",
+      "textPreview": "I try in vain to be persuaded that the pole is the seat of frost…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "2628aa99cc039dc69a09d1bf370e8d55634c12893cb2d47f1846d78bf9de03ee",
+      "textPreview": "it ever presents itself to my imagination as the region of beaut…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "362186dc296ed9feda1278520370f01865e3c595f7b83352fa461bc205684b93",
+      "textPreview": "There, Margaret, the sun is for ever visible, its broad disk jus…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "f7ca8f19ce4a2f5f6a0f49634e886b0960da6e75719e85690fe374a8e4e43cc7",
+      "textPreview": "There—for with your leave, my sister, I will put some trust in p…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "f7bd2391730ead787fafb3860dad10e133ff5a68c59a4e8fe916e614e007f786",
+      "textPreview": "and, sailing over a calm sea, we may be wafted to a land surpass…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "601a8a0745758b98ed12eb21681e10bf1f9ca319dd456135886eaf9ffbb08cb8",
+      "textPreview": "Its productions and features may be without example, as the phen…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "f4e18dec56da6da6c20046e29082b904f1d1473ceb97d84e50185bc1db14ec00",
+      "textPreview": "What may not be expected in a country of eternal light?"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "8bf5df03733c4571fc1823cba2eb8065824bd12f76c97fa1f4ee0148f905547f",
+      "textPreview": "I may there discover the wondrous power which attracts the needl…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "4967090c5fe03ff1a4b45dec9b3fc0778a3bd0433e4c3306619419bf13ac5df2",
+      "textPreview": "I shall satiate my ardent curiosity with the sight of a part of …"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "8c8dffea4f6e5f26e226fab2000fa08d51919605aac8f2247bab323f3e35749c",
+      "textPreview": "These are my enticements, and they are sufficient to conquer all…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "24cb7083ec669805834cc6612fc2a6db4d487443ad9c60406639d5f824c19f2c",
+      "textPreview": "But supposing all these conjectures to be false, you cannot cont…"
+    },
+    {
+      "block": 33,
+      "role": "body",
+      "lang": "en",
+      "textHash": "492570d0520555db39eae587657f80e69d5ee2c3aba63cb395993a097a5e591c",
+      "textPreview": "or by ascertaining the secret of the magnet, which, if at all po…"
+    },
+    {
+      "block": 34,
+      "role": "body",
+      "lang": "en",
+      "textHash": "91c44bab4ea3479aa6b1ae20ac59defc5f2ddd8537da2af533ac799c3b4656d1",
+      "textPreview": "These reflections have dispelled the agitation with which I bega…"
+    },
+    {
+      "block": 34,
+      "role": "body",
+      "lang": "en",
+      "textHash": "58790e77af71c493be00ba99c61bd379dc925d5a95a45e4798ca634d2e327961",
+      "textPreview": "This expedition has been the favourite dream of my early years."
+    },
+    {
+      "block": 34,
+      "role": "body",
+      "lang": "en",
+      "textHash": "ac22d5e595274197a31e577c805c6df7e61be9504c7858295da14cdfa84e3c44",
+      "textPreview": "I have read with ardour the accounts of the various voyages whic…"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "b29764e0f05cf2d4852a63476633228acb9c21dec89791dc70349c1f12e5b4dc",
+      "chars": 49,
+      "preview": "<speak>Frankenstein;<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "eedfa636f46894f7a3f9b1ac21a48f2a29672aafb24b81a19f75f797e5b057a2",
+      "chars": 61,
+      "preview": "<speak>or, the Modern Prometheus<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "3d0fddef96915115889328cfecdca33e52df07fa62362afba1636e5a4048ec47",
+      "chars": 75,
+      "preview": "<speak>by Mary Wollstonecraft (Godwin) Shelley<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "57d7a148c999eb3d2688f0cae0544345be56bea456dd4917a4ee365f7054e218",
+      "chars": 41,
+      "preview": "<speak>_To Mrs. Saville, England.</speak>"
+    },
+    null,
+    {
+      "hash": "7b95217bf2f247270f88f27300b12b3be342f4384602ef3e9944b5b4ef0d63fe",
+      "chars": 36,
+      "preview": "<speak>St. Petersburgh, Dec.</speak>"
+    },
+    {
+      "hash": "222a15fd1e533424965b3fa3293cb688ea3842ca6c22e582c57bd094e8791f8f",
+      "chars": 46,
+      "preview": "<speak>11th, 17—.<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "fa3a49ca781266a049df15770f41fb40375b9076ecbfc6b35b7248a873209f2c",
+      "chars": 158,
+      "preview": "<speak>You will rejoice to hear that no disaster has accompanied the commencemen…"
+    },
+    {
+      "hash": "0c36c8e2befcf09dafc286470d37a874651b7ce85cea7d59ae4b4905e1138b8b",
+      "chars": 181,
+      "preview": "<speak>I arrived here yesterday, and my first task is to assure my dear sister o…"
+    },
+    {
+      "hash": "3e9cb8756c0c67b4a1efec6434e06bdcd79b36ebbebfd24030d1e7cc98f4cfaf",
+      "chars": 194,
+      "preview": "<speak>I am already far north of London, and as I walk in the streets of Petersb…"
+    },
+    {
+      "hash": "91e09ecc96dd759f9b11cdaf56dad6e50dbda14306f9ae37b0b5113cd5d97ed0",
+      "chars": 46,
+      "preview": "<speak>Do you understand this feeling?</speak>"
+    },
+    {
+      "hash": "97095ffa0149e803750885e793677d55e78123efc25b3d64b548efadde353102",
+      "chars": 136,
+      "preview": "<speak>This breeze, which has travelled from the regions towards which I am adva…"
+    },
+    {
+      "hash": "64cb5ec1e26cf68bf76ea57cedfbb63be5f57f83985386ae73233fca307a589d",
+      "chars": 94,
+      "preview": "<speak>Inspirited by this wind of promise, my daydreams become more fervent and …"
+    },
+    {
+      "hash": "1ebc0e83e7a88cbd4d214469cb9a23a3b6cdfceb789ddc993cef6325fb9c879c",
+      "chars": 95,
+      "preview": "<speak>I try in vain to be persuaded that the pole is the seat of frost and deso…"
+    },
+    {
+      "hash": "dddd39171662ff7ba60cd6ab642c93bb0a33bdbbefe8cd08bbc235ac375d1354",
+      "chars": 93,
+      "preview": "<speak>it ever presents itself to my imagination as the region of beauty and del…"
+    },
+    {
+      "hash": "7d3d27327653e74382688982609c39943453b102d4778bb4552826112221e87b",
+      "chars": 138,
+      "preview": "<speak>There, Margaret, the sun is for ever visible, its broad disk just skirtin…"
+    },
+    {
+      "hash": "f25ab1ec18b89a8f3a51b1fb91623507724facb3fe7864a4e3850256080766cb",
+      "chars": 133,
+      "preview": "<speak>There—for with your leave, my sister, I will put some trust in preceding …"
+    },
+    {
+      "hash": "a6e6564df8c55ba609d54690481531cebd964abcb047d4a77aaa2b63eccd85f3",
+      "chars": 164,
+      "preview": "<speak>and, sailing over a calm sea, we may be wafted to a land surpassing in wo…"
+    },
+    {
+      "hash": "26540d3ad82b0c48374693b534f415bca348215bf4c44d1490ff0d605b2ec055",
+      "chars": 156,
+      "preview": "<speak>Its productions and features may be without example, as the phenomena of …"
+    },
+    {
+      "hash": "5cb7b1631fb6760bb30ec8462b13b271098e12ed949f3c79f1ec055ca6004cc4",
+      "chars": 70,
+      "preview": "<speak>What may not be expected in a country of eternal light?</speak>"
+    },
+    {
+      "hash": "391d8ff5a2e7b882cb8a13e984cbeaaa68126d1ce967636fef344ec5d26cbc1e",
+      "chars": 221,
+      "preview": "<speak>I may there discover the wondrous power which attracts the needle and may…"
+    },
+    {
+      "hash": "75e810c05f0e84011c4660f70cd5fa6b82a5c0b18ee29b7800d43057e4de2532",
+      "chars": 174,
+      "preview": "<speak>I shall satiate my ardent curiosity with the sight of a part of the world…"
+    },
+    {
+      "hash": "ac1ab014657d0f94508eb8d88b4cc94410ae9fbfef776e246195e68b45971fba",
+      "chars": 290,
+      "preview": "<speak>These are my enticements, and they are sufficient to conquer all fear of …"
+    },
+    {
+      "hash": "20f22741708c89af5dae7cb0de1e8dbf33b681c1398b58978f5a296ddccbbe13",
+      "chars": 282,
+      "preview": "<speak>But supposing all these conjectures to be false, you cannot contest the i…"
+    },
+    {
+      "hash": "bc9cd112c4b6ab46663dc73f02ce2229b87379d73d77a3993d4dcd72a6861994",
+      "chars": 160,
+      "preview": "<speak>or by ascertaining the secret of the magnet, which, if at all possible, c…"
+    },
+    {
+      "hash": "a9c5536828056955257f965e4f6e17f149c6acc447d4815247c8ba7ae6d39baf",
+      "chars": 297,
+      "preview": "<speak>These reflections have dispelled the agitation with which I began my lett…"
+    },
+    {
+      "hash": "d9332ba6e3f18be645cbfcb86db3bb92c13bc9491f5303f4282cf8e0a10cbb61",
+      "chars": 78,
+      "preview": "<speak>This expedition has been the favourite dream of my early years.</speak>"
+    },
+    {
+      "hash": "bcfcd21d09b182c6208a268262b6b29686fcd7a668c1940dddea0b0294dad6de",
+      "chars": 203,
+      "preview": "<speak>I have read with ardour the accounts of the various voyages which have be…"
+    }
+  ]
+}

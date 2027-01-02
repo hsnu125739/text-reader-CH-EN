@@ -1,0 +1,11 @@
+{
+  "id": "neg-lit-alice-wonderland",
+  "license": "public-domain-excerpt",
+  "category": "prose",
+  "sampleGroup": "literature",
+  "expectedGate": "veto-sheet-music",
+  "sourceNote": "Alice's Adventures in Wonderland (Project Gutenberg #928, public domain)",
+  "expect": {
+    "category": "prose"
+  }
+}

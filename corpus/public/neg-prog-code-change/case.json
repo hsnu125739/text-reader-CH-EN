@@ -1,0 +1,11 @@
+{
+  "id": "neg-prog-code-change",
+  "license": "synthetic-deidentified",
+  "category": "academic",
+  "sampleGroup": "programming",
+  "expectedGate": "veto-sheet-music",
+  "sourceNote": "Understanding Code Change with Micro-Changes (arXiv:2409.09923) feature-preserving reconstruction",
+  "expect": {
+    "category": "academic"
+  }
+}

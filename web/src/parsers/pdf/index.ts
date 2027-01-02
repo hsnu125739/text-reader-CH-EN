@@ -98,7 +98,9 @@ export interface PdfParseOptions {
   /** 比對已確認之本機範本指紋，命中時跳過 AI 分類呼叫 */
   matchTemplate?: (candidate: FingerprintSignature) => TemplateFingerprintRecord | null;
   /** 單次解碼後以全書前 2 頁摘要（及選用首頁縮圖）判定類別 */
-  classify?: (sample: PdfDocumentSample) => Promise<{ category: DocCategory; confidence: number }>;
+  classify?: (
+    sample: PdfDocumentSample,
+  ) => Promise<{ category: DocCategory; confidence: number; source?: CategorySource }>;
   /** 單次解碼後以每頁文字摘要批次判定各頁類別 */
   classifyPages?: (
     pages: { pageNumber: number; sampleText: string }[]
@@ -289,9 +291,10 @@ export async function parsePdfFile(
           });
           category = res.category;
           categoryConfidence = res.confidence;
-          categorySource = 'ai';
+          categorySource = res.source ?? 'ai';
           // 自適應逐頁升級：低信心且多頁時自動呼叫 classifyPages，高信心維持單次呼叫
           if (
+            categorySource === 'ai' &&
             res.confidence < LOW_CONFIDENCE_THRESHOLD &&
             nonEmptyPages.length >= 2 &&
             options?.classifyPages
