@@ -1,0 +1,11 @@
+{
+  "id": "neg-math-lee-frobenius",
+  "license": "synthetic-deidentified",
+  "category": "academic",
+  "sampleGroup": "mathematics",
+  "expectedGate": "veto-sheet-music",
+  "sourceNote": "A new proof of Lee's conjecture (arXiv:2507.02684) feature-preserving reconstruction",
+  "expect": {
+    "category": "academic"
+  }
+}

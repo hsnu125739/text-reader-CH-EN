@@ -45,6 +45,7 @@ function formatCategoryBadge(doc: DocumentRecord): string {
   }
   if (source === 'ai') return `${label} · AI`;
   if (source === 'fingerprint') return `${label} · 範本沿用`;
+  if (source === 'rule') return `${label} · 規則判定`;
   if (source === 'user') return `${label} · 手動`;
   return label;
 }

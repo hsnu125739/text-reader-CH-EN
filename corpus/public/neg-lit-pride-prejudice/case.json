@@ -1,0 +1,11 @@
+{
+  "id": "neg-lit-pride-prejudice",
+  "license": "public-domain-excerpt",
+  "category": "prose",
+  "sampleGroup": "literature",
+  "expectedGate": "veto-sheet-music",
+  "sourceNote": "Pride and Prejudice (Project Gutenberg #1342, public domain)",
+  "expect": {
+    "category": "prose"
+  }
+}

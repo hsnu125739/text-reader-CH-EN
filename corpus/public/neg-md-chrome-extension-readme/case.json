@@ -1,0 +1,11 @@
+{
+  "id": "neg-md-chrome-extension-readme",
+  "license": "synthetic-deidentified",
+  "category": "prose",
+  "sampleGroup": "markdown",
+  "expectedGate": "veto-sheet-music",
+  "sourceNote": "chrome-extension-boilerplate-react-vite README feature-preserving reconstruction",
+  "expect": {
+    "category": "prose"
+  }
+}

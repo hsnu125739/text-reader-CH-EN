@@ -4,12 +4,18 @@ import type {
   TemplateFingerprintRecord,
 } from '@reader/shared';
 import type { CategoryDecision, Degradation } from '../domain/types';
+import {
+  analyzeSheetMusicEvidence,
+  isStrongSheetMusic,
+  vetoesSheetMusic,
+} from '../core/sheet-music-gate';
 
 export type { CategoryDecision };
 
 /**
  * ClassificationService（S1 凍結、S7 PDF 接軌，架構書 v2 §5.1）：分類決策邏輯唯一實作。
- * 決策鏈：指定（specified）＞範本命中＞直接逐單位＞整份 AI＞低信心自適應升級＞降級 prose。
+ * 決策鏈：指定（specified）＞範本命中＞歌譜強特徵硬閘門（rule）＞直接逐單位＞整份 AI
+ * （零記譜證據否決 AI 的 sheet_music）＞低信心自適應升級＞降級 prose。
  * 時機由 adapter capabilities 宣告（Q-01：PDF 解析前、非 PDF 解析後），樣本來源不變。
  * PDF 以複合階段內部 callback 接入（Q-13／設計 §2.4）：parsers/pdf/ 在既有分類點
  * 呼叫封裝層綁定的 matchTemplate／classify／classifyPages，三者分別委派
@@ -169,9 +175,40 @@ export function createClassificationService(): ClassificationService {
     decideHead,
 
     async decidePages(input) {
+      // 歌譜硬閘門逐頁適用：強證據頁不問 AI；其餘頁 AI 判歌譜而
+      // 零證據者否決降級 prose（程式／數學／Markdown 的 ASCII `|`
+      // 不進計數，見 core/sheet-music-gate）。
+      const evidenceByPage = new Map(
+        input.pages.map((pg) => [pg.pageNumber, analyzeSheetMusicEvidence(pg.sampleText)]),
+      );
+      const strongPages = input.pages.filter((pg) =>
+        isStrongSheetMusic(evidenceByPage.get(pg.pageNumber)!),
+      );
+      const restPages = input.pages.filter(
+        (pg) => !isStrongSheetMusic(evidenceByPage.get(pg.pageNumber)!),
+      );
+      const gatedCategories: Record<number, DocCategory> = {};
+      const gatedConfidences: Record<number, number> = {};
+      for (const pg of strongPages) {
+        gatedCategories[pg.pageNumber] = 'sheet_music';
+        gatedConfidences[pg.pageNumber] = 1;
+      }
+      if (restPages.length === 0) {
+        return { categories: gatedCategories, confidences: gatedConfidences, degradations: [] };
+      }
       try {
-        const res = await input.classifyPages(input.pages);
-        return { categories: res.categories, confidences: res.confidences, degradations: [] };
+        const res = await input.classifyPages(restPages);
+        const categories = { ...gatedCategories };
+        const confidences = { ...gatedConfidences };
+        for (const [page, category] of Object.entries(res.categories)) {
+          const pageNumber = Number(page);
+          const vetoed =
+            category === 'sheet_music' &&
+            vetoesSheetMusic(evidenceByPage.get(pageNumber)!);
+          categories[pageNumber] = vetoed ? 'prose' : category;
+          confidences[pageNumber] = res.confidences[pageNumber] ?? 0;
+        }
+        return { categories, confidences, degradations: [] };
       } catch (err) {
         if (isAbortError(err)) throw err;
         console.warn('逐頁分類失敗，改用整份文件分類規則：', err);
@@ -197,6 +234,17 @@ export function createClassificationService(): ClassificationService {
       // D-P4：同步段降級事實（範本比對失敗）併入後段決策，一併發 notice
       const headDegradations = head.degradations;
 
+      const evidence = analyzeSheetMusicEvidence(input.sample.sampleText);
+      if (isStrongSheetMusic(evidence)) {
+        return {
+          category: 'sheet_music',
+          source: 'rule',
+          confidence: 1,
+          learnable: false,
+          degradations: headDegradations,
+        };
+      }
+
       if (!input.classify || !input.sample.sampleText.trim()) {
         return {
           category: 'prose',
@@ -208,6 +256,22 @@ export function createClassificationService(): ClassificationService {
 
       try {
         const res = await input.classify(input.sample);
+        if (res.category === 'sheet_music' && vetoesSheetMusic(evidence)) {
+          return {
+            category: 'prose',
+            source: 'rule',
+            confidence: res.confidence,
+            learnable: false,
+            degradations: [
+              ...headDegradations,
+              {
+                stage: 'classify',
+                code: 'SHEET_MUSIC_VETOED',
+                message: '樣本無任何記譜證據，AI 歌譜判定已否決，降級為一般文章',
+              },
+            ],
+          };
+        }
         if (
           policy.confidenceThreshold !== null &&
           res.confidence < policy.confidenceThreshold

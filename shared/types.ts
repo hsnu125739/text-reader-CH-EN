@@ -90,7 +90,7 @@ export type DocCategory = 'prose' | 'academic' | 'sheet_music' | 'slides' | 'bib
  * 文件類別來源（Q-09：使用者匯入時主動指定標 'specified'，與系統降級 'default' 區分；
  * 'user' 為匯入後手動改判。specified/user 皆不計入範本學習證據）。
  */
-export type CategorySource = 'ai' | 'fingerprint' | 'specified' | 'user' | 'default';
+export type CategorySource = 'ai' | 'fingerprint' | 'specified' | 'user' | 'default' | 'rule';
 
 /** 區塊審計旗標（low_confidence 為舊版遺留，偵測時清除） */
 export type BlockFlag =
@@ -133,7 +133,7 @@ export const DOC_CATEGORIES: readonly DocCategoryMeta[] = [
   {
     id: 'sheet_music',
     label: '歌譜／歌詞',
-    decisionCriteria: '歌譜、樂譜、詩歌本或歌詞文件，常含調號（如 G 大調 3/4）、和弦記號（G/D/Em/Am/C/Bm/G7）、簡譜或分段標記（一）（副）(二)(三)。',
+    decisionCriteria: '歌譜、樂譜、詩歌本或歌詞文件，記譜行（小節線／延音線／簡譜數字）與歌詞行交錯呈現，常含調號（如 G 大調 3/4）、和弦記號（G/D/Em/Am/C/Bm/G7）、簡譜或分段標記（一）（副）(二)(三)。無記譜行、調號、和弦者不得判歌譜；經文與註解並排、含章:節節號者非歌譜。',
   },
   {
     id: 'slides',

@@ -1,0 +1,610 @@
+{
+  "version": 2,
+  "blockCount": 20,
+  "roleCounts": {
+    "body": 20
+  },
+  "sentenceCount": 37,
+  "totalBillableChars": 3386,
+  "sentenceHashes": [
+    "4c1eaffbd81af02aeb7ae2e68b22fe4bf76929f7c7d78d95e453a8204fc42153",
+    "2551a2054fafb2b478cb1cc4b700de1253964965f7650a66f5acce1d9dd57fd7",
+    "c4f62f23f54ec16ac47af330b832c5de4879ebb4b79fd861444e6e53eda432bd",
+    "2786c88b3419ba7d934eaf3d21f5d1f2c65801942ef52c9bcefa670c31ad3015",
+    "4c1eaffbd81af02aeb7ae2e68b22fe4bf76929f7c7d78d95e453a8204fc42153",
+    "69422daf32117f17cb2068dba066047fd3cf717851bc57e019749118ec585b91",
+    "45773fd9d3f04bea2b7d7aa4db835c96765e36aa70ce6fc9fe32550ad61478fe",
+    null,
+    "d35a6da89ca6c23567805811a904be2a32425ec3b543d5d9ea86cf937d943280",
+    "8dadb59d12d50beef7f18aa1ba396449d65f4397b376bb798096689492b2d26c",
+    "744dc6df57313aec647d144d7da7188a1693de3f869b34e5006994b694afbcc4",
+    "ea6c36d186f363794e36139eef820cea43f1039add5de2e2dc6826c3921ed78d",
+    "2ec0fa1199d400378c7d8cab5b5e6c786a622b4f5999bdd962c5cc8f9a45c144",
+    "7ce574a3c8d576ffb38833a70b9e2406410ac76a3b9c2482056cfa6ff9fa8989",
+    "af27d62fc033288dfa2376ed8f05e685175bb35aba756e44d3387b8aaad930c9",
+    "68fa07ed1d23e4f6d8ed216bcd94f3dc40bc7f236caa813ee51bd0588d381e30",
+    "37b802087e90ec03b1e8499de9e7f3f7130bd436de04e64307830157382b19fe",
+    "939604f8cd7bb9cd8ca4bc3a9541686b77b65164df0f9f4a8bb42a9555d0c146",
+    "4c1eaffbd81af02aeb7ae2e68b22fe4bf76929f7c7d78d95e453a8204fc42153",
+    "17931e69f963155d619b3a5625f615dabae6e98690c7d1334d5fc6fb4b3f7798",
+    "1c2b95da4e6997d0dd79631bb225e71af402e8b6da731ae8372177c270a2d17e",
+    "58bd39cee9c0d75d01a6b91cb428c6af74c4994af4ddfcda44626aa77319c1ee",
+    "ac30f64246719cbdb2522451c2d9311a516fe333e61adfb2d61d6a1aa29ad906",
+    "ed4019e069f166738738d1646a883eaa83e9fef0c61ac08bbff46e4a6020ac41",
+    "c206810084bf988494f7fc697eb2e03eaea418ecc3bf44ee31f15dcbd66c0319",
+    "dad7a456541d8f0f772cc28b298fb791940364fe2f4c94e4d9559ed1b616f510",
+    "63757ac12ae950d8d95c90c585a4f1fbd33808429075eb7ccc52d40798a71fb3",
+    "7981f9f46db618df5e69fded80aa578b0d58744101ed7c5695855e843cb9b769",
+    "78c3381b59fa07b8269b87b8bf564861f8b0d985dd565c8cf37b6138261329ec",
+    "93e5a4542127909bff7ee13879867ac9c237dea5c26260cb5397995a716e8c55",
+    "5d39fa452900ce8d2c8e32b543d693a91bac8e3d473270f7dc7542c14eaed373",
+    "4a17ad372f79f19f6bbaaa1206dbfc7bba7bb14593acbd4b3873735cb8da08bb",
+    "c6a1a4e55a72a05a4f0a19e02b7862c6328074a498f7cc1ca383e0276dc3aa3f",
+    "482572410de7fde1c25a2b5b597731afc725be858de5160cf0f06e3f44722b5b",
+    null,
+    "d46425088bd41e8e7667d47a48f622d6126e673033a6507d8224ec56f2f0e974",
+    "123646424e15e6ffd27dd5b21449e9026c210ec7f7b9adeed9a8a155658e6947"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4ec5ef6972f6a2fecca3c67b6d7e11c1a4461326636a387c6722a3017a4fe772",
+      "textPreview": "[Illustration:"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "349865fc6a51a5c90fb1bf422a2a89a4b064234d4db5a46466d6bb47b4fb327b",
+      "textPreview": "GEORGE ALLEN PUBLISHER"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "6ab223dd569ae6e5114a258c5c26ddc50112d1e453eaec2b00c7473f6559b53b",
+      "textPreview": "156 CHARING CROSS ROAD LONDON"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "10bdd51f18d416ebe7522fbbaccd5160c6f8f049b9bbe75e95afc6303b64c92c",
+      "textPreview": "RUSKIN HOUSE ]"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4ec5ef6972f6a2fecca3c67b6d7e11c1a4461326636a387c6722a3017a4fe772",
+      "textPreview": "[Illustration:"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "2be508dd82a1407c25167af95f5990871c1a7fbbdc432f3cb29ff3cf269ce75a",
+      "textPreview": "_Reading Jane’s Letters._ _Chap 34._ ]"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "9e5443fc914ff6e382eda0d1b6dab4f3d6d214486c52753ca79eb770ee99111e",
+      "textPreview": "PRIDE. and PREJUDICE"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "cc6228def264bd902f8900587e034e6a1e9609e98a434da93b04d4132c65a74d",
+      "textPreview": "by Jane Austen,"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "1db0b6fddc60fde067843b692934a98d72fbf78f58f7bcaadeb7d243a3c18111",
+      "textPreview": "with a Preface by George Saintsbury and Illustra…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4fd6fe1fde240c19286ba80a73ab604be29fe5b60ec800e09c2a3f58b44e11b5",
+      "textPreview": "[Illustration: 1894]"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "d50e90e3a2e7992eaf0261ae4f19ab99cbb86e97c325e3a7dd7eec37bf727b22",
+      "textPreview": "Ruskin 156. Charing House. Cross Road."
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "e6c87484956965dfb26f11c984321a0eebd928d165089bb81bb9ec28dea428ec",
+      "textPreview": "London George Allen."
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "1213e3729f14e5946a76267cb612fbb94a06a0c348845370ebcdc6014690e60e",
+      "textPreview": "CHISWICK PRESS:--CHARLES WHITTINGHAM AND CO. TOO…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "4ec5ef6972f6a2fecca3c67b6d7e11c1a4461326636a387c6722a3017a4fe772",
+      "textPreview": "[Illustration:"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "b2b48587a478e0e3e5c378226dbc91030ca9f0a193b4d6c6e1653494c2344167",
+      "textPreview": "_To J. Comyns Carr in acknowledgment of all I ow…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "26c0d85f64f2da94704d32170f792e9023efba4df5fd1c59c41204e82bf5c2cd",
+      "textPreview": "_Hugh Thomson_ ]"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "027490d745c7c8ff49ec56b0e3fb74105b7f81ce69a7a23dbc11aed956852609",
+      "textPreview": "PREFACE."
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "a7d04715f7b106d0798812fbf3e6f78563c35d0e503460e8ad87770a7742cba1",
+      "textPreview": "[Illustration]"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "c254099f2e568d1bb88a25d3b1358f4897e02d1b6278661a78d6ce88477a29a5",
+      "textPreview": "_Walt Whitman has somewhere a fine and just dist…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "textHash": "2c58fa84046c54c3193059e890c9ba01cc7c5cdd88c53710f6a93124f06abbc0",
+      "textPreview": "_I suppose, however, that the majority of at lea…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "en",
+      "textHash": "4ec5ef6972f6a2fecca3c67b6d7e11c1a4461326636a387c6722a3017a4fe772",
+      "textPreview": "[Illustration:"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "en",
+      "textHash": "349865fc6a51a5c90fb1bf422a2a89a4b064234d4db5a46466d6bb47b4fb327b",
+      "textPreview": "GEORGE ALLEN PUBLISHER"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "en",
+      "textHash": "6ab223dd569ae6e5114a258c5c26ddc50112d1e453eaec2b00c7473f6559b53b",
+      "textPreview": "156 CHARING CROSS ROAD LONDON"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "en",
+      "textHash": "10bdd51f18d416ebe7522fbbaccd5160c6f8f049b9bbe75e95afc6303b64c92c",
+      "textPreview": "RUSKIN HOUSE ]"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "en",
+      "textHash": "4ec5ef6972f6a2fecca3c67b6d7e11c1a4461326636a387c6722a3017a4fe772",
+      "textPreview": "[Illustration:"
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "en",
+      "textHash": "80033a2c973956dd1a84f3418858975a87063e8d4c3c762b5ad8e9ee810b86e4",
+      "textPreview": "_Reading Jane’s Letters."
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "en",
+      "textHash": "6251cbc5fc22b2ebc3c7da9db1e1841965ad0797ea9a6c8c9bfcbbe6f4b9f027",
+      "textPreview": "_ _Chap 34."
+    },
+    {
+      "block": 5,
+      "role": "body",
+      "lang": "en",
+      "textHash": "e5c504029980407fd87e8cb8e3610e9f231c5b48d737b7ce5b30d50d6867036d",
+      "textPreview": "_ ]"
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "0c8d7dd768cc442030a282bfc79d116b0d23e7cde848f5ceaa17225ffbc435c5",
+      "textPreview": "PRIDE."
+    },
+    {
+      "block": 6,
+      "role": "body",
+      "lang": "en",
+      "textHash": "769da70a4f1e98f73c4ff57f8c76036522e66a05f470f99ef5dc88274444c397",
+      "textPreview": "and PREJUDICE"
+    },
+    {
+      "block": 7,
+      "role": "body",
+      "lang": "en",
+      "textHash": "cc6228def264bd902f8900587e034e6a1e9609e98a434da93b04d4132c65a74d",
+      "textPreview": "by Jane Austen,"
+    },
+    {
+      "block": 8,
+      "role": "body",
+      "lang": "en",
+      "textHash": "1db0b6fddc60fde067843b692934a98d72fbf78f58f7bcaadeb7d243a3c18111",
+      "textPreview": "with a Preface by George Saintsbury and Illustrations by Hugh Th…"
+    },
+    {
+      "block": 9,
+      "role": "body",
+      "lang": "en",
+      "textHash": "4fd6fe1fde240c19286ba80a73ab604be29fe5b60ec800e09c2a3f58b44e11b5",
+      "textPreview": "[Illustration: 1894]"
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "04fb8745762167ce53fe92f7c7e8930654ffa68792d27ab0e4220a089d648fdb",
+      "textPreview": "Ruskin 156."
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "ac8b71608f29e93f88e85f120a098e00e6e37f348d937b93a9b4406b23d4b37e",
+      "textPreview": "Charing House."
+    },
+    {
+      "block": 10,
+      "role": "body",
+      "lang": "en",
+      "textHash": "5656a46fbef894721f1bed2d984d3d78c456defd30e0fe7165c0f865f6b9abce",
+      "textPreview": "Cross Road."
+    },
+    {
+      "block": 11,
+      "role": "body",
+      "lang": "en",
+      "textHash": "e6c87484956965dfb26f11c984321a0eebd928d165089bb81bb9ec28dea428ec",
+      "textPreview": "London George Allen."
+    },
+    {
+      "block": 12,
+      "role": "body",
+      "lang": "en",
+      "textHash": "1213e3729f14e5946a76267cb612fbb94a06a0c348845370ebcdc6014690e60e",
+      "textPreview": "CHISWICK PRESS:--CHARLES WHITTINGHAM AND CO. TOOKS COURT, CHANCE…"
+    },
+    {
+      "block": 13,
+      "role": "body",
+      "lang": "en",
+      "textHash": "4ec5ef6972f6a2fecca3c67b6d7e11c1a4461326636a387c6722a3017a4fe772",
+      "textPreview": "[Illustration:"
+    },
+    {
+      "block": 14,
+      "role": "body",
+      "lang": "en",
+      "textHash": "b2b48587a478e0e3e5c378226dbc91030ca9f0a193b4d6c6e1653494c2344167",
+      "textPreview": "_To J. Comyns Carr in acknowledgment of all I owe to his friends…"
+    },
+    {
+      "block": 15,
+      "role": "body",
+      "lang": "en",
+      "textHash": "26c0d85f64f2da94704d32170f792e9023efba4df5fd1c59c41204e82bf5c2cd",
+      "textPreview": "_Hugh Thomson_ ]"
+    },
+    {
+      "block": 16,
+      "role": "body",
+      "lang": "en",
+      "textHash": "027490d745c7c8ff49ec56b0e3fb74105b7f81ce69a7a23dbc11aed956852609",
+      "textPreview": "PREFACE."
+    },
+    {
+      "block": 17,
+      "role": "body",
+      "lang": "en",
+      "textHash": "a7d04715f7b106d0798812fbf3e6f78563c35d0e503460e8ad87770a7742cba1",
+      "textPreview": "[Illustration]"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "df213b6815280ee543f06e26c08946a637294df1858d05964006ab7962586a22",
+      "textPreview": "_Walt Whitman has somewhere a fine and just distinction between …"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "34e0d22406a96e8049fa3dde473819789a0c946fc33268b7cf480bfdcd717868",
+      "textPreview": "This distinction applies to books as well as to men and women;"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "a5258ad1675e0392d0f55b33a236f5dc305e8ff089f7d033b61f8cfb6613abd3",
+      "textPreview": "and in the case of the not very numerous authors who are the obj…"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "d6611c6efad90bc75b7dce489eda806719d9447c94274c1f316c84a1f627f11a",
+      "textPreview": "There is much more difference as to their best work than in the …"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "2bcff4c8128a8bda835eba31bbc036bcc5c725f7e87ff101fd6b0bb34b997d5e",
+      "textPreview": "And in the sect--fairly large and yet unusually choice--of Auste…"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "e09c62e4f5b62c1138ef801ff052b45ce51b709023ff2369c92444d89482a570",
+      "textPreview": "To some the delightful freshness and humour of_ Northanger Abbey…"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "a21f430c67de9e7accde0c74a86626cd13484b0bfc64dbd4b649ea033b07ee99",
+      "textPreview": "_ Persuasion, _relatively faint in tone, and not enthralling in …"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "c8c243978f0498ba932468891497d4a832531c651c70c210304516a9d4bf58fc",
+      "textPreview": "The catastrophe of_ Mansfield Park _is admittedly theatrical, th…"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "52e3140cdf47290bed10b15854370bc6418f7161a16d41ac2501da79e8f2c397",
+      "textPreview": "yet the matchless rehearsal-scenes and the characters of Mrs. No…"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "831a1d2f2aecafb75b79f37490943c16dc7d92ea1d56491e24e39fff08b1ce2d",
+      "textPreview": "_ Sense and Sensibility _has perhaps the fewest out-and-out admi…"
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "5794d729bddef1bbcfee50736c87f5c8ad7a9c2077c404aec0b0f12c0f2a1b4d",
+      "textPreview": "but it does not want them."
+    },
+    {
+      "block": 18,
+      "role": "body",
+      "lang": "en",
+      "textHash": "d2e2adf7177b7a8afddbc12d1634cf23ea1a71020f6a1308070a16400fb68fde",
+      "textPreview": "_"
+    },
+    {
+      "block": 19,
+      "role": "body",
+      "lang": "en",
+      "textHash": "98691f7c45aad86f0a5e581773c179d54d94430153bd737c26898e87a5a2dd6b",
+      "textPreview": "_I suppose, however, that the majority of at least competent vot…"
+    },
+    {
+      "block": 19,
+      "role": "body",
+      "lang": "en",
+      "textHash": "929f518622ce2a6a3450fdb79a7f3c7c4c424728625dae6c1d6b6985bf0f1a9b",
+      "textPreview": "and perhaps the vulgar verdict (if indeed a fondness for Miss Au…"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "4c1eaffbd81af02aeb7ae2e68b22fe4bf76929f7c7d78d95e453a8204fc42153",
+      "chars": 50,
+      "preview": "<speak>[Illustration:<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "2551a2054fafb2b478cb1cc4b700de1253964965f7650a66f5acce1d9dd57fd7",
+      "chars": 58,
+      "preview": "<speak>GEORGE ALLEN PUBLISHER<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "c4f62f23f54ec16ac47af330b832c5de4879ebb4b79fd861444e6e53eda432bd",
+      "chars": 65,
+      "preview": "<speak>156 CHARING CROSS ROAD LONDON<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "2786c88b3419ba7d934eaf3d21f5d1f2c65801942ef52c9bcefa670c31ad3015",
+      "chars": 50,
+      "preview": "<speak>RUSKIN HOUSE ]<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "4c1eaffbd81af02aeb7ae2e68b22fe4bf76929f7c7d78d95e453a8204fc42153",
+      "chars": 50,
+      "preview": "<speak>[Illustration:<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "69422daf32117f17cb2068dba066047fd3cf717851bc57e019749118ec585b91",
+      "chars": 39,
+      "preview": "<speak>_Reading Jane’s Letters.</speak>"
+    },
+    {
+      "hash": "45773fd9d3f04bea2b7d7aa4db835c96765e36aa70ce6fc9fe32550ad61478fe",
+      "chars": 26,
+      "preview": "<speak>_ _Chap 34.</speak>"
+    },
+    null,
+    {
+      "hash": "d35a6da89ca6c23567805811a904be2a32425ec3b543d5d9ea86cf937d943280",
+      "chars": 21,
+      "preview": "<speak>PRIDE.</speak>"
+    },
+    {
+      "hash": "8dadb59d12d50beef7f18aa1ba396449d65f4397b376bb798096689492b2d26c",
+      "chars": 49,
+      "preview": "<speak>and PREJUDICE<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "744dc6df57313aec647d144d7da7188a1693de3f869b34e5006994b694afbcc4",
+      "chars": 51,
+      "preview": "<speak>by Jane Austen,<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "ea6c36d186f363794e36139eef820cea43f1039add5de2e2dc6826c3921ed78d",
+      "chars": 105,
+      "preview": "<speak>with a Preface by George Saintsbury and Illustrations by Hugh Thomson<bre…"
+    },
+    {
+      "hash": "2ec0fa1199d400378c7d8cab5b5e6c786a622b4f5999bdd962c5cc8f9a45c144",
+      "chars": 56,
+      "preview": "<speak>[Illustration: 1894]<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "7ce574a3c8d576ffb38833a70b9e2406410ac76a3b9c2482056cfa6ff9fa8989",
+      "chars": 26,
+      "preview": "<speak>Ruskin 156.</speak>"
+    },
+    {
+      "hash": "af27d62fc033288dfa2376ed8f05e685175bb35aba756e44d3387b8aaad930c9",
+      "chars": 29,
+      "preview": "<speak>Charing House.</speak>"
+    },
+    {
+      "hash": "68fa07ed1d23e4f6d8ed216bcd94f3dc40bc7f236caa813ee51bd0588d381e30",
+      "chars": 47,
+      "preview": "<speak>Cross Road.<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "37b802087e90ec03b1e8499de9e7f3f7130bd436de04e64307830157382b19fe",
+      "chars": 56,
+      "preview": "<speak>London George Allen.<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "939604f8cd7bb9cd8ca4bc3a9541686b77b65164df0f9f4a8bb42a9555d0c146",
+      "chars": 116,
+      "preview": "<speak>CHISWICK PRESS:--CHARLES WHITTINGHAM AND CO. TOOKS COURT, CHANCERY LANE, …"
+    },
+    {
+      "hash": "4c1eaffbd81af02aeb7ae2e68b22fe4bf76929f7c7d78d95e453a8204fc42153",
+      "chars": 50,
+      "preview": "<speak>[Illustration:<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "17931e69f963155d619b3a5625f615dabae6e98690c7d1334d5fc6fb4b3f7798",
+      "chars": 161,
+      "preview": "<speak>_To J. Comyns Carr in acknowledgment of all I owe to his friendship and a…"
+    },
+    {
+      "hash": "1c2b95da4e6997d0dd79631bb225e71af402e8b6da731ae8372177c270a2d17e",
+      "chars": 52,
+      "preview": "<speak>_Hugh Thomson_ ]<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "58bd39cee9c0d75d01a6b91cb428c6af74c4994af4ddfcda44626aa77319c1ee",
+      "chars": 44,
+      "preview": "<speak>PREFACE.<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "ac30f64246719cbdb2522451c2d9311a516fe333e61adfb2d61d6a1aa29ad906",
+      "chars": 50,
+      "preview": "<speak>[Illustration]<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "ed4019e069f166738738d1646a883eaa83e9fef0c61ac08bbff46e4a6020ac41",
+      "chars": 133,
+      "preview": "<speak>_Walt Whitman has somewhere a fine and just distinction between “loving b…"
+    },
+    {
+      "hash": "c206810084bf988494f7fc697eb2e03eaea418ecc3bf44ee31f15dcbd66c0319",
+      "chars": 77,
+      "preview": "<speak>This distinction applies to books as well as to men and women;</speak>"
+    },
+    {
+      "hash": "dad7a456541d8f0f772cc28b298fb791940364fe2f4c94e4d9559ed1b616f510",
+      "chars": 151,
+      "preview": "<speak>and in the case of the not very numerous authors who are the objects of t…"
+    },
+    {
+      "hash": "63757ac12ae950d8d95c90c585a4f1fbd33808429075eb7ccc52d40798a71fb3",
+      "chars": 213,
+      "preview": "<speak>There is much more difference as to their best work than in the case of t…"
+    },
+    {
+      "hash": "7981f9f46db618df5e69fded80aa578b0d58744101ed7c5695855e843cb9b769",
+      "chars": 195,
+      "preview": "<speak>And in the sect--fairly large and yet unusually choice--of Austenians or …"
+    },
+    {
+      "hash": "78c3381b59fa07b8269b87b8bf564861f8b0d985dd565c8cf37b6138261329ec",
+      "chars": 299,
+      "preview": "<speak>To some the delightful freshness and humour of_ Northanger Abbey, _its co…"
+    },
+    {
+      "hash": "93e5a4542127909bff7ee13879867ac9c237dea5c26260cb5397995a716e8c55",
+      "chars": 168,
+      "preview": "<speak>_ Persuasion, _relatively faint in tone, and not enthralling in interest,…"
+    },
+    {
+      "hash": "5d39fa452900ce8d2c8e32b543d693a91bac8e3d473270f7dc7542c14eaed373",
+      "chars": 347,
+      "preview": "<speak>The catastrophe of_ Mansfield Park _is admittedly theatrical, the hero an…"
+    },
+    {
+      "hash": "4a17ad372f79f19f6bbaaa1206dbfc7bba7bb14593acbd4b3873735cb8da08bb",
+      "chars": 148,
+      "preview": "<speak>yet the matchless rehearsal-scenes and the characters of Mrs. Norris and …"
+    },
+    {
+      "hash": "c6a1a4e55a72a05a4f0a19e02b7862c6328074a498f7cc1ca383e0276dc3aa3f",
+      "chars": 84,
+      "preview": "<speak>_ Sense and Sensibility _has perhaps the fewest out-and-out admirers;</sp…"
+    },
+    {
+      "hash": "482572410de7fde1c25a2b5b597731afc725be858de5160cf0f06e3f44722b5b",
+      "chars": 41,
+      "preview": "<speak>but it does not want them.</speak>"
+    },
+    null,
+    {
+      "hash": "d46425088bd41e8e7667d47a48f622d6126e673033a6507d8224ec56f2f0e974",
+      "chars": 159,
+      "preview": "<speak>_I suppose, however, that the majority of at least competent votes would,…"
+    },
+    {
+      "hash": "123646424e15e6ffd27dd5b21449e9026c210ec7f7b9adeed9a8a155658e6947",
+      "chars": 120,
+      "preview": "<speak>and perhaps the vulgar verdict (if indeed a fondness for Miss Austen be n…"
+    }
+  ]
+}

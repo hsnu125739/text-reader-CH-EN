@@ -1,0 +1,11 @@
+{
+  "id": "neg-lit-frankenstein",
+  "license": "public-domain-excerpt",
+  "category": "prose",
+  "sampleGroup": "literature",
+  "expectedGate": "veto-sheet-music",
+  "sourceNote": "Frankenstein (Project Gutenberg #84, public domain)",
+  "expect": {
+    "category": "prose"
+  }
+}
