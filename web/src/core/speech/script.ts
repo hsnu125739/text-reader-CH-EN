@@ -28,7 +28,11 @@ import {
 import { bareUrlRe, footnoteRe } from './speech-text';
 import { getEffectiveCategory } from '../rule-registry';
 import { PUA_CHAR_RE, puaRunRe } from '../pua';
-import { applyReplaceLexiconToText, scanLexiconSpans } from './lexicon';
+import {
+  applyReplaceLexiconToText,
+  scanLexiconSpans,
+  type VoiceLexiconContext,
+} from './lexicon';
 import { scanNormalizerSpans } from './normalizer';
 import {
   getDocOptionContext,
@@ -94,6 +98,7 @@ export interface DocumentScript {
 export interface RenderSentenceOptions {
   ssmlEnabled?: boolean;
   tier?: VoiceTier;
+  voiceName?: string;
   slidePageNumber?: number;
   isSlidePageStart?: boolean;
 }
@@ -189,7 +194,11 @@ const SPAN_PRIORITY: Record<SpanType, number> = {
   lexicon: 7,
 };
 
-function scanAllSpans(text: string, lexiconEntries?: readonly LexiconEntry[]): Span[] {
+function scanAllSpans(
+  text: string,
+  lexiconEntries?: readonly LexiconEntry[],
+  voiceCtx?: VoiceLexiconContext
+): Span[] {
   const candidates: Span[] = [];
 
   for (const m of text.matchAll(bareUrlRe())) {
@@ -334,14 +343,14 @@ function scanAllSpans(text: string, lexiconEntries?: readonly LexiconEntry[]): S
     });
   }
 
-  if (lexiconEntries && lexiconEntries.length > 0) {
-    for (const lm of scanLexiconSpans(text, lexiconEntries)) {
+  if (voiceCtx || (lexiconEntries && lexiconEntries.length > 0)) {
+    for (const lm of scanLexiconSpans(text, lexiconEntries ?? [], voiceCtx)) {
       candidates.push({
         start: lm.start,
         end: lm.end,
         type: 'lexicon',
         priority: SPAN_PRIORITY.lexicon,
-        replacement: lm.entry.action === 'phoneme' ? lm.entry.match : lm.entry.value,
+        replacement: lm.entry.action === 'phoneme' ? text.slice(lm.start, lm.end) : lm.entry.value,
         reason: lm.reason,
         lexiconAction: lm.entry.action,
         lexiconValue: lm.entry.value,
@@ -375,9 +384,10 @@ function resolveNonOverlappingSpans(candidates: Span[]): Span[] {
 export function annotateText(
   text: string,
   spanPolicy?: Partial<Record<SpanType, SpanActionKind>>,
-  lexiconEntries?: readonly LexiconEntry[]
+  lexiconEntries?: readonly LexiconEntry[],
+  voiceCtx?: VoiceLexiconContext
 ): Span[] {
-  const raw = scanAllSpans(text, lexiconEntries);
+  const raw = scanAllSpans(text, lexiconEntries, voiceCtx);
   const active = spanPolicy
     ? raw.filter((span) => spanPolicy[span.type] !== 'keep')
     : raw;
@@ -509,7 +519,15 @@ export function renderSentenceScript(
     };
   }
 
-  const spans = annotateText(sentence.text, profile.spanPolicy, profile.lexicon);
+  const voiceCtx: VoiceLexiconContext | undefined =
+    profile.spanPolicy.lexicon === 'replace' && sentence.lang !== 'en'
+      ? {
+          voiceName: options?.voiceName,
+          tier,
+          twLocalization: profile.twLocalizationEnabled,
+        }
+      : undefined;
+  const spans = annotateText(sentence.text, profile.spanPolicy, profile.lexicon, voiceCtx);
 
   const chunks: string[] = [];
   const rawInlineNodes: SsmlNode[] = [];
@@ -651,9 +669,9 @@ export function renderSentenceScript(
     if (
       span.type === 'bible_ref' &&
       profile.spanPolicy.lexicon === 'replace' &&
-      profile.lexicon.length > 0
+      (profile.lexicon.length > 0 || voiceCtx)
     ) {
-      to = applyReplaceLexiconToText(to, profile.lexicon);
+      to = applyReplaceLexiconToText(to, profile.lexicon, voiceCtx);
     }
 
     pushPlain(to);
@@ -796,6 +814,7 @@ export function renderDocumentScript(
     const rendered = renderSentenceScript(sentence, profile, {
       ssmlEnabled: settings.ssmlEnabled,
       tier,
+      voiceName,
       slidePageNumber: pageNumber,
       isSlidePageStart,
     });

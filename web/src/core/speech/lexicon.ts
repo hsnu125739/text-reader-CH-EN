@@ -1,10 +1,19 @@
 import type {
   DocCategory,
   FeatureId,
+  VoiceTier,
 } from '@reader/shared';
 import type {
   LexiconEntry,
 } from '../../types/storage';
+import {
+  BUILTIN_POLYPHONE_RULES,
+  BUILTIN_TW_LOCALIZATION_RULES,
+  CONTEXT_LEXICON_RULES,
+  PROTECT_WORDS,
+  type BuiltinLexiconRule,
+  type VoiceLexiconScope,
+} from './lexicon-data';
 
 export interface LexiconMatch {
   start: number;
@@ -13,49 +22,206 @@ export interface LexiconMatch {
   reason: string;
 }
 
-/** 經 P0b 聽測實證之內建發音詞典（純文字同音字替換，0 額外 SSML 字元） */
-export const BUILTIN_LEXICON: readonly LexiconEntry[] = [
-  {
-    id: 'builtin:shitu-xingzhuan',
-    match: '使徒行傳',
-    action: 'replace',
-    value: '使徒行撰',
-    note: '「傳」讀 zhuàn',
+export interface VoiceLexiconContext {
+  voiceName?: string;
+  tier?: VoiceTier;
+  /** 是否啟用台灣慣用讀音修正（預設 true） */
+  twLocalization?: boolean;
+}
+
+/** 經實證聽測校準之內建多音字發音詞典（供設定頁詞典檢視與舊呼叫端相容） */
+export const BUILTIN_LEXICON: readonly LexiconEntry[] = BUILTIN_POLYPHONE_RULES.map((r) => ({
+  id: r.id,
+  match: r.match,
+  action: r.action,
+  value: r.value,
+  note: r.note,
+  source: 'builtin',
+}));
+
+// ── Trie 全重疊掃描引擎（模組級 Singleton 快取，零外部依賴） ──────────────
+
+const LAYER_PRIORITY = {
+  user: 4,
+  protect: 3,
+  polyphone: 2,
+  tw_localization: 1,
+} as const;
+
+interface TriePayload {
+  word: string;
+  priority: number;
+  isProtect: boolean;
+  entry?: LexiconEntry;
+  phonemeSlice?: readonly [number, number];
+}
+
+interface TrieNode {
+  children: Map<string, TrieNode>;
+  payload?: TriePayload;
+}
+
+interface CandidateMatch {
+  start: number;
+  end: number;
+  priority: number;
+  isProtect: boolean;
+  entry?: LexiconEntry;
+  phonemeSlice?: readonly [number, number];
+}
+
+class LexiconTrie {
+  private readonly root: TrieNode = { children: new Map() };
+
+  insert(word: string, payload: TriePayload): void {
+    if (!word) return;
+    let node = this.root;
+    for (let i = 0; i < word.length; i++) {
+      const ch = word[i];
+      let next = node.children.get(ch);
+      if (!next) {
+        next = { children: new Map() };
+        node.children.set(ch, next);
+      }
+      node = next;
+    }
+    if (!node.payload || payload.priority >= node.payload.priority) {
+      node.payload = payload;
+    }
+  }
+
+  collectMatches(text: string, out: CandidateMatch[]): void {
+    const n = text.length;
+    const rootChildren = this.root.children;
+    for (let i = 0; i < n; i++) {
+      let node = rootChildren.get(text[i]);
+      if (!node) continue;
+      let j = i;
+      while (node) {
+        if (node.payload) {
+          out.push({
+            start: i,
+            end: j + 1,
+            priority: node.payload.priority,
+            isProtect: node.payload.isProtect,
+            entry: node.payload.entry,
+            phonemeSlice: node.payload.phonemeSlice,
+          });
+        }
+        j++;
+        if (j >= n) break;
+        node = node.children.get(text[j]);
+      }
+    }
+  }
+}
+
+function matchesVoiceScope(scope: VoiceLexiconScope, ctx?: VoiceLexiconContext): boolean {
+  if (ctx?.voiceName?.startsWith('en-')) return false;
+  if (scope === 'all') return true;
+  if (scope === 'cmn_cn') return Boolean(ctx?.voiceName?.startsWith('cmn-CN'));
+  const tier = ctx?.tier ?? 'wavenet';
+  return scope === tier;
+}
+
+function toLexiconEntry(rule: BuiltinLexiconRule): LexiconEntry {
+  return {
+    id: rule.id,
+    match: rule.match,
+    action: rule.action,
+    value: rule.value,
+    note: rule.note,
     source: 'builtin',
-  },
-  {
-    id: 'builtin:tiesaluonijia',
-    match: '帖撒羅尼迦',
-    action: 'replace',
-    value: '鐵撒羅尼迦',
-    note: '「帖」讀 tiě',
-    source: 'builtin',
-  },
-  {
-    id: 'builtin:weiren',
-    match: '為人',
-    action: 'replace',
-    value: '維人',
-    note: '「為」讀 wéi',
-    source: 'builtin',
-  },
-  {
-    id: 'builtin:zhongda',
-    match: '重達',
-    action: 'replace',
-    value: '眾達',
-    note: '「重」讀 zhòng',
-    source: 'builtin',
-  },
-  {
-    id: 'builtin:xiangtiao',
-    match: '相調',
-    action: 'replace',
-    value: '相條',
-    note: '「調」讀 tiáo',
-    source: 'builtin',
-  },
-];
+  };
+}
+
+const baseTrieCache = new Map<string, LexiconTrie>();
+const userTrieCache = new WeakMap<readonly LexiconEntry[], LexiconTrie>();
+const compiledContextRules = CONTEXT_LEXICON_RULES.map((rule) => ({
+  rule,
+  regex: new RegExp(rule.pattern, 'g'),
+}));
+
+function getBaseTrie(ctx: VoiceLexiconContext): LexiconTrie {
+  const tier = ctx.tier ?? 'wavenet';
+  const langKey = ctx.voiceName?.startsWith('en-')
+    ? 'en'
+    : ctx.voiceName?.startsWith('cmn-CN')
+      ? 'cn'
+      : 'tw';
+  const twKey = ctx.twLocalization === false ? '0' : '1';
+  const cacheKey = `${tier}|${langKey}|${twKey}`;
+  const cached = baseTrieCache.get(cacheKey);
+  if (cached) return cached;
+
+  const trie = new LexiconTrie();
+  if (langKey !== 'en') {
+    if (ctx.twLocalization !== false) {
+      for (const rule of BUILTIN_TW_LOCALIZATION_RULES) {
+        if (!matchesVoiceScope(rule.voiceScope, ctx)) continue;
+        trie.insert(rule.match, {
+          word: rule.match,
+          priority: LAYER_PRIORITY.tw_localization,
+          isProtect: false,
+          entry: toLexiconEntry(rule),
+          phonemeSlice: rule.phonemeSlice,
+        });
+      }
+    }
+    for (const rule of BUILTIN_POLYPHONE_RULES) {
+      if (!matchesVoiceScope(rule.voiceScope, ctx)) continue;
+      trie.insert(rule.match, {
+        word: rule.match,
+        priority: LAYER_PRIORITY.polyphone,
+        isProtect: false,
+        entry: toLexiconEntry(rule),
+        phonemeSlice: rule.phonemeSlice,
+      });
+    }
+    for (const word of PROTECT_WORDS) {
+      trie.insert(word, {
+        word,
+        priority: LAYER_PRIORITY.protect,
+        isProtect: true,
+      });
+    }
+  }
+  baseTrieCache.set(cacheKey, trie);
+  return trie;
+}
+
+function getEntriesTrie(
+  entries: readonly LexiconEntry[],
+  mode: 'user-only' | 'all-with-protect'
+): LexiconTrie {
+  if (mode === 'user-only') {
+    const cached = userTrieCache.get(entries);
+    if (cached) return cached;
+  }
+  const trie = new LexiconTrie();
+  if (mode === 'all-with-protect') {
+    for (const word of PROTECT_WORDS) {
+      trie.insert(word, {
+        word,
+        priority: LAYER_PRIORITY.protect,
+        isProtect: true,
+      });
+    }
+  }
+  for (const entry of entries) {
+    if (mode === 'user-only' && entry.source !== 'user') continue;
+    const key = entry.match.trim();
+    if (!key) continue;
+    trie.insert(key, {
+      word: key,
+      priority: entry.source === 'user' ? LAYER_PRIORITY.user : LAYER_PRIORITY.polyphone,
+      isProtect: false,
+      entry: { ...entry, match: key },
+    });
+  }
+  if (mode === 'user-only') userTrieCache.set(entries, trie);
+  return trie;
+}
 
 function entryMatchesScope(
   entry: LexiconEntry,
@@ -110,46 +276,101 @@ export function formatLexiconReason(entry: LexiconEntry): string {
 }
 
 /**
- * 掃描文字中命中的發音詞典區間（長詞優先、不重疊）。
+ * 以 Trie 全重疊掃描＋貪婪區間排程掃描發音詞典命中區間：
+ * - 傳入 `voiceCtx` 時啟用三層實證內建詞庫（分聲線多音／台灣異讀／保護詞／語境 Regex）＋使用者覆寫；
+ * - 未傳 `voiceCtx`（直接單元測試或顯式傳入自訂清單）時僅掃描傳入之 `entries` 與保護詞。
  */
 export function scanLexiconSpans(
   text: string,
-  entries: readonly LexiconEntry[]
+  entries: readonly LexiconEntry[],
+  voiceCtx?: VoiceLexiconContext
 ): LexiconMatch[] {
-  if (!text || entries.length === 0) return [];
-  const matches: LexiconMatch[] = [];
-  const occupied = new Uint8Array(text.length);
+  if (!text) return [];
+  const candidates: CandidateMatch[] = [];
 
-  for (const entry of entries) {
-    const needle = entry.match;
-    if (!needle) continue;
-    let from = 0;
-    while (from <= text.length - needle.length) {
-      const idx = text.indexOf(needle, from);
-      if (idx === -1) break;
-      let overlaps = false;
-      for (let i = idx; i < idx + needle.length; i++) {
-        if (occupied[i]) {
-          overlaps = true;
-          break;
-        }
+  if (voiceCtx) {
+    getBaseTrie(voiceCtx).collectMatches(text, candidates);
+    if (entries.length > 0) {
+      getEntriesTrie(entries, 'user-only').collectMatches(text, candidates);
+    }
+  } else {
+    if (entries.length === 0) return [];
+    getEntriesTrie(entries, 'all-with-protect').collectMatches(text, candidates);
+  }
+
+  // 貪婪區間排程：字數由長到短 > 層級優先權（user > protect > polyphone > tw_localization）> 位置由左到右
+  candidates.sort((a, b) => {
+    const lenDiff = b.end - b.start - (a.end - a.start);
+    if (lenDiff !== 0) return lenDiff;
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    return a.start - b.start;
+  });
+
+  const occupied = new Uint8Array(text.length);
+  const matches: LexiconMatch[] = [];
+
+  for (const cand of candidates) {
+    let overlaps = false;
+    for (let i = cand.start; i < cand.end; i++) {
+      if (occupied[i]) {
+        overlaps = true;
+        break;
       }
-      if (!overlaps) {
-        // ponytail: 只擋已知高頻跨詞誤匹配「因為人」，若未來需要泛化 regex 規則再擴充 LexiconEntry。
-        if (entry.id === 'builtin:weiren' && idx > 0 && text[idx - 1] === '因') {
-          from = idx + 1;
-          continue;
+    }
+    if (overlaps) continue;
+    for (let i = cand.start; i < cand.end; i++) occupied[i] = 1;
+    if (cand.isProtect || !cand.entry) continue;
+
+    if (cand.phonemeSlice) {
+      const [relStart, relEnd] = cand.phonemeSlice;
+      matches.push({
+        start: cand.start + relStart,
+        end: cand.start + relEnd,
+        entry: cand.entry,
+        reason: formatLexiconReason(cand.entry),
+      });
+    } else {
+      matches.push({
+        start: cand.start,
+        end: cand.end,
+        entry: cand.entry,
+        reason: formatLexiconReason(cand.entry),
+      });
+    }
+  }
+
+  // Layer 3：單字語境 Regex（僅對未鎖定字元生效，保留完整原文供 lookaround 判斷）
+  if (voiceCtx && !voiceCtx.voiceName?.startsWith('en-')) {
+    for (const { rule, regex } of compiledContextRules) {
+      if (!matchesVoiceScope(rule.voiceScope, voiceCtx)) continue;
+      regex.lastIndex = 0;
+      for (const m of text.matchAll(regex)) {
+        if (m.index === undefined) continue;
+        const start = m.index;
+        const end = start + m[0].length;
+        let overlaps = false;
+        for (let i = start; i < end; i++) {
+          if (occupied[i]) {
+            overlaps = true;
+            break;
+          }
         }
-        for (let i = idx; i < idx + needle.length; i++) occupied[i] = 1;
+        if (overlaps) continue;
+        for (let i = start; i < end; i++) occupied[i] = 1;
+        const entry: LexiconEntry = {
+          id: rule.id,
+          match: m[0],
+          action: 'replace',
+          value: rule.replacement,
+          note: rule.note,
+          source: 'builtin',
+        };
         matches.push({
-          start: idx,
-          end: idx + needle.length,
+          start,
+          end,
           entry,
           reason: formatLexiconReason(entry),
         });
-        from = idx + needle.length;
-      } else {
-        from = idx + 1;
       }
     }
   }
@@ -162,11 +383,14 @@ export function scanLexiconSpans(
  */
 export function applyReplaceLexiconToText(
   text: string,
-  entries: readonly LexiconEntry[]
+  entries: readonly LexiconEntry[],
+  voiceCtx?: VoiceLexiconContext
 ): string {
   const replaceOnly = entries.filter((e) => e.action === 'replace');
-  if (replaceOnly.length === 0) return text;
-  const hits = scanLexiconSpans(text, replaceOnly);
+  if (replaceOnly.length === 0 && !voiceCtx) return text;
+  const hits = scanLexiconSpans(text, replaceOnly, voiceCtx).filter(
+    (h) => h.entry.action === 'replace'
+  );
   if (hits.length === 0) return text;
   let cursor = 0;
   let out = '';

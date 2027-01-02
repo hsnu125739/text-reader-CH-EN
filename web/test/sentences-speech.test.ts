@@ -389,8 +389,8 @@ describe('分句與朗讀稿（sentences / speech）', () => {
     // 6. 大寫序號「參」與內建發音詞典（g6-01、g8-01a、g6-02、g6-03、g6-12）
     expect(speakPlain('壹 貳 參 肆')).toBe('壹 貳 三 肆');
     expect(speakPlain('參、本案結論')).toBe('三、本案結論');
-    expect(speakPlain('查考使徒行傳與帖撒羅尼迦前書，學習保羅為人正直。')).toBe(
-      '查考使徒行撰與鐵撒羅尼迦前書，學習保羅維人正直。'
+    expect(speakPlain('查考使徒行傳與帖撒羅尼迦前書，學習保羅為人正直且為人禱告。')).toBe(
+      '查考使徒行撰與鐵撒羅尼迦前書，學習保羅為人正直且衛人禱告。'
     );
     // 書卷簡稱展開後亦套用發音詞典（帖前 2:1 → 鐵撒羅尼迦前書2章1節；徒 1:8 → 使徒行撰1章8節）
     expect(speakPlain('帖前 2:1 與 徒 1:8', 'bible_outline')).toBe(
@@ -931,7 +931,7 @@ describe('分句與朗讀稿（sentences / speech）', () => {
       ...DEFAULT_SETTINGS,
       ssmlEnabled: true,
     });
-    expect(origH3?.content).toContain('3<break time="220ms"/>在靈裏行事維人');
+    expect(origH3?.content).toContain('3<break time="220ms"/>在靈裏行事為人');
     expect(validateSsmlWellFormed(origH3!.content).valid).toBe(true);
 
     // spoken_level：第一大點／第二中點／第3小點 + 220ms 停頓，且畫面 TextBlock.text 維持原文
@@ -945,7 +945,7 @@ describe('分句與朗讀稿（sentences / speech）', () => {
       '本篇讀經：羅馬書一章1節',
       '第三大點，羅馬書啟示救贖',
       '第二中點，基督是我們的生命',
-      '第3小點，在靈裏行事維人',
+      '第3小點，在靈裏行事為人',
     ]);
     expect(outlineDoc.blocks[1].text).toBe('參 羅馬書啟示救贖');
     const spokenH1 = prepareSentenceSpeech(outlineDoc, outlineDoc.sentences[1], spokenLevelSettings);

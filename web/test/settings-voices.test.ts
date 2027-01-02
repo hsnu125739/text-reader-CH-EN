@@ -194,6 +194,7 @@ describe('設定與聲線（settings / voice groups / 選項註冊表）', () =>
       'prose.dialogueProsody',
       'speech.normalize',
       'speech.lexicon',
+      'speech.twLocalization',
       'bible.expandRefs',
     ]);
     expect(getSettingsReadingOptions('settings-role').map((o) => o.id)).toEqual([

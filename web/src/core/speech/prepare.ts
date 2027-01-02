@@ -81,7 +81,7 @@ function renderPayloadWithProfile(
   ssmlEnabled: boolean
 ): SpeakingPayload {
   const languageCode = resolveLanguageCode(sentence, voiceName);
-  const rendered = renderSentenceScript(sentence, profile, { ssmlEnabled, tier });
+  const rendered = renderSentenceScript(sentence, profile, { ssmlEnabled, tier, voiceName });
   if (!rendered.spoken) {
     return {
       inputType: 'text',
@@ -137,6 +137,7 @@ export function buildSpeakingPayload(
     rolePolicy: ALL_READ_ROLE_POLICY,
     prosody: DEFAULT_PROSODY_BY_ROLE,
     lexicon,
+    twLocalizationEnabled: false,
     dialogueProsodyEnabled: false,
     hasDialogue: false,
     announceSlidePage: false,
@@ -263,6 +264,7 @@ export function prepareSentenceSpeech(
   const rendered = renderSentenceScript(sentence, profile, {
     ssmlEnabled: settings.ssmlEnabled,
     tier,
+    voiceName,
     slidePageNumber,
     isSlidePageStart,
   });

@@ -69,6 +69,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     'prose.dialogueProsody': true,
     'speech.normalize': true,
     'speech.lexicon': true,
+    'speech.twLocalization': true,
   },
   saveSourceLocally: true,
   templateFingerprintEnabled: true,

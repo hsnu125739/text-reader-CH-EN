@@ -61,6 +61,7 @@ export type ReadingOptionId =
   | 'prose.dialogueProsody'
   | 'speech.normalize'
   | 'speech.lexicon'
+  | 'speech.twLocalization'
   | 'bible.expandRefs'
   | 'role.caption'
   | 'role.footnote'
@@ -87,6 +88,8 @@ export interface ReadingProfile {
   prosody: Record<BlockRole, ProsodySpec>;
   /** 啟用發音詞典時的生效詞條（已依使用者 > 內建排序） */
   lexicon: readonly LexiconEntry[];
+  /** 是否啟用台灣慣用讀音修正（獨立開關，預設開啟） */
+  twLocalizationEnabled: boolean;
   /** 是否套用引號內對白韻律（僅 dialogue 特徵文件生效） */
   dialogueProsodyEnabled: boolean;
   /** 是否具備 dialogue 特徵（供對白韻律與第二聲線切換） */
@@ -273,7 +276,16 @@ export const READING_OPTIONS: readonly ReadingOption[] = [
   {
     id: 'speech.lexicon',
     label: '發音詞典修正',
-    hint: '套用內建與自訂多音字／專名發音詞典',
+    hint: '套用內建與自訂多音字／專名發音詞典（依聲線精準分流 WaveNet 與 Chirp 3）',
+    type: 'toggle',
+    placement: 'settings-text',
+    default: true,
+    appliesWhen: () => true,
+  },
+  {
+    id: 'speech.twLocalization',
+    label: '台灣慣用讀音修正',
+    hint: '對中國腔聲線（如 Chirp 3: HD）與「角色」等兩岸異讀詞套用台灣讀音（如垃圾、蝸牛、品質、發酵）',
     type: 'toggle',
     placement: 'settings-text',
     default: true,
@@ -577,6 +589,8 @@ export function resolveReadingProfile(
     enableBible && Boolean(getReadingOption(settings, 'bible.expandRefs'));
   const normalizeEnabled = Boolean(getReadingOption(settings, 'speech.normalize'));
   const lexiconEnabled = Boolean(getReadingOption(settings, 'speech.lexicon'));
+  const twLocalizationEnabled =
+    lexiconEnabled && Boolean(getReadingOption(settings, 'speech.twLocalization'));
   const verseOpt = getReadingOption(settings, 'role.verse');
   const hasDialogue = features.includes('dialogue');
   const dialogueProsodyEnabled =
@@ -628,6 +642,7 @@ export function resolveReadingProfile(
     rolePolicy: resolveRolePolicy(settings),
     prosody,
     lexicon: lexiconEnabled ? resolveEffectiveLexicon(userLexicon, category, features) : [],
+    twLocalizationEnabled,
     dialogueProsodyEnabled,
     hasDialogue,
     announceSlidePage,
