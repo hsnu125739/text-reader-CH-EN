@@ -1,0 +1,63 @@
+{
+  "version": 2,
+  "blockCount": 1,
+  "roleCounts": {
+    "body": 1
+  },
+  "sentenceCount": 3,
+  "totalBillableChars": 690,
+  "sentenceHashes": [
+    "e363e404f07165d41a2a6cb9cb9ec0c7bf080ef61619f77d41a993e277bfb895",
+    "5998dd93ce5fd1940585dc6663d80338161e9e64de330a18819f4dbea74e6b6f",
+    "6ea7940bcc7c708879a03c18563fc47162c4f8517d06b31c3816f054ae17019b"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "d7bb13208a5742290328f20db3cbad5c763dba7f31aa8b87d9538f1f25dcaedc",
+      "textPreview": "頂段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文頂段第二行文文文文文文文…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "2ac2b23265b2e7e121434135e11b79cd73c1911e57fb237000deaec2730913c8",
+      "textPreview": "頂段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文頂段第二行文文文文文文文文文文文文文文文文文文文文文文文…"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "57d4a1448f6feb2b28861fce021d827193f0a7dc0d2d3cd08cbf42977fbd914b",
+      "textPreview": "文文文文文文文文甲帶右第4行文文文文文文文文文甲帶右第5行文文文文文文文文文中段第一行文文文文文文文文文文文文文文文文文文文文文…"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "803e06df6eb1a0b2d4f4b3e4f146b2b899e4ba8c95a1b21235aba770488261d0",
+      "textPreview": "文乙帶右第1行文文文文文文文文文乙帶右第2行文文文文文文文文文乙帶右第3行文文文文文文文文文乙帶右第4行文文文文文文文文文乙帶右…"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "e363e404f07165d41a2a6cb9cb9ec0c7bf080ef61619f77d41a993e277bfb895",
+      "chars": 235,
+      "preview": "<speak>頂段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文頂段第二行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文頂…"
+    },
+    {
+      "hash": "5998dd93ce5fd1940585dc6663d80338161e9e64de330a18819f4dbea74e6b6f",
+      "chars": 235,
+      "preview": "<speak>文文文文文文文文甲帶右第4行文文文文文文文文文甲帶右第5行文文文文文文文文文中段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文…"
+    },
+    {
+      "hash": "6ea7940bcc7c708879a03c18563fc47162c4f8517d06b31c3816f054ae17019b",
+      "chars": 220,
+      "preview": "<speak>文乙帶右第1行文文文文文文文文文乙帶右第2行文文文文文文文文文乙帶右第3行文文文文文文文文文乙帶右第4行文文文文文文文文文乙帶右第5行文文文文文文…"
+    }
+  ]
+}

@@ -12,6 +12,11 @@ import { isStyleCompatible } from '../../core/structure/style';
 import { getBand, isStandalonePageNumber } from './band';
 import { STRICT_SENTENCE_END_RE } from './constants';
 import { lineStyleView } from './font-style';
+import {
+  analyzeRecursiveCut,
+  detectFramedRegions,
+  type FramedKind,
+} from './recursive-cut';
 import { PURE_PAGE_NUM_TOKEN_RE, median } from './text-join';
 import type { NoisedLine, PageData, PageLine, RawGlyph } from './types';
 
@@ -124,7 +129,17 @@ function detectRegionLayout(
 }
 
 interface VirtualPageSplitResult {
-  regions: { page: PageData; layout: 'horizontal' | 'vertical'; subPage?: number }[];
+  regions: {
+    page: PageData;
+    layout: 'horizontal' | 'vertical';
+    subPage?: number;
+    /**
+     * 修法 C 線框原子標記（table 整表一區塊／image 跳過／text 側欄）：
+     * 版面層標記，assemble 尚未消費（避免擴大衝突面改共用型別），
+     * 目前由 restore 依 region 內分隔線重判表格原子性把關。
+     */
+    framedKind?: FramedKind;
+  }[];
   topMarginItems: RawGlyph[];
   bottomMarginItems: RawGlyph[];
 }
@@ -213,7 +228,16 @@ function findVerticalMultiColYCut(
  */
 export function splitPageIntoRegions(
   page: PageData,
-  docLayout: 'horizontal' | 'vertical'
+  docLayout: 'horizontal' | 'vertical',
+  options?: {
+    /**
+     * 類別排除法（歌譜不切）：呼叫端應傳入
+     * getPdfLayoutPolicy(category).enableTwoColumnSplit；
+     * 未傳入時遞迴切分以記譜啟發式＋四護欄把關，restore 層
+     * 仍以政策最終把關（雙欄 A 排除法）。
+     */
+    enableTwoColumnSplit?: boolean;
+  }
 ): VirtualPageSplitResult {
   const wholeLayout = detectRegionLayout(page, docLayout);
   const singleResult: VirtualPageSplitResult = {
@@ -248,6 +272,98 @@ export function splitPageIntoRegions(
   if (bodyItems.length < 20 || countEffectiveChars(bodyItems) < 40) return singleResult;
 
   const pageDividers = page.dividers ?? [];
+
+  // 葉節點虛擬子頁建立（正規化座標；分隔線一併平移保留，
+  // 供 restore 線框表格原子判定與框內遞迴使用）
+  const buildRegions = (
+    groups: {
+      items: RawGlyph[];
+      bbox?: { x0: number; x1: number; y0: number; y1: number };
+      framedKind?: FramedKind;
+    }[]
+  ): VirtualPageSplitResult['regions'] =>
+    groups.map((group, idx) => {
+      const { items } = group;
+      const pad = medianFs * 0.5;
+      const xLo = Math.min(group.bbox?.x0 ?? Infinity, ...items.map((it) => it.x));
+      const xHi = Math.max(
+        group.bbox?.x1 ?? -Infinity,
+        ...items.map((it) => it.x + it.width)
+      );
+      const yLo = Math.min(group.bbox?.y0 ?? Infinity, ...items.map((it) => it.y));
+      const yHi = Math.max(
+        group.bbox?.y1 ?? -Infinity,
+        ...items.map((it) => it.y + Math.max(it.fontSize, 1))
+      );
+      const baseX = Math.max(0, xLo - pad);
+      const baseY = Math.max(0, yLo - pad);
+      const width = Math.max(medianFs * 2, xHi + pad - baseX);
+      const height = Math.max(medianFs * 2, yHi + pad - baseY);
+      const regionDividers = pageDividers
+        .filter((d) =>
+          d.orientation === 'h'
+            ? d.pos >= yLo - pad && d.pos <= yHi + pad && d.end >= xLo - pad && d.start <= xHi + pad
+            : d.pos >= xLo - pad && d.pos <= xHi + pad && d.end >= yLo - pad && d.start <= yHi + pad
+        )
+        .map((d) =>
+          d.orientation === 'h'
+            ? { ...d, pos: d.pos - baseY, start: d.start - baseX, end: d.end - baseX }
+            : { ...d, pos: d.pos - baseX, start: d.start - baseY, end: d.end - baseY }
+        );
+      const normPage: PageData = {
+        pageNumber: page.pageNumber,
+        width,
+        height,
+        items: items.map((it) => ({ ...it, x: it.x - baseX, y: it.y - baseY })),
+        ...(regionDividers.length > 0 ? { dividers: regionDividers } : {}),
+      };
+      return {
+        page: normPage,
+        layout: detectRegionLayout(normPage, docLayout),
+        subPage: idx,
+        ...(group.framedKind ? { framedKind: group.framedKind } : {}),
+      };
+    });
+
+  // 修法 C：橫排頁先 shadow 計算遞迴切分，僅版面超出 restore
+  // 四段模型（多雙欄帶／部分高度帶／線框原子）時採用；
+  // 其餘完全沿用下方既有 cutNode＋restore 路徑（零回歸）。
+  // 直排路徑不動。
+  if (docLayout === 'horizontal' && wholeLayout === 'horizontal') {
+    const analysis = analyzeRecursiveCut(bodyItems, {
+      pageWidth: page.width,
+      pageHeight: page.height,
+      dividers: pageDividers,
+      enableTwoColumnSplit: options?.enableTwoColumnSplit ?? true,
+    });
+    if (analysis.adopted && analysis.leaves.length >= 2) {
+      return {
+        regions: buildRegions(
+          analysis.leaves.map((leaf) => ({
+            items: leaf.items,
+            bbox: leaf.bbox,
+            framedKind: leaf.framedKind,
+          }))
+        ),
+        topMarginItems,
+        bottomMarginItems,
+      };
+    }
+  }
+
+  // 修法 C：線框內部分隔線（表格網格）不得作為切頁分隔線，
+  // 否則高表格會被既有 cutNode 沿內部直線誤切成欄序
+  const framedBoxes =
+    pageDividers.length >= 4
+      ? detectFramedRegions(bodyItems, pageDividers, page.width, page.height)
+      : [];
+  const isFrameInternalDivider = (d: (typeof pageDividers)[number]): boolean =>
+    framedBoxes.some((box) =>
+      d.orientation === 'v'
+        ? d.pos > box.x0 + 2 && d.pos < box.x1 - 2 && d.start >= box.y0 - 2 && d.end <= box.y1 + 2
+        : d.pos > box.y0 + 2 && d.pos < box.y1 - 2 && d.start >= box.x0 - 2 && d.end <= box.x1 + 2
+    );
+
   const isPurePageNumGroup = (items: RawGlyph[]): boolean =>
     items.every((it) => PURE_PAGE_NUM_TOKEN_RE.test(it.str.replace(/\s+/g, '')));
 
@@ -299,7 +415,7 @@ export function splitPageIntoRegions(
     // 1. 優先以 opList 垂直分隔線切開（如直排右導言｜左正文、左橫方框｜右直正文）
     let bestVDiv: { pos: number; score: number } | null = null;
     for (const d of pageDividers) {
-      if (d.orientation !== 'v') continue;
+      if (d.orientation !== 'v' || isFrameInternalDivider(d)) continue;
       if (d.pos <= minX + regFs * 2 || d.pos >= maxX - regFs * 2) continue;
       const overlap = Math.min(d.end, maxY) - Math.max(d.start, minY);
       if (overlap < regH * 0.55) continue;
@@ -318,7 +434,7 @@ export function splitPageIntoRegions(
     // 2. 次優先以 opList 水平分隔線切開（如上橫導言—下直正文、上直正文—下橫方框）
     let bestHDiv: { pos: number; score: number } | null = null;
     for (const d of pageDividers) {
-      if (d.orientation !== 'h') continue;
+      if (d.orientation !== 'h' || isFrameInternalDivider(d)) continue;
       if (d.pos <= minY + regFs * 2 || d.pos >= maxY - regFs * 2) continue;
       const overlap = Math.min(d.end, maxX) - Math.max(d.start, minX);
       if (overlap < regW * 0.55) continue;
@@ -430,29 +546,7 @@ export function splitPageIntoRegions(
     return singleResult;
   }
 
-  // 建立葉節點虛擬子頁並正規化 X/Y 座標與寬／高
-  const regions = leafGroups.map((items, idx) => {
-    const pad = medianFs * 0.5;
-    const xLo = Math.min(...items.map((it) => it.x));
-    const xHi = Math.max(...items.map((it) => it.x + it.width));
-    const yLo = Math.min(...items.map((it) => it.y));
-    const yHi = Math.max(...items.map((it) => it.y + Math.max(it.fontSize, 1)));
-    const baseX = Math.max(0, xLo - pad);
-    const baseY = Math.max(0, yLo - pad);
-    const width = Math.max(medianFs * 2, xHi + pad - baseX);
-    const height = Math.max(medianFs * 2, yHi + pad - baseY);
-    const normPage: PageData = {
-      pageNumber: page.pageNumber,
-      width,
-      height,
-      items: items.map((it) => ({ ...it, x: it.x - baseX, y: it.y - baseY })),
-    };
-    return {
-      page: normPage,
-      layout: detectRegionLayout(normPage, docLayout),
-      subPage: idx,
-    };
-  });
+  const regions = buildRegions(leafGroups.map((items) => ({ items })));
 
   // 橫排文件若全部子頁仍為橫排且未實際使用垂直分隔線切頁，交給 restoreHorizontalPage 雙欄切分處理
   const hasMixedDirection = regions.some((r) => r.layout !== regions[0].layout);

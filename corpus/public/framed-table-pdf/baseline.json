@@ -1,0 +1,63 @@
+{
+  "version": 2,
+  "blockCount": 1,
+  "roleCounts": {
+    "body": 1
+  },
+  "sentenceCount": 3,
+  "totalBillableChars": 540,
+  "sentenceHashes": [
+    "f752bab62b3946526d5b2fd641eb3c0b5ed50aa4d0816de9c2b1bba2ae4e72fc",
+    "38a15a431c3e86f7832a49595d491785ffd9a041ac019d6f85b3d14dcef6378d",
+    "db1ee920c7766c5d20dedd22610ba0bd99fcc4dba36a16070afe454e5b818075"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "9cb1cbfe6746cb9782be39cf3cf86a7a88684afd0f3bfbfbeaa07d4301bd9388",
+      "textPreview": "表格前段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文表格前段第二行文文文文文…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "be62c25ab31cbc2612989e9ea6b49cf61934f9c7f34c736340571f0c8825c5e8",
+      "textPreview": "表格前段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文表格前段第二行文文文文文文文文文文文文文文文文文文文文文…"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "896cfcef74406dba4b77470e1b7fe213dea2311983c350cb04e9c752532124c1",
+      "textPreview": "框表4丙文文文文框表5甲文文文文 框表5乙文文文文 框表5丙文文文文框表6甲文文文文 框表6乙文文文文 框表6丙文文文文框表7甲…"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "9b8680cee9e82b93348dd798aaa2a302f378308e027af26d0884acba9a4b8898",
+      "textPreview": "框表10丙文文文表格後段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文表格後段第二行文文文文文文文文文文文文文…"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "f752bab62b3946526d5b2fd641eb3c0b5ed50aa4d0816de9c2b1bba2ae4e72fc",
+      "chars": 218,
+      "preview": "<speak>表格前段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文表格前段第二行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文表…"
+    },
+    {
+      "hash": "38a15a431c3e86f7832a49595d491785ffd9a041ac019d6f85b3d14dcef6378d",
+      "chars": 170,
+      "preview": "<speak>框表4丙文文文文框表5甲文文文文 框表5乙文文文文 框表5丙文文文文框表6甲文文文文 框表6乙文文文文 框表6丙文文文文框表7甲文文文文 框表7乙…"
+    },
+    {
+      "hash": "db1ee920c7766c5d20dedd22610ba0bd99fcc4dba36a16070afe454e5b818075",
+      "chars": 152,
+      "preview": "<speak>框表10丙文文文表格後段第一行文文文文文文文文文文文文文文文文文文文文文文文文文文文文文表格後段第二行文文文文文文文文文文文文文文文文文文文文文文…"
+    }
+  ]
+}

@@ -29,6 +29,8 @@ export interface SearchHitPreview {
 export interface SearchHit {
   blockId: string;
   blockIndex: number;
+  /** 實際命中的查詢形式（繁簡雙關鍵詞時標示繁／簡哪一形式命中） */
+  matchedQuery: string;
   /** 命中在區塊原文中的字元偏移（start 含、end 不含） */
   start: number;
   end: number;
@@ -73,13 +75,29 @@ function escapeRegExp(text: string): string {
 }
 
 /**
- * 查詢 → 掃描 regex：英文大小寫不敏感（regex i 旗標，偏移直接對應原文，
- * 無 lowercase 長度變化問題）；查詢內空白以 \s+ 匹配（原文換行／多空白
- * 亦命中，命中長度以實際匹配為準）；中文為子字串匹配。
+ * 查詢形式 → 掃描 regex：英文大小寫不敏感（regex i 旗標，偏移直接
+ * 對應原文，無 lowercase 長度變化問題）；查詢內空白以 \s+ 匹配（原文
+ * 換行／多空白亦命中，命中長度以實際匹配為準）；中文為子字串匹配。
+ * 繁簡雙關鍵詞以 alternation 單次掃描：同位置只命中一形式（去重），
+ * 長形式優先避免短形式先吃掉同起點的長命中。
  */
-function buildSearchRegExp(query: string): RegExp {
-  const pattern = query.split(/\s+/).map(escapeRegExp).join('\\s+');
-  return new RegExp(pattern, 'gi');
+function buildSearchRegExp(queries: readonly string[]): RegExp {
+  const alternatives = [...queries]
+    .sort((a, b) => b.length - a.length)
+    .map((query) => query.split(/\s+/).map(escapeRegExp).join('\\s+'));
+  return new RegExp(alternatives.join('|'), 'gi');
+}
+
+/** 命中文字屬哪一查詢形式（空白正規化後比對；無對應退回原查詢） */
+function matchQueryForm(
+  matchedText: string,
+  queries: readonly string[],
+  fallback: string,
+): string {
+  const normalized = collapseWhitespace(matchedText).toLowerCase();
+  return (
+    queries.find((q) => collapseWhitespace(q).toLowerCase() === normalized) ?? fallback
+  );
 }
 
 interface SentenceSpan {
@@ -141,11 +159,15 @@ function buildPreview(blockText: string, start: number, end: number): SearchHitP
 export function searchDocument(
   doc: SearchableDoc,
   rawQuery: string,
-  options: { limit?: number } = {},
+  options: { limit?: number; variants?: readonly string[] } = {},
 ): DocumentSearchResult {
   const query = rawQuery.trim();
   const limit = Math.max(1, options.limit ?? SEARCH_HIT_LIMIT);
   if (!query) return { query, hits: [], truncated: false, limit };
+  // 繁簡雙關鍵詞：原查詢＋呼叫端產生的繁／簡形式一起搜（去重）
+  const queries = [
+    ...new Set([query, ...(options.variants ?? []).map((v) => v.trim()).filter(Boolean)]),
+  ];
 
   const sentencesByBlock = buildSentencesByBlock(doc);
   // 每區塊「其後第一句」位置（無句子區塊的跳轉落點），由後往前預算
@@ -158,7 +180,7 @@ export function searchDocument(
     if (first) upcoming = first.pos;
   }
 
-  const re = buildSearchRegExp(query);
+  const re = buildSearchRegExp(queries);
   const hits: SearchHit[] = [];
   const spanCache = new Map<string, SentenceSpan[]>();
   let truncated = false;
@@ -196,6 +218,7 @@ export function searchDocument(
       hits.push({
         blockId: block.id,
         blockIndex,
+        matchedQuery: matchQueryForm(match[0], queries, query),
         start,
         end,
         sentenceIndex,

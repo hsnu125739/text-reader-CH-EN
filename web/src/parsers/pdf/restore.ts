@@ -12,6 +12,7 @@ import { pickModeKey, quantizeFontSize } from '../../core/structure/style';
 import { getBand, isStandalonePageNumber } from './band';
 import { LEADING_OUTLINE_NUM_RE, STRICT_SENTENCE_END_RE } from './constants';
 import { isDistinctGlyphStyle, pickDominantFontFamily } from './font-style';
+import { detectFramedRegions } from './recursive-cut';
 import {
   PURE_PAGE_NUM_TOKEN_RE,
   TOC_TAIL_PAGE_NUM_RE,
@@ -386,7 +387,24 @@ export function restoreHorizontalPage(
   const splitItems = policy.fixCenteredTableLabels
     ? mergeVerseNumberColumn(items, medianFontSize)
     : items;
-  if (!enableTwoColumnSplit) {
+  // 修法 C 線框原子把關：本頁／本區內容多數落在線框表格或圖片內時，
+  // 不做雙欄溝掃描（表格整表逐列還原、圖片極少文字不干擾切分）；
+  // 線框僅佔局部時由 layout 遞迴切分原子化，此處維持既有掃描。
+  const totalChars = splitItems.reduce(
+    (sum, it) => sum + it.str.replace(/\s+/g, '').length,
+    0
+  );
+  const framedAtomic =
+    page.dividers && page.dividers.length >= 4 && totalChars > 0
+      ? detectFramedRegions(splitItems, page.dividers, pageWidth, pageHeight, {
+          allowFullBleed: true,
+        }).some(
+          (frame) =>
+            (frame.kind === 'table' || frame.kind === 'image') &&
+            frame.chars >= totalChars * 0.6
+        )
+      : false;
+  if (!enableTwoColumnSplit || framedAtomic) {
     return [
       ...buildHorizontalLines(splitItems, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,

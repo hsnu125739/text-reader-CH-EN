@@ -20,12 +20,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(HERE, '../../../corpus/public');
 const UPDATE_SNAPSHOT = process.env.UPDATE_PDF_GOLDEN_SNAPSHOT === '1';
 
-/** 五類 × pdf 矩陣 + 直排 + 雙欄 A+B+D 合成案例（2027-01-02）完整清單 */
+/** 五類 × pdf 矩陣 + 直排 + 雙欄 A+B+D + 修法 C 合成案例（2027-01-02）完整清單 */
 const EXPECTED_PDF_CASES = [
   'academic-pdf',
   'bible-outline-number-guard-pdf',
   'bible-outline-pdf',
   'bible-verse-label-column-pdf',
+  'framed-table-pdf',
+  'mixed-layout-multi-band-pdf',
   'prose-pdf',
   'sheet-music-pdf',
   'slides-pdf',
