@@ -290,7 +290,18 @@ export function rehomeStandaloneLabelBlocks(
         removed.add(e.labelIdx);
         if (e.extraIdx !== undefined) removed.add(e.extraIdx);
       } else if (e.head !== undefined) {
-        replaced.set(e.labelIdx, { ...blocks[e.labelIdx], text: e.head });
+        const prior = replaced.get(e.labelIdx);
+        if (prior) {
+          // 連續 tail：本塊已被前一標號歸位（「8:11 內容。8:12」），
+          // 只摘尾端標號，保留前一歸位結果，不以 head 整塊覆寫
+          const trimmed = prior.text.trimEnd();
+          const text = trimmed.endsWith(e.label.text)
+            ? trimmed.slice(0, trimmed.length - e.label.text.length).trimEnd()
+            : prior.text;
+          replaced.set(e.labelIdx, { ...prior, text });
+        } else {
+          replaced.set(e.labelIdx, { ...blocks[e.labelIdx], text: e.head });
+        }
       }
     }
     result = blocks

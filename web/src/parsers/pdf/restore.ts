@@ -375,6 +375,27 @@ function mergeLabelColumn(items: RawGlyph[], medianFontSize: number): RawGlyph[]
       }
       if (nearestIdx < 0 || nearestDy > medianRowGap * 1.2) continue;
 
+      // 下探：最近行已句終且標號落在該行下方——該行是前一段末行，
+      // 本標號屬次一段，改取次一行作最近行（Antigravity 審查
+      // 2027-01-02：誤中前節末行會把標號併入前節）。次一行須在
+      // 本標號帶內（不跨次一標號中點）、為主欄行且非標題樣式。
+      const lowerBoundY =
+        li + 1 < aligned.length ? (label.y + aligned[li + 1].item.y) / 2 : -Infinity;
+      if (
+        STRICT_SENTENCE_END_RE.test(rows[nearestIdx].text.trimEnd()) &&
+        // 最近行上方行未句終：最近行是前一段的末行而非本段首行
+        // （本段首行上方是前段末行已句終，或無上方行）
+        nearestIdx > 0 &&
+        !STRICT_SENTENCE_END_RE.test(rows[nearestIdx - 1].text.trimEnd()) &&
+        label.y < rows[nearestIdx].y - yTol &&
+        nearestIdx + 1 < rows.length &&
+        rows[nearestIdx + 1].y > lowerBoundY &&
+        rows[nearestIdx + 1].fontSize <= medianFontSize * 1.18 &&
+        Math.abs(rows[nearestIdx + 1].minX - mainLeft) <= medianFontSize
+      ) {
+        nearestIdx++;
+      }
+
       // 向上走回本段首行：不跨相鄰標號中點、不跨段落大行距、
       // 前行已句終（屬前一段）或為標題樣式列（大字級／左緣外）即停
       const upperBoundY =
