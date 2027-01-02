@@ -10,7 +10,7 @@
     ],
     "roles": [
       {
-        "role": "numbered",
+        "role": "heading",
         "startsWith": "第一章 山間小徑的清晨"
       },
       {

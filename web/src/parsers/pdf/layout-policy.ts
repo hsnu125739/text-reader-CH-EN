@@ -15,7 +15,20 @@ import {
  */
 
 export interface PdfLayoutPolicy {
+  /**
+   * 橫排雙欄空白溝切分（雙欄 A 排除法，2027-01-02 量測後定案）：
+   * 除 sheet_music（歌譜寬字距／和弦欄位本質上是多欄記譜，切分會
+   * 破壞歌詞行序）外全類別啟用；slides 雙欄投影片、bible_outline
+   * 經文／註解並排皆屬真雙欄，誤切風險由 restore 的欄內字距、
+   * 行尾逗號、頁碼與窄欄護欄把關，不再以類別一刀切關閉。
+   */
   enableTwoColumnSplit: boolean;
+  /**
+   * 雙欄切分每側最少列數（預設 3）。slides 投影片每側常只有
+   * 2 條條列（量測：雙欄投影片每側 2 列為常態），放寬為 2；
+   * 其餘類別維持 3，避免短表格／目錄被誤切。
+   */
+  twoColumnMinRowsPerSide?: number;
   mergeAcrossNoise: boolean;
   splitOnSectionMarkers: boolean;
   preserveShortLines: boolean;
@@ -23,7 +36,11 @@ export interface PdfLayoutPolicy {
   perPageHeadingScale?: boolean;
   /** 允許標題以全形／半形問號結尾 */
   allowQuestionHeading?: boolean;
-  /** 將表格左欄垂直置中短標籤歸回行首並合併右欄折行 */
+  /**
+   * 將表格左欄垂直置中短標籤歸回行首並合併右欄折行；
+   * 亦啟用 restore 的節號窄欄歸位（雙欄 D）：窄左欄節號 item
+   * 依 y 重疊併入最近經文行首，不黏前句尾。
+   */
   fixCenteredTableLabels?: boolean;
   /** 啟用簡報字體樣式感知的段落合併與同頁粗體短行標題提升 */
   styleAwareSlideMerge?: boolean;
@@ -59,7 +76,9 @@ export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
     isExtraNoiseLine: isMusicalNotationNoise,
   },
   slides: {
-    enableTwoColumnSplit: false,
+    // A 排除法：雙欄投影片（左右條列區）需切分；每側列數放寬為 2
+    enableTwoColumnSplit: true,
+    twoColumnMinRowsPerSide: 2,
     mergeAcrossNoise: false,
     splitOnSectionMarkers: false,
     preserveShortLines: false,
@@ -69,11 +88,13 @@ export const PDF_LAYOUT_POLICIES: Record<DocCategory, PdfLayoutPolicy> = {
     fixCenteredTableLabels: true,
   },
   bible_outline: {
-    enableTwoColumnSplit: false,
+    // A 排除法：經文／註解並排版面需切分；節號窄欄由 D 歸位＋窄欄護欄防誤切
+    enableTwoColumnSplit: true,
     mergeAcrossNoise: true,
     splitOnSectionMarkers: false,
     preserveShortLines: false,
     bibleOutlineMode: true,
+    fixCenteredTableLabels: true,
     isExtraNoiseLine: isCopyrightLineNoise,
   },
 };

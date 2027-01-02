@@ -13,6 +13,11 @@ import { PipelineError } from '../../domain/errors';
 import type * as PdfjsType from 'pdfjs-dist';
 import type { PdfjsModule } from '../../core/pdfjs-loader';
 import { pickModeKey } from '../../core/structure/style';
+import {
+  isPuaCodePoint,
+  recordPuaFont,
+  type PuaFontRecord,
+} from '../../core/glyph-map';
 import { extractTextOpStyles, resolvePdfFontInfo } from './font-style';
 import { extractPageStructHints, type PdfStructHint } from './structure-hints';
 import type { DividerLine, PageData, RawGlyph } from './types';
@@ -34,6 +39,11 @@ export interface ExtractPagesResult {
   largeImagePageSet: Set<number>;
   /** 實際解析頁數（掃描偵測分母；編排層除噪比例計算續用同一值） */
   scannedPageCount: number;
+  /**
+   * F3：PUA 字元逐字字體紀錄（抽取層是唯一知道每字實際字體之處；
+   * 行／區塊層只剩主導字體）。字體不可用記 '' 哨兵，歧義降級不猜。
+   */
+  puaFonts: PuaFontRecord;
 }
 
 /**
@@ -52,6 +62,7 @@ export async function extractPages(
   const structHints: PdfStructHint[] = [];
   const largeImagePageSet = new Set<number>();
   let totalEffectiveChars = 0;
+  const puaFonts: PuaFontRecord = {};
 
   for (let pageNum = rangeStart; pageNum <= rangeEnd; pageNum++) {
     onProgress?.({
@@ -140,6 +151,13 @@ export async function extractPages(
       const height = raw.height > 0 ? raw.height : fontSize;
 
       totalEffectiveChars += nonWsCount;
+      // F3：PUA 造字逐字記錄實際字體（fontInfo 已正規化字族名）
+      for (const ch of cleanStr) {
+        const cp = ch.codePointAt(0);
+        if (cp !== undefined && isPuaCodePoint(cp)) {
+          recordPuaFont(puaFonts, ch, fontInfo.fontFamily);
+        }
+      }
       items.push({
         str: cleanStr,
         x: tx,
@@ -175,5 +193,5 @@ export async function extractPages(
     throw new PipelineError('EMPTY_CONTENT', 'extract', SCANNED_PDF_ERROR);
   }
 
-  return { pages, structHints, largeImagePageSet, scannedPageCount };
+  return { pages, structHints, largeImagePageSet, scannedPageCount, puaFonts };
 }

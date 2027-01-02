@@ -356,6 +356,8 @@ export function toDocumentRecord(finalized: FinalizedDoc, ctx: StageRunContext):
     ...(meta.fingerprintSignature
       ? { fingerprintSignature: meta.fingerprintSignature }
       : {}),
+    ...(meta.convertedFromSimplified ? { convertedFromSimplified: true } : {}),
+    ...(meta.puaFonts ? { puaFonts: meta.puaFonts } : {}),
     styleState: finalized.styleState,
     primaryLang: finalized.primaryLang,
     blocks: finalized.blocks.map(fromFinalBlock),

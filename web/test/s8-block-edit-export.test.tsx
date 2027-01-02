@@ -814,6 +814,7 @@ describe('S8 UI：書架備份對話框明示與錯誤路徑', () => {
       ],
       lexiconCount: 2,
       templateCount: 1,
+      glyphMapCount: 0,
     }));
     const onImportLibrary = vi.fn(async () => ({
       documentCount: 1,
@@ -822,6 +823,8 @@ describe('S8 UI：書架備份對話框明示與錯誤路徑', () => {
       lexiconCount: 2,
       templateCount: 1,
       bookmarkCount: 2,
+      glyphMapCount: 0,
+      glyphMapContestedCount: 0,
       settingsApplied: true,
     }));
     mount(
@@ -863,6 +866,7 @@ describe('S8 UI：書架備份對話框明示與錯誤路徑', () => {
       includeSettings: true,
       includeLexicon: true,
       includeTemplates: true,
+      includeGlyphMap: true,
     });
     expect(container.textContent).toContain('已匯入 1 本文件');
     expect(container.textContent).toContain('覆蓋既有 1 本');

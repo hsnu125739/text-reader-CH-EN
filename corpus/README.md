@@ -43,6 +43,13 @@ pdf.ts 解構階段 1–6（`parsers/pdf.ts` 分解為 `parsers/pdf/` 目錄）�
 直排（vertical layout，非類別軸）：✓ `vertical-pdf`（合成兩頁直排書信，prose 類別；
 右至左欄序、段落大欄距、橫排頁碼除噪）。真實直排檔待使用者提供後替換。
 
+雙欄 A+B+D（2027-01-02 量測後定案，合成案例，幾何同 `web/test/pdf-two-column.test.ts`）：
+`two-column-narrow-gutter-pdf`（欄溝 1.15×字級）、`two-column-partial-table-pdf`
+（無阻擋跨度約 38% 頁高）、`two-column-sidebar-pdf`（75/25 側欄）、
+`toc-leader-guard-pdf`（點線目錄誤切護欄）、`slides-two-column-pdf`
+（雙欄投影片每側 2 列）、`bible-outline-number-guard-pdf`（綱目編號欄誤切護欄）、
+`bible-verse-label-column-pdf`（節號窄欄垂直置中歸位行首）。
+
 ### 關鍵設定對照
 
 | 設定 | 覆蓋方式 |

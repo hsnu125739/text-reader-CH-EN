@@ -79,6 +79,14 @@ export const ReaderBlock = memo(function ReaderBlock({
   readerRenderStats.blockRenders++;
   const ref = (el: HTMLElement | null) => registerBlockRef(block.id, el);
 
+  // F4：空標題（舊文件或編輯後殘留）不顯示；新匯入已於清理階段移除
+  if (
+    (block.role === 'heading' || block.role === 'numbered') &&
+    !/[\p{L}\p{N}\uE000-\uF8FF]/u.test(block.text)
+  ) {
+    return null;
+  }
+
   if (skipped) {
     return (
       <div ref={ref} className="reader-block">

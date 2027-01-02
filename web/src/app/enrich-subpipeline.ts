@@ -316,6 +316,8 @@ export interface EnrichPuaInput {
 export interface EnrichPuaOutput {
   collectedCount: number;
   aborted: boolean;
+  /** F3：本輪 Vision 辨識結果（字元→建議），供編排層寫回對映表；中止時為空 */
+  collected: Record<string, PuaGlyphSuggestion>;
 }
 
 /**
@@ -330,7 +332,7 @@ export const enrichPuaStage: EnrichSubStage<EnrichPuaInput, EnrichPuaOutput> = {
     const docId = snapshot.id;
     const buffer = await input.resolveSourceBuffer(snapshot);
     if (!buffer || ctx.signal.aborted) {
-      return stageOutcome({ collectedCount: 0, aborted: true });
+      return stageOutcome({ collectedCount: 0, aborted: true, collected: {} });
     }
     const batches: PuaGlyphInfo[][] = [];
     for (let i = 0; i < todo.length; i += 20) {
@@ -340,7 +342,7 @@ export const enrichPuaStage: EnrichSubStage<EnrichPuaInput, EnrichPuaOutput> = {
     const collected: Record<string, PuaGlyphSuggestion> = {};
     for (const batch of batches) {
       if (ctx.signal.aborted || input.getActiveDoc()?.id !== docId) {
-        return stageOutcome({ collectedCount: 0, aborted: true });
+        return stageOutcome({ collectedCount: 0, aborted: true, collected: {} });
       }
       const sheet = await input.renderPuaContactSheet(buffer, batch);
       if (!sheet) continue;
@@ -360,11 +362,15 @@ export const enrichPuaStage: EnrichSubStage<EnrichPuaInput, EnrichPuaOutput> = {
     }
 
     if (ctx.signal.aborted || Object.keys(collected).length === 0) {
-      return stageOutcome({ collectedCount: 0, aborted: ctx.signal.aborted });
+      return stageOutcome({
+        collectedCount: 0,
+        aborted: ctx.signal.aborted,
+        collected: {},
+      });
     }
     const fresh = input.getActiveDoc();
     if (!fresh || fresh.id !== docId) {
-      return stageOutcome({ collectedCount: 0, aborted: true });
+      return stageOutcome({ collectedCount: 0, aborted: true, collected: {} });
     }
     const mergedSuggestions: Record<string, PuaGlyphSuggestion> = {
       ...(fresh.glyphSuggestions ?? {}),
@@ -391,6 +397,7 @@ export const enrichPuaStage: EnrichSubStage<EnrichPuaInput, EnrichPuaOutput> = {
     return stageOutcome({
       collectedCount: Object.keys(collected).length,
       aborted: false,
+      collected,
     });
   },
 };

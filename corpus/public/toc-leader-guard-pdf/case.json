@@ -1,0 +1,22 @@
+{
+  "id": "toc-leader-guard-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "roles": [
+      {
+        "contains": "第一章",
+        "role": "toc"
+      },
+      {
+        "contains": "第八章",
+        "role": "toc"
+      }
+    ],
+    "mustNotSpeak": [
+      "第一章",
+      "第八章"
+    ]
+  }
+}

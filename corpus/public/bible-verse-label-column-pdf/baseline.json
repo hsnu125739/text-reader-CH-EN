@@ -1,0 +1,104 @@
+{
+  "version": 2,
+  "blockCount": 3,
+  "roleCounts": {
+    "body": 2,
+    "verse": 1
+  },
+  "sentenceCount": 5,
+  "totalBillableChars": 286,
+  "sentenceHashes": [
+    "c0595062391d4da97c0701ceb08690dc4025e0d678b54c947f8fc998ffaefa56",
+    "30990e639dcfbbc667081585c324f5e54e0fa058aacfe4f8c8e1d1c7312d3cef",
+    "c226b04591c2063c53ce9f66df9f8c8d2004051ee0b07886885bea6c6c68d22f",
+    "9d2c091e0b6f69d8d1afb7bba8b073a12062e9550b22998b5392b2ae87ec9559",
+    "598a49496541af9f8bfc9afc16ad7afc6f3a462a0da1b8f0ad45ba6b4df7afc4"
+  ],
+  "blocks": [
+    {
+      "role": "verse",
+      "skipped": false,
+      "page": 1,
+      "textHash": "7e5e548c98fecc2e2d034a0c0badfed16a6ef9fdec03af56a6e26e16041be8db",
+      "textPreview": "讀經：帖前二章"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "aed7734dd2b9d69fcdf8299988efd14957fa02a765d43b86641fa000cbc9eaa3",
+      "textPreview": "2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。 2:8 我們既這樣愛你們，…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "53f18303876947c2dc16905309a00dc40d4f37d56a40c43473bbd14ee06d5e69",
+      "textPreview": "2:10 我們向你們是何等聖潔公義無可指摘。"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "verse",
+      "lang": "zh",
+      "textHash": "7e5e548c98fecc2e2d034a0c0badfed16a6ef9fdec03af56a6e26e16041be8db",
+      "textPreview": "讀經：帖前二章"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "e961ce19f82dcb6035f7f8557b19325ae5c55a55ff73c85ab9da738bfd671d58",
+      "textPreview": "2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "322eca06a27f1066ec6dd9ab3bda1bae2c23f9198efe9c26a95c992e9d503407",
+      "textPreview": "2:8 我們既這樣愛你們，不但願意將福音傳給你們，連自己的性命也願意給，因為你們是我們所疼愛的弟兄。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "c21e49f9b22a8cfb8d2de7931bbadb25f37b89ee28ff46423f2f50c649fdd984",
+      "textPreview": "2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道給你們眾人聽。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "53f18303876947c2dc16905309a00dc40d4f37d56a40c43473bbd14ee06d5e69",
+      "textPreview": "2:10 我們向你們是何等聖潔公義無可指摘。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "c0595062391d4da97c0701ceb08690dc4025e0d678b54c947f8fc998ffaefa56",
+      "chars": 45,
+      "preview": "<speak>本篇讀經：帖前二章<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "30990e639dcfbbc667081585c324f5e54e0fa058aacfe4f8c8e1d1c7312d3cef",
+      "chars": 49,
+      "preview": "<speak>2:7 我們在你們中間存心溫柔，如同母親乳養自己的孩子一樣照顧你們。</speak>"
+    },
+    {
+      "hash": "c226b04591c2063c53ce9f66df9f8c8d2004051ee0b07886885bea6c6c68d22f",
+      "chars": 65,
+      "preview": "<speak>2:8 我們既這樣愛你們，不但願意將福音傳給你們，連自己的性命也願意給，因為你們是我們所疼愛的弟兄。</speak>"
+    },
+    {
+      "hash": "9d2c091e0b6f69d8d1afb7bba8b073a12062e9550b22998b5392b2ae87ec9559",
+      "chars": 69,
+      "preview": "<speak>2:9 弟兄們，你們記念我們的辛苦勞碌，晝夜做工傳道給你們眾人聽。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "598a49496541af9f8bfc9afc16ad7afc6f3a462a0da1b8f0ad45ba6b4df7afc4",
+      "chars": 58,
+      "preview": "<speak>2:10 我們向你們是何等聖潔公義無可指摘。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

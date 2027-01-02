@@ -5,6 +5,9 @@
  * 設定、詞典、範本、書籤（F2），附格式標記與版本號（與 IDB schemaVersion 分開演進）。
  * 書籤為可選欄位（版本號維持 1）：舊備份無此欄位可匯入且不動既有書籤，
  * 新備份被舊版匯入時書籤欄位被忽略、其餘照常（雙向相容）。
+ * F3 PUA 對映表同理為可選欄位 glyphMapEntries：舊備份無欄位不動既有
+ * 對映；勾選匯入時以衝突裁決合併（不整表覆蓋），條目鍵由字體名＋碼點
+ * 重算、不信任檔案內 key。
  * 書架摘要為完整文件的衍生資料，匯入時由 deriveSummary 重建，不重複匯出；
  * 進度以摘要層語意錨點為權威，匯出讀取時已併入完整文件（repository）。
  * 原始檔（sources）與音訊快取不含（體積；音訊可重新合成但花 TTS 額度，
@@ -27,8 +30,20 @@ import {
 import {
   updateDocumentReadingOptions,
 } from '../core/rebuild';
+import {
+  GLYPH_IMPORT_UNKNOWN_CONFIDENCE_CAP,
+  glyphMapKey,
+  isDegradedGlyphFontName,
+  isPuaCodePoint,
+  mergeGlyphMapEntries,
+  normalizeGlyphFontName,
+} from '../core/glyph-map';
 import type { UserSettings } from '../types/settings';
-import type { BookmarkRecord, LexiconEntry } from '../types/storage';
+import type {
+  BookmarkRecord,
+  GlyphMapEntry,
+  LexiconEntry,
+} from '../types/storage';
 
 export const LIBRARY_EXPORT_FORMAT = 'text-reader-library';
 export const LIBRARY_EXPORT_VERSION = 1;
@@ -43,6 +58,8 @@ export interface LibraryExportFile {
   templates: TemplateFingerprintRecord[];
   /** F2 書籤；舊備份（F2 前匯出）無此欄位，匯入時不動既有書籤 */
   bookmarks?: BookmarkRecord[];
+  /** F3 PUA 對映表；舊備份無此欄位，匯入時不動既有對映 */
+  glyphMapEntries?: GlyphMapEntry[];
 }
 
 export type LibraryTransferErrorCode =
@@ -146,6 +163,10 @@ function validateBlock(value: unknown, path: string): void {
   if (value.rawText !== undefined && typeof value.rawText !== 'string') {
     throw invalid(`${path}.rawText`);
   }
+  // F2 簡體原文：新備份帶 sourceText 匯出、舊版匯入忽略未知欄位（雙向相容）
+  if (value.sourceText !== undefined && typeof value.sourceText !== 'string') {
+    throw invalid(`${path}.sourceText`);
+  }
 }
 
 function validateDocument(value: unknown, path: string): void {
@@ -172,6 +193,12 @@ function validateDocument(value: unknown, path: string): void {
   // O3 rev：舊備份無此欄位視為 0（匯入時 rev 單調遞增重發）；
   // 新備份帶 rev 匯出、舊版匯入忽略未知欄位（雙向相容）。
   optionalFiniteNumber(value, 'rev', path);
+  if (
+    value.convertedFromSimplified !== undefined &&
+    typeof value.convertedFromSimplified !== 'boolean'
+  ) {
+    throw invalid(`${path}.convertedFromSimplified`);
+  }
   if (typeof value.rev === 'number' && value.rev < 0) throw invalid(`${path}.rev`);
   if (typeof value.aiCleaned !== 'boolean') throw invalid(`${path}.aiCleaned`);
   if (!Array.isArray(value.blocks) || value.blocks.length === 0) {
@@ -201,6 +228,22 @@ function validateDocument(value: unknown, path: string): void {
     !Array.isArray(value.previousSnapshot.blocks)
   ) {
     throw invalid(`${path}.previousSnapshot.blocks`);
+  }
+  // F3 PUA 字體紀錄：record<字元, 字體名清單>，形狀異常全檔拒絕
+  if (value.puaFonts !== undefined) {
+    if (!isRecord(value.puaFonts)) throw invalid(`${path}.puaFonts`);
+    for (const [char, fonts] of Object.entries(value.puaFonts)) {
+      const cp = char.codePointAt(0);
+      if (
+        char.length !== 1 ||
+        cp === undefined ||
+        !isPuaCodePoint(cp) ||
+        !Array.isArray(fonts) ||
+        fonts.some((f) => typeof f !== 'string')
+      ) {
+        throw invalid(`${path}.puaFonts`);
+      }
+    }
   }
   const blockIds = new Set<string>();
   value.blocks.forEach((block, i) => {
@@ -277,6 +320,82 @@ function validateBookmarkRecord(value: unknown, path: string): void {
   requireString(value.anchor, 'sentenceHash', `${path}.anchor`);
 }
 
+const GLYPH_SOURCES: ReadonlySet<string> = new Set(['user', 'vision', 'import']);
+
+/**
+ * F3 對映條目驗證＋正規化重建：字體名正規化（通用字族視為損毀拒絕；
+ * 降級清單不穩定生成名回傳 null 靜默略過——舊備份可能含此類條目，
+ * 不因其全檔拒絕；EUDC 家族 canonical 化為 eudc）、碼點須在 PUA 區、
+ * 信心 0–1、還原字非空白且長度有界；key 重算不信任檔案值。來源缺省
+ * 視為 'import' 且信心封頂（低於自動還原門檻）；來源明示者保留
+ * （自家備份 round-trip 不降級）。contested 形狀驗證後保留。
+ */
+function validateGlyphMapEntryRecord(
+  value: unknown,
+  path: string,
+): GlyphMapEntry | null {
+  if (!isRecord(value)) throw invalid(path);
+  requireString(value, 'fontName', path);
+  requireFiniteNumber(value, 'codePoint', path);
+  requireString(value, 'value', path);
+  requireFiniteNumber(value, 'confidence', path);
+  requireString(value, 'updatedAt', path);
+  if (isDegradedGlyphFontName(value.fontName as string)) return null;
+  const fontName = normalizeGlyphFontName(value.fontName as string);
+  if (!fontName) throw invalid(`${path}.fontName`);
+  const codePoint = value.codePoint as number;
+  if (!Number.isInteger(codePoint) || !isPuaCodePoint(codePoint)) {
+    throw invalid(`${path}.codePoint`);
+  }
+  const restored = (value.value as string).trim();
+  if (!restored || restored.length > 16) throw invalid(`${path}.value`);
+  const confidence = value.confidence as number;
+  if (confidence < 0 || confidence > 1) throw invalid(`${path}.confidence`);
+  if (value.source !== undefined && !GLYPH_SOURCES.has(value.source as string)) {
+    throw invalid(`${path}.source`);
+  }
+  const source = (value.source as GlyphMapEntry['source'] | undefined) ?? 'import';
+  let contested: GlyphMapEntry['contested'];
+  if (value.contested !== undefined) {
+    const c = value.contested;
+    if (
+      !isRecord(c) ||
+      typeof c.value !== 'string' ||
+      !c.value.trim() ||
+      c.value.trim().length > 16 ||
+      typeof c.confidence !== 'number' ||
+      !Number.isFinite(c.confidence) ||
+      c.confidence < 0 ||
+      c.confidence > 1 ||
+      !GLYPH_SOURCES.has(c.source as string) ||
+      typeof c.updatedAt !== 'string'
+    ) {
+      throw invalid(`${path}.contested`);
+    }
+    if (c.value.trim() !== restored) {
+      contested = {
+        value: c.value.trim(),
+        confidence: c.confidence,
+        source: c.source as GlyphMapEntry['source'],
+        updatedAt: c.updatedAt,
+      };
+    }
+  }
+  return {
+    key: glyphMapKey(fontName, codePoint),
+    fontName,
+    codePoint,
+    value: restored,
+    confidence:
+      source === 'import' && value.source === undefined
+        ? Math.min(confidence, GLYPH_IMPORT_UNKNOWN_CONFIDENCE_CAP)
+        : confidence,
+    source,
+    updatedAt: value.updatedAt as string,
+    ...(contested ? { contested } : {}),
+  };
+}
+
 /** 由 repository 快照組裝匯出檔（剝除 sourceId：原始檔不隨匯出） */
 export function buildLibraryExport(
   snapshot: {
@@ -285,6 +404,8 @@ export function buildLibraryExport(
     lexicon: LexiconEntry[];
     templates: TemplateFingerprintRecord[];
     bookmarks: BookmarkRecord[];
+    /** F3 對映表（省略時匯出檔不帶欄位，與舊版形狀一致） */
+    glyphMapEntries?: GlyphMapEntry[];
   },
   exportedAt: Date,
 ): LibraryExportFile {
@@ -301,6 +422,9 @@ export function buildLibraryExport(
     lexicon: snapshot.lexicon,
     templates: snapshot.templates,
     bookmarks: snapshot.bookmarks,
+    ...(snapshot.glyphMapEntries
+      ? { glyphMapEntries: snapshot.glyphMapEntries }
+      : {}),
   };
 }
 
@@ -369,6 +493,28 @@ export function parseLibraryExport(text: string): LibraryExportFile {
       }
     });
   }
+  if (raw.glyphMapEntries !== undefined) {
+    if (!Array.isArray(raw.glyphMapEntries)) throw invalid('glyphMapEntries');
+    // 降級清單條目靜默略過；同原始字體＋碼點重複視為損毀拒絕；
+    // canonical 化後同鍵（tte 與 eudc 同碼點）經衝突裁決合併（舊備份遷移）
+    const rawKeys = new Set<string>();
+    const entries: GlyphMapEntry[] = [];
+    raw.glyphMapEntries.forEach((entry, i) => {
+      const validated = validateGlyphMapEntryRecord(
+        entry,
+        `glyphMapEntries[${i}]`,
+      );
+      if (!validated) return;
+      const record = entry as Record<string, unknown>;
+      const rawKey = `${String(record.fontName).toLowerCase()}|${validated.codePoint}`;
+      if (rawKeys.has(rawKey)) {
+        throw invalid(`glyphMapEntries[${i}].key（重複）`);
+      }
+      rawKeys.add(rawKey);
+      entries.push(validated);
+    });
+    raw.glyphMapEntries = mergeGlyphMapEntries(entries);
+  }
   return raw as unknown as LibraryExportFile;
 }
 
@@ -378,6 +524,8 @@ export interface LibraryImportSelection {
   includeSettings: boolean;
   includeLexicon: boolean;
   includeTemplates: boolean;
+  /** F3 是否匯入 PUA 對映表（省略＝備份有欄位時匯入；UI 明示勾選） */
+  includeGlyphMap?: boolean;
 }
 
 export interface LibraryImportPreviewBook {
@@ -398,6 +546,8 @@ export interface LibraryImportPreview {
   books: LibraryImportPreviewBook[];
   lexiconCount: number;
   templateCount: number;
+  /** F3 備份中對映筆數；舊備份無欄位為 null（不動既有對映） */
+  glyphMapCount: number | null;
 }
 
 /** 驗證通過後組裝勾選清單（純函數；現有/tombstone id 由 repository 提供） */
@@ -423,6 +573,8 @@ export function buildLibraryImportPreview(
     })),
     lexiconCount: file.lexicon.length,
     templateCount: file.templates.length,
+    glyphMapCount:
+      file.glyphMapEntries === undefined ? null : file.glyphMapEntries.length,
   };
 }
 
@@ -436,6 +588,8 @@ export interface PreparedLibraryImport {
    * 匯入不動任何既有書籤（與備份明示零書籤區分）。
    */
   bookmarks: BookmarkRecord[] | null;
+  /** F3 勾選匯入之對映（合併裁決在 repository）；未勾選／舊備份為空陣列不動既有 */
+  glyphMapEntries: GlyphMapEntry[];
 }
 
 /**
@@ -473,5 +627,9 @@ export function prepareLibraryImport(
       file.bookmarks === undefined
         ? null
         : file.bookmarks.filter((b) => selection.documentIds.has(b.documentId)),
+    glyphMapEntries:
+      selection.includeGlyphMap === false
+        ? []
+        : (file.glyphMapEntries ?? []),
   };
 }

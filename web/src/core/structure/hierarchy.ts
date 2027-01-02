@@ -1120,21 +1120,118 @@ export function analyzeDocumentStructure(
     for (const [origIdx, lvl] of hLevels) headingLevelByIdx.set(origIdx, lvl);
   }
 
+  // F2 標題修法（2027-01-02 量測 155 頁簡體書：全書單一字級 14pt、
+  // 全行粗體，字級／粗體標題訊號不存在，章名僅判 numbered、節小標
+  // 全落 body，heading 為 0）：
+  // 1. 章節編號（第X章／節／Chapter…）在 prose／academic／slides
+  //    升 heading（保留 numbering 中繼供層級接續）；bible_outline／
+  //    sheet_music 的編號階層是其本體，不升。
+  // 2. 文件完全無 heading 種子（字級訊號缺席）時，prose 短行小標
+  //    以「大前距＋短行＋無句末標點＋後接長正文」升 heading L2
+  //    （量測該書 102 候選樣本皆為真小標）；已有 heading 的文件
+  //    不啟用，避免干擾既有字級判定。
+  const categoryByIdx = new Map<number, DocCategory>();
+  for (const [cat, idxs] of indicesByCat) {
+    for (const idx of idxs) categoryByIdx.set(idx, cat);
+  }
+  const CHAPTER_HEADING_CATEGORIES = new Set<DocCategory>([
+    'prose',
+    'academic',
+    'slides',
+  ]);
+  const isChapterHeading = (idx: number): boolean => {
+    const hit = numberedByIdx.get(idx);
+    return Boolean(
+      hit &&
+        hit.meta.tokenType === 'CHAPTER' &&
+        !blocks[idx].skipped &&
+        CHAPTER_HEADING_CATEGORIES.has(categoryByIdx.get(idx) ?? fallbackCategory),
+    );
+  };
+  const hasChapterHeading = blocks.some((_, idx) => isChapterHeading(idx));
+  const gapSubheadIdxs = new Set<number>();
+  // 閘門：無「視覺標題種子」才啟用。章節編號標題（量測書 27 章名
+  // 在 Clean 已判 heading）不算種子——它們存在不代表節小標已被
+  // 字級訊號抓到；任一非章編號 heading 種子存在即代表字級訊號
+  // 正常工作，不干擾既有判定。
+  const hasVisualHeadingSeed = blocks.some(
+    (b, idx) =>
+      b.role === 'heading' &&
+      !b.skipped &&
+      numberedByIdx.get(idx)?.meta.tokenType !== 'CHAPTER',
+  );
+  if (!hasVisualHeadingSeed) {
+    const bodyGaps = blocks
+      .filter(
+        (b, idx) =>
+          b.role === 'body' &&
+          !b.skipped &&
+          (categoryByIdx.get(idx) ?? fallbackCategory) === 'prose' &&
+          b.style?.gapBeforeRatio !== undefined,
+      )
+      .map((b) => b.style!.gapBeforeRatio!)
+      .sort((a, b) => a - b);
+    if (bodyGaps.length >= 10) {
+      const medianGap = bodyGaps[Math.floor(bodyGaps.length / 2)];
+      // 門檻：至少典型段距（中位數，量測書段距 4.41／中位數 4.36，
+      // 小標前距同為段距而非倍數）且至少 3.2 倍字級；中位數貢獻
+      // 上限 4.4，避免大行距文件把小標全擋下
+      const gapThreshold = Math.max(3.2, Math.min(medianGap, 4.4));
+      for (let idx = 0; idx < blocks.length; idx++) {
+        const block = blocks[idx];
+        if (
+          block.role !== 'body' ||
+          block.skipped ||
+          numberedByIdx.has(idx) ||
+          (categoryByIdx.get(idx) ?? fallbackCategory) !== 'prose'
+        ) {
+          continue;
+        }
+        const text = block.text.trim();
+        if (text.length < 2 || text.length > 30) continue;
+        if (/[。！？；，、：:,.!?;]$/.test(text)) continue;
+        if (!/[\u3400-\u9FFF]{2,}|[A-Za-z]{3,}/.test(text)) continue;
+        if (/^(?:目\s*[錄录]|讀經\s*[:：]|读经\s*[:：])/.test(text)) continue;
+        if (/^\S{1,4}\s*\d+:\d+/.test(text)) continue;
+        if ((block.style?.gapBeforeRatio ?? 0) < gapThreshold) continue;
+        const next = blocks.slice(idx + 1).find((b) => !b.skipped);
+        if (!next || next.text.trim().length <= 30) continue;
+        gapSubheadIdxs.add(idx);
+      }
+    }
+  }
+
   return blocks.map((block, idx) => {
     const numHit = numberedByIdx.get(idx);
     if (numHit) {
       const { meta, level } = numHit;
       const nextStyle = block.style ? { ...block.style, numberingSig: meta.sig } : undefined;
+      const chapterHeading = isChapterHeading(idx);
       return {
         ...block,
-        role: 'numbered' as const,
-        ruleRole: 'numbered' as const,
+        role: chapterHeading ? ('heading' as const) : ('numbered' as const),
+        ruleRole: chapterHeading ? ('heading' as const) : ('numbered' as const),
         level,
         ruleLevel: level,
         levelSource: 'rule' as const,
         numbering: toBlockNumberingMeta(meta),
         ...(nextStyle ? { style: nextStyle } : {}),
       };
+    }
+
+    if (gapSubheadIdxs.has(idx)) {
+      const level = hasChapterHeading ? 2 : 1;
+      const next: StructuredBlock = {
+        ...block,
+        role: 'heading',
+        ruleRole: 'heading',
+        level,
+        ruleLevel: level,
+        levelSource: 'rule',
+      };
+      delete next.numbering;
+      delete next.levelConfidence;
+      return next;
     }
 
     if (demotedHeadingIdxs.has(idx)) {

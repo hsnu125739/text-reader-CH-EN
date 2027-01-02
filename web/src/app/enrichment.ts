@@ -33,10 +33,19 @@ import {
   type AiOcrGlyphsRequest,
   type AiOcrGlyphsResponse,
 } from '../api/client';
+import {
+  glyphMapKey,
+  makeGlyphMapEntry,
+  planGlyphTableRestore,
+  usablePuaFont,
+  type GlyphMapUpsertOutcome,
+} from '../core/glyph-map';
 import { applyGlyphMapToDocument } from '../core/rebuild';
+import type { GlyphMapEntry } from '../types/storage';
 import { capabilitiesOf } from '../domain/capabilities';
 import {
   collectPuaGlyphs,
+  formatCodePoint,
   renderPuaContactSheet,
   type PuaGlyphInfo,
 } from '../core/pua';
@@ -108,6 +117,19 @@ export interface EnrichmentPorts {
   ) => Promise<AiOcrGlyphsResponse>;
   resolveSourceBuffer?: (doc: DocumentRecord) => Promise<ArrayBuffer | null>;
   renderPuaContactSheet?: typeof renderPuaContactSheet;
+  /**
+   * F3 PUA 對映表 port（App 注入 glyphMapStore；未注入時行為與 F3 前相同）：
+   * 查表命中直接還原（零 API、不需解鎖/AI 開關）、未命中才送 Vision、
+   * 辨識結果寫回。表存取失敗降級為既有 Vision 流程，不阻擋辨識。
+   */
+  glyphMapTable?: {
+    list: () => Promise<GlyphMapEntry[]>;
+    upsert: (
+      entries: readonly GlyphMapEntry[],
+    ) => Promise<
+      Array<{ key: string; outcome: GlyphMapUpsertOutcome; entry: GlyphMapEntry }>
+    >;
+  };
   now?: () => number;
 }
 
@@ -118,6 +140,8 @@ export class EnrichmentOrchestrator {
   private cooldownUntil = 0;
   /** PUA 已嘗試字元（per doc）：失敗不立即重打，Vision 429 延後（D-01） */
   private puaAttempted = new Map<string, Set<string>>();
+  /** F3 既有 glyphMap／建議已回填對映表之文件（per session，避免重複寫入） */
+  private puaBackfilledDocs = new Set<string>();
 
   constructor(ports: EnrichmentPorts, runner: BackgroundTaskRunner) {
     this.ports = ports;
@@ -354,20 +378,22 @@ export class EnrichmentOrchestrator {
   }
 
   /**
-   * PUA 背景辨識 job（開啟 AI 選項時）：本機快取建議直接套用（零 API），
-   * 未辨識字元分批 20 送 Vision；不覆蓋使用者已確認對映；已嘗試不重打
-   * （429 延後，D-01）；文件切換真取消排隊批次。
-   * 呼叫時機與移出前 effect 相同（activeDoc/設定變化時由 App 轉呼叫）。
+   * PUA 背景辨識 job：F3 先查跨文件對映表（字體名＋碼點，命中直接還原，
+   * 零 API、不需解鎖／AI 開關；字體缺失／歧義降級不查），未命中才在
+   * AI 允許時分批 20 送 Vision、辨識結果寫回表；本機快取建議直接套用
+   * （零 API）；不覆蓋使用者已確認對映；已嘗試不重打（429 延後，D-01）；
+   * puaAutoPaused（使用者還原原文）時查表與 Vision 皆不跑；文件切換
+   * 真取消排隊批次。呼叫時機與移出前 effect 相同（App 轉呼叫）。
    */
   triggerPua(activeDoc: DocumentRecord | null, unlocked: boolean): void {
     const settings = this.ports.getSettings();
+    const aiAllowed = unlocked && settings.aiAssistEnabled;
     if (
-      !unlocked ||
-      !settings.aiAssistEnabled ||
       !activeDoc ||
       !capabilitiesOf(activeDoc.sourceFormat).supportsGlyphOcr ||
       activeDoc.puaAutoPaused ||
-      this.runner.isKindRunning('pua-glyph')
+      this.runner.isKindRunning('pua-glyph') ||
+      (!aiAllowed && !this.ports.glyphMapTable)
     ) {
       return;
     }
@@ -377,25 +403,27 @@ export class EnrichmentOrchestrator {
     if (allGlyphs.length === 0) return;
 
     // 若本機已有先前快取的 AI 建議但尚未套用，直接套用（零 API 消耗）
-    const unappliedSuggestions = allGlyphs.filter(
-      (g) =>
-        !activeDoc.glyphMap?.[g.char]?.trim() &&
-        Boolean(activeDoc.glyphSuggestions?.[g.char]?.best),
-    );
-    if (unappliedSuggestions.length > 0) {
-      const mergedMap: Record<string, string> = { ...(activeDoc.glyphMap ?? {}) };
-      for (const g of unappliedSuggestions) {
-        const best = activeDoc.glyphSuggestions?.[g.char]?.best;
-        if (best) mergedMap[g.char] = best;
-      }
-      const applied = applyGlyphMapToDocument(
-        activeDoc,
-        mergedMap,
-        settings.mixedLangMode,
-        settings.readingOptions,
+    if (aiAllowed) {
+      const unappliedSuggestions = allGlyphs.filter(
+        (g) =>
+          !activeDoc.glyphMap?.[g.char]?.trim() &&
+          Boolean(activeDoc.glyphSuggestions?.[g.char]?.best),
       );
-      void this.ports.commitDoc(applied);
-      return;
+      if (unappliedSuggestions.length > 0) {
+        const mergedMap: Record<string, string> = { ...(activeDoc.glyphMap ?? {}) };
+        for (const g of unappliedSuggestions) {
+          const best = activeDoc.glyphSuggestions?.[g.char]?.best;
+          if (best) mergedMap[g.char] = best;
+        }
+        const applied = applyGlyphMapToDocument(
+          activeDoc,
+          mergedMap,
+          settings.mixedLangMode,
+          settings.readingOptions,
+        );
+        void this.ports.commitDoc(applied);
+        return;
+      }
     }
 
     let attempted = this.puaAttempted.get(docId);
@@ -404,15 +432,25 @@ export class EnrichmentOrchestrator {
       this.puaAttempted.set(docId, attempted);
     }
 
-    const todo = allGlyphs.filter(
-      (g) =>
-        !activeDoc.glyphMap?.[g.char]?.trim() &&
-        !activeDoc.glyphSuggestions?.[g.char] &&
-        !attempted!.has(g.char),
+    const unmapped = allGlyphs.filter(
+      (g) => !activeDoc.glyphMap?.[g.char]?.trim(),
     );
-    if (todo.length === 0) return;
+    const visionTodo = aiAllowed
+      ? unmapped.filter(
+          (g) => !activeDoc.glyphSuggestions?.[g.char] && !attempted!.has(g.char),
+        )
+      : [];
+    // 查表候選：未對映且字體唯一可用（字體缺失／歧義降級，不查表不誤還原）
+    const tableCandidates = this.ports.glyphMapTable
+      ? unmapped.filter((g) => usablePuaFont(activeDoc.puaFonts, g.char))
+      : [];
+    const backfillPending =
+      Boolean(this.ports.glyphMapTable) && !this.puaBackfilledDocs.has(docId);
+    if (visionTodo.length === 0 && tableCandidates.length === 0 && !backfillPending) {
+      return;
+    }
 
-    for (const g of todo) attempted.add(g.char);
+    for (const g of visionTodo) attempted.add(g.char);
     const snapshot = activeDoc;
     const started = this.runner.tryRun({
       id: `pua:${docId}`,
@@ -420,11 +458,122 @@ export class EnrichmentOrchestrator {
       documentId: docId,
       onSettled: () => this.ports.onPuaBusyChange?.(null),
       run: async (signal) => {
-        this.ports.onPuaError?.(null, docId);
-        await this.runPuaBatches(snapshot, todo, signal);
+        if (aiAllowed) this.ports.onPuaError?.(null, docId);
+        await this.runPuaJob(snapshot, visionTodo, aiAllowed, signal);
       },
     });
-    if (started) this.ports.onPuaBusyChange?.(docId);
+    // 純查表（零 API、瞬時）不顯示 busy；可能送 Vision 時與既往相同
+    if (started && visionTodo.length > 0) this.ports.onPuaBusyChange?.(docId);
+  }
+
+  /**
+   * F3 查表段＋Vision 段：查表命中先 commit 還原，Vision 只送仍未命中者；
+   * Vision 結果與既有資產回填寫回對映表（字體唯一可用才寫，降級不寫）。
+   * 表存取失敗一律降級續行既有流程（能力 superset，不因表故障失去辨識）。
+   */
+  private async runPuaJob(
+    snapshot: DocumentRecord,
+    visionTodo: PuaGlyphInfo[],
+    aiAllowed: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const docId = snapshot.id;
+    let current = snapshot;
+    const contestedChars = new Set<string>();
+    const table = this.ports.glyphMapTable;
+    if (table && !signal.aborted) {
+      let entries: GlyphMapEntry[] | null = await table
+        .list()
+        .catch(() => null);
+      if (entries && !signal.aborted && this.ports.getActiveDoc()?.id === docId) {
+        // 既有資產回填（每文件每 session 一次）：表中尚無此鍵才寫，
+        // 避免把查表套用結果誤升為 user 證據；glyphMap 與建議不同值
+        // 視為使用者修正（user），相同或僅建議視為 Vision 證據。
+        if (!this.puaBackfilledDocs.has(docId)) {
+          this.puaBackfilledDocs.add(docId);
+          const knownKeys = new Set(entries.map((e) => e.key));
+          const backfill: GlyphMapEntry[] = [];
+          for (const g of collectPuaGlyphs(snapshot.blocks)) {
+            const font = usablePuaFont(snapshot.puaFonts, g.char);
+            if (!font) continue;
+            const codePoint = g.char.codePointAt(0);
+            if (codePoint === undefined || knownKeys.has(glyphMapKey(font, codePoint))) {
+              continue;
+            }
+            const mapped = snapshot.glyphMap?.[g.char]?.trim();
+            const suggested = snapshot.glyphSuggestions?.[g.char]?.best?.trim();
+            const value = mapped || suggested;
+            if (!value) continue;
+            const entry = makeGlyphMapEntry({
+              fontName: font,
+              char: g.char,
+              value,
+              source: mapped && mapped !== suggested ? 'user' : 'vision',
+            });
+            if (entry) backfill.push(entry);
+          }
+          if (backfill.length > 0) {
+            try {
+              await table.upsert(backfill);
+              entries = [...entries, ...backfill];
+            } catch {
+              // 回填失敗不阻擋查表／Vision
+            }
+          }
+        }
+        const fresh = this.ports.getActiveDoc();
+        if (fresh && fresh.id === docId && !fresh.puaAutoPaused) {
+          current = fresh;
+          const unmappedChars = collectPuaGlyphs(fresh.blocks)
+            .filter((g) => !fresh.glyphMap?.[g.char]?.trim())
+            .map((g) => g.char);
+          const plan = planGlyphTableRestore(unmappedChars, fresh.puaFonts, entries);
+          if (plan.contested.length > 0) {
+            // 衝突對映停止自動套用、不送 Vision 重打，提示手動確認
+            for (const c of plan.contested) contestedChars.add(c.char);
+            const detail = plan.contested
+              .map(
+                (c) =>
+                  `${formatCodePoint(c.char)}「${c.value}」／「${c.challengerValue}」`,
+              )
+              .join('、');
+            this.ports.onPuaError?.(
+              {
+                docId,
+                message: `造字對映衝突：${detail}，已停止自動套用，請查看並手動確認`,
+              },
+              docId,
+            );
+          }
+          if (Object.keys(plan.hits).length > 0) {
+            const settings = this.ports.getSettings();
+            const applied = applyGlyphMapToDocument(
+              fresh,
+              { ...(fresh.glyphMap ?? {}), ...plan.hits },
+              settings.mixedLangMode,
+              settings.readingOptions,
+            );
+            const committed = await this.runner.commitIfAlive(
+              docId,
+              signal,
+              async () => {
+                await this.ports.commitDoc(applied);
+              },
+            );
+            if (!committed) return;
+            current = this.ports.getActiveDoc() ?? applied;
+            if (current.id !== docId) return;
+          }
+        }
+      }
+    }
+
+    if (!aiAllowed || signal.aborted) return;
+    const remaining = visionTodo.filter(
+      (g) => !current.glyphMap?.[g.char]?.trim() && !contestedChars.has(g.char),
+    );
+    if (remaining.length === 0) return;
+    await this.runPuaBatches(current, remaining, signal);
   }
 
   private async runPuaBatches(
@@ -457,6 +606,43 @@ export class EnrichmentOrchestrator {
       );
       if (outcome.value.collectedCount > 0 && !outcome.value.aborted) {
         this.ports.refreshQuota?.();
+        // F3：Vision 結果寫回對映表（字體唯一可用才寫；衝突裁決在 store）
+        const table = this.ports.glyphMapTable;
+        if (table) {
+          const entries = Object.entries(outcome.value.collected)
+            .map(([char, suggestion]) =>
+              makeGlyphMapEntry({
+                fontName: usablePuaFont(snapshot.puaFonts, char),
+                char,
+                value: suggestion.best,
+                source: 'vision',
+              }),
+            )
+            .filter((entry): entry is GlyphMapEntry => Boolean(entry));
+          if (entries.length > 0) {
+            try {
+              const results = await table.upsert(entries);
+              const contested = results.filter((r) => r.outcome === 'contested');
+              if (contested.length > 0) {
+                const detail = contested
+                  .map(
+                    (r) =>
+                      `${formatCodePoint(String.fromCodePoint(r.entry.codePoint))}「${r.entry.value}」／「${r.entry.contested?.value ?? ''}」`,
+                  )
+                  .join('、');
+                this.ports.onPuaError?.(
+                  {
+                    docId: snapshot.id,
+                    message: `造字對映衝突：${detail}，已停止自動套用，請查看並手動確認`,
+                  },
+                  snapshot.id,
+                );
+              }
+            } catch {
+              // 寫回失敗不影響已套用之辨識結果
+            }
+          }
+        }
       }
     } catch (err) {
       if (isAbortError(err) || signal.aborted) return;

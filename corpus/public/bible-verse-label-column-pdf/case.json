@@ -1,0 +1,20 @@
+{
+  "id": "bible-verse-label-column-pdf",
+  "license": "synthetic",
+  "category": "bible_outline",
+  "skipBibleCitations": true,
+  "expect": {
+    "category": "bible_outline",
+    "roles": [
+      {
+        "contains": "2:7 我們在你們中間",
+        "role": "body"
+      }
+    ],
+    "spoken": [
+      "我們在你們中間存心溫柔",
+      "我們既這樣愛你們",
+      "弟兄們，你們記念我們的辛苦勞碌"
+    ]
+  }
+}

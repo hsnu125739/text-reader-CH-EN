@@ -1,0 +1,19 @@
+{
+  "id": "bible-outline-number-guard-pdf",
+  "license": "synthetic",
+  "category": "bible_outline",
+  "skipBibleCitations": true,
+  "expect": {
+    "category": "bible_outline",
+    "roles": [
+      {
+        "contains": "信徒的生活",
+        "role": "numbered"
+      }
+    ],
+    "spoken": [
+      "信徒的生活與事奉原則說明",
+      "教會的建造與配搭原則說明"
+    ]
+  }
+}

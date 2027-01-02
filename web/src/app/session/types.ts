@@ -17,6 +17,7 @@ import type {
 import type { reanalyzeDocument } from '../../core/reanalyze';
 import type {
   documentStore,
+  glyphMapStore,
   lexiconStore,
   sourceStore,
   templateStore,
@@ -217,6 +218,7 @@ export interface ReaderSessionPorts {
     source?: Pick<typeof sourceStore, 'getByDocumentId'>;
     template?: Pick<typeof templateStore, 'save'>;
     lexicon?: Pick<typeof lexiconStore, 'save'>;
+    glyphMap?: Pick<typeof glyphMapStore, 'upsert'>;
   };
   reanalyze?: typeof reanalyzeDocument;
 }

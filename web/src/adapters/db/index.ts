@@ -19,6 +19,7 @@ import {
   importLibraryData,
   isTombstoned,
   listBookmarks,
+  listGlyphMapEntries,
   listLexicon,
   listSummaries,
   listTemplates,
@@ -27,6 +28,7 @@ import {
   requestPersistentStorage,
   saveBookmark,
   saveDocument,
+  upsertGlyphMapEntries,
   saveLexiconEntry,
   saveSettings,
   saveSource,
@@ -36,6 +38,7 @@ import {
   type DocWriteOrigin,
   type LibraryImportInput,
   type LibraryImportResult,
+  type GlyphMapUpsertResult,
   type LibrarySnapshot,
   type UpdateDocumentOptions,
   type UpdateDocumentResult,
@@ -44,6 +47,7 @@ import {
 export { DB_NAME } from './repository';
 export type {
   DocWriteOrigin,
+  GlyphMapUpsertResult,
   LibraryImportInput,
   LibraryImportResult,
   LibrarySnapshot,
@@ -138,6 +142,13 @@ export const bookmarkStore = {
   delete: deleteBookmark,
 } as const;
 export type BookmarkStore = typeof bookmarkStore;
+
+/** PUA 跨文件對映表（F3；查表／衝突規則在 core/glyph-map，此處只存取） */
+export const glyphMapStore = {
+  list: listGlyphMapEntries,
+  upsert: upsertGlyphMapEntries,
+} as const;
+export type GlyphMapStore = typeof glyphMapStore;
 
 /** 書架匯出／匯入快照（S8 兩段式匯入的儲存面） */
 export const libraryStore = {

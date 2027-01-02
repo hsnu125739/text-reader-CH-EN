@@ -16,6 +16,7 @@ import { clearRawBufferCache } from './core/staged-loader';
 import {
   audioCacheStore,
   documentStore,
+  glyphMapStore,
   lexiconStore,
   libraryStore,
   settingsStore,
@@ -207,6 +208,8 @@ export function App() {
         onAiNotice: session.setAiNotice,
         onPuaBusyChange: session.setPuaBusyDocId,
         onPuaError: session.setPuaError,
+        // F3 PUA 對映表：查表命中零 API 還原、Vision 結果寫回
+        glyphMapTable: glyphMapStore,
         refreshQuota: () => void refreshQuota(),
       },
       runner,
@@ -538,6 +541,8 @@ export function App() {
       revivedDocumentCount: result.revivedDocumentCount,
       lexiconCount: result.lexicon.length,
       bookmarkCount: result.bookmarkCount,
+      glyphMapCount: result.glyphMapWrittenCount,
+      glyphMapContestedCount: result.glyphMapContestedCount,
       templateCount: result.templates.length,
       settingsApplied: selection.includeSettings,
     };

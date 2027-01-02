@@ -374,7 +374,7 @@ describe('特徵、信心與範本（features / confidence / templates）', () =
       { category: 'prose' }
     );
     expect(proseDoc.blocks.map((b) => [b.role, b.skipped, b.text])).toEqual([
-      ['numbered', false, '第一章 總覽'],
+      ['heading', false, '第一章 總覽'], // F2 章節編號升 heading
       ['toc', true, '1.1 系統架構 . . . . . . . 12'],
       ['caption', false, '圖 1：系統資料流程示意圖'],
       ['caption', false, 'Figure 2.1: Latency distribution across tiers.'],

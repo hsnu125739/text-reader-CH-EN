@@ -7,6 +7,7 @@ import {
   softSizeDegradation,
 } from '../../app/input-boundary';
 import type { WebParseResult } from '../../core/structure/hierarchy';
+import { convertBlocksIfSimplified } from '../../core/script-convert';
 import { EPUB_STAGED_CHAR_BUDGET, planEpubRanges } from '../../core/staged-loader';
 import { PipelineError, wrapUnknownPipelineError } from '../../domain/errors';
 import { capabilitiesOf } from '../../domain/capabilities';
@@ -63,6 +64,32 @@ function assertExtractBoundary(
 }
 
 
+/**
+ * F2 簡轉繁統一邊界（解析後、上角色前）：非 PDF 格式 extract 產出
+ * 區塊後、Clean 角色判定前轉換，簡體關鍵詞（讀經／貳／圖／標題等）
+ * 轉繁後由既有繁體規則處理；書名同批轉換。非簡體文件零差異；
+ * 字典載入失敗降級保留簡體＋degradation（編排層轉 notice）。
+ */
+async function withSimplifiedConversion(
+  parsed: WebParseResult,
+  params?: ExtractParams,
+): Promise<ExtractOutcome> {
+  const outcome = await convertBlocksIfSimplified(parsed.blocks, {
+    force: params?.forceSimplifiedConversion,
+  });
+  if (!outcome.converted) {
+    return outcome.degradations.length > 0
+      ? { ...parsed, degradations: outcome.degradations }
+      : parsed;
+  }
+  return {
+    ...parsed,
+    title: outcome.convertText ? outcome.convertText(parsed.title) : parsed.title,
+    blocks: outcome.blocks,
+    convertedFromSimplified: true,
+  };
+}
+
 /** txt/md 共用 probe：解碼後空內容＋50 萬字硬上限（C-171） */
 async function textFileProbe(
   format: SourceFormat,
@@ -81,9 +108,12 @@ export type TxtInput = LocalFileInput;
 export const txtAdapter = adapter<LocalFileInput>(
   'txt',
   ({ buffer }) => textFileProbe('txt', buffer, 'TXT 檔案'),
-  async ({ buffer, fileName }) => {
+  async ({ buffer, fileName }, params) => {
     const { parseTxtFile } = await import('../../parsers/txt');
-    return assertExtractBoundary('txt', parseTxtFile(buffer, fileName), 'TXT 檔案');
+    return withSimplifiedConversion(
+      assertExtractBoundary('txt', parseTxtFile(buffer, fileName), 'TXT 檔案'),
+      params,
+    );
   },
 );
 
@@ -92,15 +122,18 @@ export type MdInput = LocalFileInput;
 export const mdAdapter = adapter<LocalFileInput>(
   'md',
   ({ buffer }) => textFileProbe('md', buffer, 'Markdown 檔案'),
-  async ({ buffer, fileName }) => {
+  async ({ buffer, fileName }, params) => {
     const [{ decodeTextBuffer }, { parseMarkdown }] = await Promise.all([
       import('../../parsers/txt'),
       import('../../parsers/md'),
     ]);
-    return assertExtractBoundary(
-      'md',
-      parseMarkdown(decodeTextBuffer(buffer), fileName, fileName),
-      'Markdown 檔案',
+    return withSimplifiedConversion(
+      assertExtractBoundary(
+        'md',
+        parseMarkdown(decodeTextBuffer(buffer), fileName, fileName),
+        'Markdown 檔案',
+      ),
+      params,
     );
   },
 );
@@ -114,9 +147,12 @@ export const pasteAdapter = adapter<PasteInput>(
     assertHardCharLimit(text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').length, '貼上文字');
     return { format: 'paste', charCount: text.length, degradations: [] };
   },
-  async ({ text, title }) => {
+  async ({ text, title }, params) => {
     const { parsePlainText } = await import('../../parsers/txt');
-    return assertExtractBoundary('paste', parsePlainText(text, title, 'paste'), '貼上文字');
+    return withSimplifiedConversion(
+      assertExtractBoundary('paste', parsePlainText(text, title, 'paste'), '貼上文字'),
+      params,
+    );
   },
 );
 
@@ -130,11 +166,14 @@ export const docxAdapter = adapter<LocalFileInput>(
     }
     return { format: 'docx', byteLength: buffer.byteLength, degradations: [] };
   },
-  async ({ buffer, fileName }) => {
+  async ({ buffer, fileName }, params) => {
     try {
       const { parseDocxFile } = await import('../../parsers/docx');
       const parsed = await parseDocxFile(buffer, fileName);
-      return assertExtractBoundary('docx', parsed, 'DOCX 檔案');
+      return await withSimplifiedConversion(
+        assertExtractBoundary('docx', parsed, 'DOCX 檔案'),
+        params,
+      );
     } catch (err) {
       throw wrapUnknownPipelineError(err, {
         code: 'EXTRACT_FAILED',
@@ -187,9 +226,12 @@ export const epubAdapter = adapter<LocalFileInput>(
         chapterRange ? { chapterRange } : undefined,
       );
       // 分段首段可為空（舊行為：ranged 不查 hasReadable，續載補齊）
-      return assertExtractBoundary('epub', parsed, 'EPUB 檔案', {
-        allowEmptySegment: Boolean(chapterRange),
-      });
+      return await withSimplifiedConversion(
+        assertExtractBoundary('epub', parsed, 'EPUB 檔案', {
+          allowEmptySegment: Boolean(chapterRange),
+        }),
+        params,
+      );
     } catch (err) {
       throw wrapUnknownPipelineError(err, {
         code: 'EXTRACT_FAILED',
@@ -213,14 +255,17 @@ export function htmlAdapter(sourceFormat: 'url' | 'gdoc'): FormatAdapter<HtmlInp
       assertNonEmptyText(html, sourceFormat === 'gdoc' ? 'Google 文件' : '網頁');
       return { format: sourceFormat, charCount: html.length, degradations: [] };
     },
-    async ({ html, sourceRef }) => {
+    async ({ html, sourceRef }, params) => {
       try {
         const { parseHtmlString } = await import('../../parsers/html');
         const parsed = await parseHtmlString(html, sourceFormat, sourceRef);
-        return assertExtractBoundary(
-          sourceFormat,
-          parsed,
-          sourceFormat === 'gdoc' ? 'Google 文件' : '網頁',
+        return await withSimplifiedConversion(
+          assertExtractBoundary(
+            sourceFormat,
+            parsed,
+            sourceFormat === 'gdoc' ? 'Google 文件' : '網頁',
+          ),
+          params,
         );
       } catch (err) {
         throw wrapUnknownPipelineError(err, {

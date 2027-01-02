@@ -138,6 +138,8 @@ export function rebuildDocument(
       | 'fingerprintSignature'
       | 'segments'
       | 'userBlockEditCount'
+      | 'convertedFromSimplified'
+      | 'puaFonts'
     >
   >,
   readingOptions?: Record<string, boolean | string>,
@@ -189,6 +191,8 @@ export function rebuildDocument(
     'unmatchedOverrides',
     'segments',
     'userBlockEditCount',
+    'convertedFromSimplified',
+    'puaFonts',
   ] as const) {
     if (patch && key in patch && patch[key] === undefined) {
       delete next[key];

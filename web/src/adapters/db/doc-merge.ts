@@ -1,4 +1,5 @@
 import type { DocumentRecord, TextBlock } from '@reader/shared';
+import { mergePuaFonts } from '../../core/glyph-map';
 import { updateDocumentBlocks } from '../../core/rebuild';
 import type { MixedLangMode } from '../../types/settings';
 
@@ -141,6 +142,10 @@ function mergeBlocks(
     if (inc.text !== block.text && !isUserBlock(block)) {
       next = { ...next, text: inc.text };
       if (inc.rawText !== undefined) next.rawText = inc.rawText;
+      else delete next.rawText;
+      // F2：簡體原文隨文字同進退，不留舊原文對應新文字
+      if (inc.sourceText !== undefined) next.sourceText = inc.sourceText;
+      else delete next.sourceText;
     }
     result.push(next);
   }
@@ -217,6 +222,9 @@ export function mergeDocuments(
     incoming.glyphSuggestions,
     'stored',
   );
+  // F3 PUA 字體紀錄聯集（雙向皆不遺失；多字體歧義保留降級語意）
+  base.puaFonts = mergePuaFonts(stored.puaFonts, incoming.puaFonts);
+  if (!base.puaFonts) delete base.puaFonts;
   if (!base.aiPreviewCache) delete base.aiPreviewCache;
   if (!base.glyphSuggestions) delete base.glyphSuggestions;
   if (!base.glyphMap) delete base.glyphMap;

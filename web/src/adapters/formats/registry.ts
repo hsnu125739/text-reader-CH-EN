@@ -87,6 +87,11 @@ export interface ExtractParams {
   layoutDirection?: LocalFileInput['layoutDirection'];
   /** 前段樣式接續狀態（分段續載，僅 PDF） */
   priorStyleState?: LocalFileInput['priorStyleState'];
+  /**
+   * F2 簡轉繁強制轉換（分段續載沿用首段簡體判定，不逐段重判；
+   * 首段／整份匯入缺省，依區塊文字比例偵測）
+   */
+  forceSimplifiedConversion?: boolean;
 }
 
 /** extract 結果：解析產出＋降級事實（Q-04，編排層統一轉 notice） */
@@ -138,4 +143,6 @@ export interface LocalFileInput {
   layoutDirection?: 'horizontal' | 'vertical';
   /** 前段樣式接續狀態（分段續載，僅 PDF） */
   priorStyleState?: DocStyleState;
+  /** F2 簡轉繁強制轉換（分段續載；見 ExtractParams） */
+  forceSimplifiedConversion?: boolean;
 }

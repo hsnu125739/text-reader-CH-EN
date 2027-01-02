@@ -1,0 +1,60 @@
+{
+  "version": 2,
+  "blockCount": 2,
+  "roleCounts": {
+    "body": 1,
+    "numbered": 1
+  },
+  "sentenceCount": 2,
+  "totalBillableChars": 270,
+  "sentenceHashes": [
+    "c23d1ee04132bed477894b646f276f303477dfdff8e79559e9cedd7857248791",
+    "7d7970ff4448918745bbf51cad002351320043430d08870b465bd78446da0154"
+  ],
+  "blocks": [
+    {
+      "role": "numbered",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "7327a5ab48ae16a45ba391753c0ac604505a2353ffedfca1b0e6572f7baf6b04",
+      "textPreview": "壹 信徒的生活與事奉原則說明一 耶和華是我的牧者我必不缺二 祂使我的靈魂甦醒引導我走 1 為自己…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "3c496f22dc0e2cc739a3e5d0559d791fc44ee0127c8689d009e3a5e04bf66b30",
+      "textPreview": "貳 教會的建造與配搭原則說明"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "numbered",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "7327a5ab48ae16a45ba391753c0ac604505a2353ffedfca1b0e6572f7baf6b04",
+      "textPreview": "壹 信徒的生活與事奉原則說明一 耶和華是我的牧者我必不缺二 祂使我的靈魂甦醒引導我走 1 為自己的名引導我走義路徑 2 行過死蔭…"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "3c496f22dc0e2cc739a3e5d0559d791fc44ee0127c8689d009e3a5e04bf66b30",
+      "textPreview": "貳 教會的建造與配搭原則說明"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "c23d1ee04132bed477894b646f276f303477dfdff8e79559e9cedd7857248791",
+      "chars": 220,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">壹<break time=\"220ms…"
+    },
+    {
+      "hash": "7d7970ff4448918745bbf51cad002351320043430d08870b465bd78446da0154",
+      "chars": 50,
+      "preview": "<speak>貳 教會的建造與配搭原則說明<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

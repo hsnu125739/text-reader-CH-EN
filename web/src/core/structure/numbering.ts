@@ -137,7 +137,7 @@ const PUA_BULLET_MAP: Record<number, string> = {
 };
 
 const LEGAL_DIGITS: Record<string, number> = {
-  壹: 1, 貳: 2, 參: 3, 叁: 3, 叄: 3, 肆: 4, 伍: 5, 陸: 6, 柒: 7, 捌: 8, 玖: 9,
+  壹: 1, 貳: 2, 贰: 2, 參: 3, 叁: 3, 叄: 3, 肆: 4, 伍: 5, 陸: 6, 柒: 7, 捌: 8, 玖: 9,
 };
 const STEMS: Record<string, number> = {
   甲: 1, 乙: 2, 丙: 3, 丁: 4, 戊: 5, 己: 6, 庚: 7, 辛: 8, 壬: 9, 癸: 10,
@@ -153,10 +153,10 @@ const CIRCLED_END = 0x2473; // ⑳
 
 const PAREN_WRAP_RE = /^([（(])([^\s()（）]{1,4})([）)])/;
 const CHAPTER_RE =
-  /^(?:第([1-9]\d?|[一二三四五六七八九十]+)[章篇節段回部卷]|(?:Chapter|Part|Section)\s+([1-9]\d?))/i;
+  /^(?:第([1-9]\d?|[一二三四五六七八九十]+)[章篇節节段回部卷]|(?:Chapter|Part|Section)\s+([1-9]\d?))/i;
 const MULTI_DECIMAL_RE = /^[1-9]\d?(?:\.[1-9]\d?)+/;
 const DECIMAL_RE = /^[1-9]\d?(?![\d])/;
-const CJK_UPPER_RE = /^[壹貳參叁叄肆伍陸柒捌玖拾]{1,3}/;
+const CJK_UPPER_RE = /^[壹貳贰參叁叄肆伍陸柒捌玖拾]{1,3}/;
 const CJK_LOWER_RE = /^[一二三四五六七八九十]{1,3}/;
 const STRICT_CJK_LOWER_RE = /^(?:十[一二三四五六七八九]?|[二三四五六七八九]十[一二三四五六七八九]?|[一二三四五六七八九])$/;
 const STEM_RE = /^[甲乙丙丁戊己庚辛壬癸]/;

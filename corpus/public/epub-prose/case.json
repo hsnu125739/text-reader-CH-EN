@@ -4,11 +4,11 @@
     "category": "prose",
     "roles": [
       {
-        "role": "numbered",
+        "role": "heading",
         "startsWith": "第一章 海霧"
       },
       {
-        "role": "numbered",
+        "role": "heading",
         "startsWith": "第二章 來信"
       },
       {

@@ -240,7 +240,12 @@ describe('M5 Enrich 子管線（§4.6）', () => {
       },
       ctx(),
     );
-    expect(outcome.value).toEqual({ collectedCount: 1, aborted: false });
+    expect(outcome.value).toEqual({
+      collectedCount: 1,
+      aborted: false,
+      // F3：辨識結果隨 outcome 回傳供編排層寫回對映表
+      collected: { [glyph]: { best: '著', alts: ['著'], confidence: 0.9 } },
+    });
     expect(committed).not.toBeNull();
     expect(committed!.glyphMap?.[glyph]).toBe('著');
   });

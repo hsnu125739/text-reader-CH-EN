@@ -44,6 +44,10 @@ export interface ExtractedDocMeta {
   skippedImagePages?: number[];
   largeImagePages?: number[];
   fingerprintSignature?: FingerprintSignature;
+  /** F2：解析產出已簡轉繁（Persist 邊界寫入 DocumentRecord） */
+  convertedFromSimplified?: boolean;
+  /** F3：PUA 字體紀錄（Persist 邊界寫入 DocumentRecord.puaFonts） */
+  puaFonts?: Record<string, string[]>;
 }
 
 /** Extract 輸出（post-extract 格式產 Raw；複合階段產 StructuredDoc） */
@@ -85,12 +89,13 @@ export interface FinalizedDoc {
 /** PersistedBlock → RawBlock＋seed：Raw 欄位與其餘欄位無損分離 */
 export function toExtractedItem(block: PersistedBlock, hint?: BlockLayoutHint): ExtractedItem {
   // flags／anchor／origin 屬 Finalize／使用者編輯，seed 型別明示排除（M5）
-  const { id, order, text, rawText, pageNumber, subPage, flags: _flags, anchor: _anchor, origin: _origin, ...seed } = block;
+  const { id, order, text, rawText, sourceText, pageNumber, subPage, flags: _flags, anchor: _anchor, origin: _origin, ...seed } = block;
   const raw: RawBlock = {
     id,
     order,
     text,
     ...(rawText !== undefined ? { rawText } : {}),
+    ...(sourceText !== undefined ? { sourceText } : {}),
     ...(pageNumber !== undefined ? { pageNumber } : {}),
     ...(subPage !== undefined ? { subPage } : {}),
   };
@@ -108,7 +113,7 @@ export function fromExtractedItem(item: ExtractedItem): StructuredBlock {
  */
 export function toStructuredBlock(block: PersistedBlock): StructuredBlock {
   const {
-    id, order, text, rawText, pageNumber, subPage,
+    id, order, text, rawText, sourceText, pageNumber, subPage,
     role, ruleRole, skipped, roleSource, roleConfidence,
     level, ruleLevel, levelSource, levelConfidence,
     numbering, aiChecked, style, mergeChecked,
@@ -116,6 +121,7 @@ export function toStructuredBlock(block: PersistedBlock): StructuredBlock {
   return {
     id, order, text, role, ruleRole, skipped,
     ...(rawText !== undefined ? { rawText } : {}),
+    ...(sourceText !== undefined ? { sourceText } : {}),
     ...(pageNumber !== undefined ? { pageNumber } : {}),
     ...(subPage !== undefined ? { subPage } : {}),
     ...(roleSource !== undefined ? { roleSource } : {}),
@@ -170,6 +176,10 @@ export function toExtractedDoc(parsed: WebParseResult): ExtractedDoc {
     ...(parsed.largeImagePages?.length ? { largeImagePages: parsed.largeImagePages } : {}),
     ...(parsed.fingerprintSignature
       ? { fingerprintSignature: parsed.fingerprintSignature }
+      : {}),
+    ...(parsed.convertedFromSimplified ? { convertedFromSimplified: true } : {}),
+    ...(parsed.puaFonts && Object.keys(parsed.puaFonts).length > 0
+      ? { puaFonts: parsed.puaFonts }
       : {}),
   };
   return { meta, items };

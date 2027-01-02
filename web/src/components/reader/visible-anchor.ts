@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from 'react';
+
 /**
  * 模式切換捲動錨點（呈現層）：找出目前視窗內應對齊的區塊與其
  * 頂部偏移，供閱讀／編輯模式切換後於繪製前對齊同一位置。
@@ -35,4 +37,68 @@ export function findVisibleAnchorBlock(options: {
     }
   }
   return lastValid;
+}
+
+/**
+ * F2 首屏：第一個未跳過（非已跳過晶片呈現）區塊索引。文件開頭為
+ * 目錄／meta 等已跳過區塊時，閱讀頁開啟應直接捲到此處，全類別適用；
+ * 全部跳過或空文件回 -1。isSkippedDisplay 由呼叫端以角色政策判定。
+ */
+export function firstReadableBlockIndex<T>(
+  blocks: readonly T[],
+  isSkippedDisplay: (block: T) => boolean,
+): number {
+  for (let i = 0; i < blocks.length; i++) {
+    if (!isSkippedDisplay(blocks[i])) return i;
+  }
+  return -1;
+}
+
+
+/**
+ * F2 首屏捲動 hook：閱讀頁開啟（每文件一次）instant 捲到第一個未跳過
+ * 區塊，避免首屏全是已跳過目錄晶片（全類別適用）；已有朗讀進度者捲到
+ * 目前句區塊，不拉回開頭。目標在渲染視窗外時以 expandWindowToBlock
+ * 展開並以 pendingScrollBlockRef 補捲；抑制 auto-follow 平滑重捲。
+ */
+export function useInitialReadableScroll(options: {
+  docId: string;
+  readMode: boolean;
+  blocks: readonly { id: string }[];
+  isSkippedDisplay: (block: { id: string }) => boolean;
+  currentIndex: number;
+  currentBlockId: string | null;
+  blockRefs: ReadonlyMap<string, HTMLElement>;
+  reviewBarHeight: number;
+  expandWindowToBlock: (blockIndex: number) => void;
+  pendingScrollBlockRef: { current: string | null };
+  skipAutoFollowOnceRef: { current: boolean };
+  programmaticScrollUntil: { current: number };
+}): void {
+  const doneDocIdRef = useRef<string | null>(null);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  useLayoutEffect(() => {
+    const opts = optionsRef.current;
+    if (!opts.readMode || doneDocIdRef.current === opts.docId) return;
+    const targetIdx =
+      opts.currentIndex > 0
+        ? opts.blocks.findIndex((b) => b.id === opts.currentBlockId)
+        : firstReadableBlockIndex(opts.blocks, opts.isSkippedDisplay);
+    doneDocIdRef.current = opts.docId;
+    if (targetIdx <= 0) return;
+    const target = opts.blocks[targetIdx];
+    const el = opts.blockRefs.get(target.id);
+    if (!el) {
+      opts.pendingScrollBlockRef.current = target.id;
+      opts.expandWindowToBlock(targetIdx);
+      return;
+    }
+    opts.skipAutoFollowOnceRef.current = true;
+    opts.programmaticScrollUntil.current = Date.now() + 900;
+    const rect = el.getBoundingClientRect();
+    const topOffset = Math.max(72 + opts.reviewBarHeight, window.innerHeight * 0.25);
+    const targetTop = Math.max(0, window.scrollY + rect.top - topOffset);
+    window.scrollTo({ top: targetTop, behavior: 'instant' });
+  }, [options.docId, options.readMode]);
 }

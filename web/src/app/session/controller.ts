@@ -24,6 +24,7 @@ import type {
 } from '@reader/shared';
 import {
   documentStore,
+  glyphMapStore,
   lexiconStore,
   revOf,
   sourceStore,
@@ -34,7 +35,9 @@ import {
 import { buildAiPreviewKey } from '../../core/ai-decisions';
 import { deriveProgressAnchor, resolveProgressAnchor } from '../../domain/progress-anchor';
 import type { DocumentSummary, PersistedBlock } from '../../domain/types';
+import { makeGlyphMapEntry, usablePuaFont } from '../../core/glyph-map';
 import { collectPuaGlyphs } from '../../core/pua';
+import type { GlyphMapEntry } from '../../types/storage';
 import { assignBlockAnchors, reanalyzeDocument, recordUserOverride } from '../../core/reanalyze';
 import {
   applyGlyphMapToDocument,
@@ -569,6 +572,10 @@ export class ReaderSessionController implements SessionLocatePort {
     const nextBlocks = baseBlocks.map((b) => {
       if (b.id !== blockId) return b;
       const next: PersistedBlock = { ...b, ...patch };
+      // F2：使用者改文字後簡體原文不再對應，清除 sourceText
+      if (patch.text !== undefined && patch.text !== b.text) {
+        delete next.sourceText;
+      }
       if (patch.role !== undefined && patch.role !== 'heading' && patch.role !== 'numbered') {
         delete next.level;
         delete next.levelSource;
@@ -721,6 +728,29 @@ export class ReaderSessionController implements SessionLocatePort {
       if (!hasUnmapped) delete nextDoc.puaBannerDismissedKey;
     }
     await this.commitDocument(nextDoc, { persist: true });
+    // F3：使用者確認／修正寫入跨文件對映表（user 來源，衝突永遠勝出；
+    // 字體缺失／歧義降級不寫）。還原原文（全空）不刪表——本文件由
+    // puaAutoPaused 保護，修正值再套用即可覆寫表中錯誤對映。
+    // 寫表失敗不影響已落盤之文件對映（best-effort）。
+    if (!isRevert) {
+      const entries = Object.entries(glyphMap)
+        .map(([char, value]) =>
+          makeGlyphMapEntry({
+            fontName: usablePuaFont(activeDoc.puaFonts, char),
+            char,
+            value,
+            source: 'user',
+          }),
+        )
+        .filter((entry): entry is GlyphMapEntry => Boolean(entry));
+      if (entries.length > 0) {
+        try {
+          await (this.ports.stores?.glyphMap ?? glyphMapStore).upsert(entries);
+        } catch {
+          // 對映表寫入失敗：文件內 glyphMap 已生效，跨文件共用延後
+        }
+      }
+    }
   }
 
   private async handleDismissPuaBanner(dismissedKey: string): Promise<void> {

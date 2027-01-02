@@ -213,6 +213,131 @@ export function buildHorizontalLines(
   return lines;
 }
 
+/** 節號 item 樣式：章:節（如 2:7、2：10）。純數字不收，避免誤吸綱目編號／頁碼欄。 */
+const VERSE_LABEL_RE = /^\d{1,3}\s*[:：]\s*\d{1,3}$/;
+
+/**
+ * 雙欄 D：節號窄欄歸位。
+ *
+ * 量測背景（2027-01-02，Google 文件混合版面）：節號是表格獨立窄欄、
+ * 垂直置中於經文儲存格，y 常落在經文行間；建行後節號自成一行，
+ * 組裝時被黏到前一句（前一節）尾端。既有 normalizeCenteredTableRows
+ * 只處理「節號夾在同一節兩折行之間且前行未句終」的形狀，節號落在
+ * 前節末行與本節首行之間時救不回來。
+ *
+ * 本函數在 item 層、雙欄掃描之前處理：找出窄左欄節號 item
+ * （章:節樣式、欄寬 ≤ 3×字級、位於經文主欄左緣之外、至少 2 個
+ * 同欄對齊，證明是欄而非偶發標籤），依 y 重疊找最近經文行，
+ * 再向上走回本節首行（受相鄰節號中點、段落大行距、句終與
+ * 標題樣式列阻擋），把節號 item 的 y 對齊首行——建行時自然併入
+ * 行首，朗讀順序為「節號 經文…」，且節號與經文間的空白溝消失，
+ * 雙欄掃描不會把節號欄誤切成左欄。
+ *
+ * 護欄：綱目編號（壹／一／1）非章:節樣式不觸發；單一節號不觸發
+ * （交既有 normalizeCenteredTableRows）；找不到 y 重疊經文行不觸發。
+ * 回傳新陣列（僅被歸位的節號 item 為複本），不改動原始 items。
+ */
+function mergeVerseNumberColumn(items: RawGlyph[], medianFontSize: number): RawGlyph[] {
+  const isLabel = (it: RawGlyph): boolean =>
+    VERSE_LABEL_RE.test(it.str.trim()) &&
+    it.width <= medianFontSize * 3 &&
+    it.fontSize >= medianFontSize * 0.75 &&
+    it.fontSize <= medianFontSize * 1.3;
+  const labels = items.filter(isLabel);
+  if (labels.length < 2) return items;
+  const mainItems = items.filter((it) => !isLabel(it));
+  if (mainItems.length === 0) return items;
+
+  // 經文主欄左緣：主文 item x 的眾數簇（容差 1×字級），避開置中標題與折行縮排
+  const xClusters: { x: number; count: number }[] = [];
+  for (const it of mainItems) {
+    const cluster = xClusters.find((c) => Math.abs(c.x - it.x) <= medianFontSize);
+    if (cluster) cluster.count++;
+    else xClusters.push({ x: it.x, count: 1 });
+  }
+  const mainLeft = xClusters.reduce((a, b) => (b.count > a.count ? b : a)).x;
+
+  // 節號須成欄：同 x 對齊（容差 1×字級）且整欄在主欄左緣之外
+  const columnLabels = labels
+    .filter((it) => it.x + it.width < mainLeft - medianFontSize * 0.5)
+    .sort((a, b) => b.y - a.y);
+  if (columnLabels.length < 2) return items;
+  const labelX = median(columnLabels.map((it) => it.x));
+  const alignedLabels = columnLabels.filter(
+    (it) => Math.abs(it.x - labelX) <= medianFontSize
+  );
+  if (alignedLabels.length < 2) return items;
+
+  // 經文行（y 分組，容差同建行 0.45×字級），由上至下
+  const yTol = 0.45 * medianFontSize;
+  const rowGroups: { y: number; items: RawGlyph[] }[] = [];
+  for (const it of [...mainItems].sort((a, b) => b.y - a.y || a.x - b.x)) {
+    let row = rowGroups.find((r) => Math.abs(r.y - it.y) <= yTol);
+    if (!row) {
+      row = { y: it.y, items: [] };
+      rowGroups.push(row);
+    }
+    row.items.push(it);
+  }
+  const rows = rowGroups
+    .map((row) => ({
+      y: row.y,
+      minX: Math.min(...row.items.map((it) => it.x)),
+      fontSize: Math.max(...row.items.map((it) => it.fontSize)),
+      text: [...row.items].sort((a, b) => a.x - b.x).map((it) => it.str).join(''),
+    }))
+    .sort((a, b) => b.y - a.y);
+  if (rows.length === 0) return items;
+  const rowGaps: number[] = [];
+  for (let i = 1; i < rows.length; i++) rowGaps.push(rows[i - 1].y - rows[i].y);
+  const medianRowGap = median(rowGaps) || medianFontSize * 1.5;
+
+  const replacements = new Map<RawGlyph, RawGlyph>();
+  for (let li = 0; li < alignedLabels.length; li++) {
+    const label = alignedLabels[li];
+    // y 重疊：最近經文行須在一個行距內，否則節號不屬於本頁經文表
+    let nearestIdx = -1;
+    let nearestDy = Infinity;
+    for (let i = 0; i < rows.length; i++) {
+      const dy = Math.abs(rows[i].y - label.y);
+      if (dy < nearestDy) {
+        nearestDy = dy;
+        nearestIdx = i;
+      }
+    }
+    if (nearestIdx < 0 || nearestDy > medianRowGap * 1.2) continue;
+
+    // 向上走回本節首行：不跨相鄰節號中點、不跨段落大行距、
+    // 前行已句終（屬前一節）或為標題樣式列（大字級／左緣外）即停
+    const upperBoundY =
+      li > 0 ? (alignedLabels[li - 1].y + label.y) / 2 : Infinity;
+    let headIdx = nearestIdx;
+    while (headIdx > 0) {
+      const prev = rows[headIdx - 1];
+      const curr = rows[headIdx];
+      if (prev.y > upperBoundY) break;
+      if (prev.y - curr.y > Math.max(medianRowGap * 1.35, medianFontSize * 2)) break;
+      if (STRICT_SENTENCE_END_RE.test(prev.text.trimEnd())) break;
+      if (prev.fontSize > medianFontSize * 1.18) break;
+      if (prev.minX < mainLeft - medianFontSize) break;
+      headIdx--;
+    }
+    // 首行須是主欄行（左緣對齊）；走到的若是折行縮排，退回最近的主欄行
+    let targetIdx = headIdx;
+    while (
+      targetIdx < nearestIdx &&
+      Math.abs(rows[targetIdx].minX - mainLeft) > medianFontSize
+    ) {
+      targetIdx++;
+    }
+    if (Math.abs(rows[targetIdx].y - label.y) > yTol) {
+      replacements.set(label, { ...label, y: rows[targetIdx].y });
+    }
+  }
+  if (replacements.size === 0) return items;
+  return items.map((it) => replacements.get(it) ?? it);
+}
+
 /**
  * §4.3.4 橫排文字順序還原（隔離 90° 旋轉頁邊浮水印，並偵測垂直空白溝區分單欄／雙欄）。
  */
@@ -255,22 +380,31 @@ export function restoreHorizontalPage(
   }
 
   const medianFontSize = median(items.map((i) => i.fontSize)) || 12;
+  // 雙欄 D：節號窄欄先歸位（政策 fixCenteredTableLabels：slides／bible_outline），
+  // 歸位後節號併入經文行首，雙欄掃描不再把節號欄當左欄
+  const policy = getPdfLayoutPolicy(category);
+  const splitItems = policy.fixCenteredTableLabels
+    ? mergeVerseNumberColumn(items, medianFontSize)
+    : items;
   if (!enableTwoColumnSplit) {
     return [
-      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...buildHorizontalLines(splitItems, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,
     ];
   }
-  const minX = Math.min(...items.map((i) => i.x));
-  const maxX = Math.max(...items.map((i) => i.x + i.width));
-  const minY = Math.min(...items.map((i) => i.y));
-  const maxY = Math.max(...items.map((i) => i.y));
+  const minX = Math.min(...splitItems.map((i) => i.x));
+  const maxX = Math.max(...splitItems.map((i) => i.x + i.width));
+  const minY = Math.min(...splitItems.map((i) => i.y));
+  const maxY = Math.max(...splitItems.map((i) => i.y));
   const contentWidth = maxX - minX;
   const contentHeight = maxY - minY;
-  // 1.3 * medianFontSize 涵蓋標準 LaTeX / ACL / IEEE 雙欄論文約 16-17pt 的欄間距
-  const minGutterWidth = 1.3 * medianFontSize;
+  // 雙欄 B 門檻（2027-01-02 量測依據：Google 文件混合版面欄溝 19pt／
+  // 字級 11.76，兩端對齊拉伸後實際淨空餘裕薄；窄欄溝合成案例 1.15×）：
+  // 欄溝寬門檻 1.3→1.1×字級，仍高於一般字距與兩端對齊的詞間拉伸，
+  // 誤切由下方欄內字距／逗號／頁碼／窄欄護欄把關。
+  const minGutterWidth = 1.1 * medianFontSize;
 
-  // 偵測貫穿頁高 >= 50%、寬度 >= 2.2 * medianFontSize 的垂直空白溝
+  // 偵測無阻擋跨度達門檻、寬度 >= 1.1 * medianFontSize 的垂直空白溝
   let bestGutter: {
     x: number;
     yLow: number;
@@ -279,15 +413,26 @@ export function restoreHorizontalPage(
     score: number;
   } | null = null;
 
-  if (contentWidth > minGutterWidth * 3 && items.length >= 6) {
+  // item 數下限隨每側最少列數縮放：一般類別 3+3=6，slides 2+2=4
+  // （雙欄投影片可能只有標題＋每側 2 條條列共 5 個 item）
+  const minSplitItems = (policy.twoColumnMinRowsPerSide ?? 3) * 2;
+  if (contentWidth > minGutterWidth * 3 && splitItems.length >= minSplitItems) {
     const halfMin = minGutterWidth / 2;
-    const scanStart = minX + contentWidth * 0.25;
-    const scanEnd = maxX - contentWidth * 0.25;
-    const requiredHeight = Math.min(pageHeight * 0.5, Math.max(contentHeight * 0.65, medianFontSize * 4));
+    // B：掃描範圍中央 25–75%→20–80%，涵蓋 75/25 側欄（欄溝中心約在
+    // 內容寬 75–80% 處，舊範圍恰在邊界外）；節號／編號窄欄的欄溝在
+    // 20% 以內仍不掃，另有窄欄護欄防禦。
+    const scanStart = minX + contentWidth * 0.2;
+    const scanEnd = maxX - contentWidth * 0.2;
+    // B：無阻擋跨度 min(50%頁高, max(65%內容高, 4字級))
+    // → min(35%頁高, max(50%內容高, 4字級))。量測混合版面雙欄跨度
+    // 約 55% 頁高、部分表格約 35% 頁高，舊門檻在內容滿版時要求
+    // 50% 頁高而漏切；新門檻仍要求跨度達內容高一半（或 35% 頁高
+    // 封頂），短表格／目錄不致誤切。
+    const requiredHeight = Math.min(pageHeight * 0.35, Math.max(contentHeight * 0.5, medianFontSize * 4));
 
     for (let gx = scanStart; gx <= scanEnd; gx += 2) {
       // 找出橫跨此候選空白溝的項目（例如跨欄頂標或底標）
-      const blockers = items
+      const blockers = splitItems
         .filter((it) => it.x < gx + halfMin && it.x + it.width > gx - halfMin)
         .sort((a, b) => a.y - b.y);
 
@@ -310,7 +455,7 @@ export function restoreHorizontalPage(
         const spanH = yHigh - yLow;
         if (spanH < requiredHeight) continue;
 
-        const inBand = items.filter((it) => it.y >= yLow && it.y <= yHigh);
+        const inBand = splitItems.filter((it) => it.y >= yLow && it.y <= yHigh);
         const leftItems = inBand.filter((it) => it.x + it.width <= gx);
         const rightItems = inBand.filter((it) => it.x >= gx);
 
@@ -319,8 +464,21 @@ export function restoreHorizontalPage(
         const leftEdge = Math.max(...leftItems.map((it) => it.x + it.width));
         const rightEdge = Math.min(...rightItems.map((it) => it.x));
         const clearance = rightEdge - leftEdge;
+        // 窄欄護欄（A 排除法配套）：任一側欄寬 < 3×字級者是節號／
+        // 綱目編號等標籤欄（量測節號欄約 2×字級、編號欄約 1×），
+        // 不是可獨立朗讀的文字欄，不得切分——否則 bible_outline／
+        // slides 全類別啟用後，標籤欄會被切成「先唸全部編號」。
+        // 真側欄（25% 頁寬）欄寬遠大於此門檻，不受影響。
+        const leftColWidth = leftEdge - Math.min(...leftItems.map((it) => it.x));
+        const rightColWidth =
+          Math.max(...rightItems.map((it) => it.x + it.width)) - rightEdge;
+        const minColWidth = medianFontSize * 3;
 
-        if (clearance >= minGutterWidth) {
+        if (
+          clearance >= minGutterWidth &&
+          leftColWidth >= minColWidth &&
+          rightColWidth >= minColWidth
+        ) {
           // 優先涵蓋最多雙欄項目與最高垂直範圍，其次才比空白溝寬度
           const score =
             (leftItems.length + rightItems.length) * 10000 +
@@ -342,14 +500,14 @@ export function restoreHorizontalPage(
 
   if (!bestGutter) {
     return [
-      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...buildHorizontalLines(splitItems, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,
     ];
   }
 
   // 防誤判：寬字距表格／歌譜排版可能產生貫穿空白溝，透過同列欄內字距與中文延續標點驗證
   const { x: gutterX, yLow, yHigh, clearance } = bestGutter;
-  const bandItems = items.filter((it) => it.y >= yLow && it.y <= yHigh);
+  const bandItems = splitItems.filter((it) => it.y >= yLow && it.y <= yHigh);
   const leftCol = bandItems.filter((it) => it.x + it.width / 2 < gutterX);
   const rightCol = bandItems.filter((it) => it.x + it.width / 2 >= gutterX);
 
@@ -379,16 +537,19 @@ export function restoreHorizontalPage(
   // 僅當多數列皆存在寬字距（如歌譜／表格）時才擋下雙欄切分，避免誤傷英文雙欄論文偶發的句間／章節號間距
   if (intraGaps.length >= totalColRows * 0.5 && medianIntraGap > clearance * 0.45) {
     return [
-      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...buildHorizontalLines(splitItems, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,
     ];
   }
 
   const leftPreviewRows = buildHorizontalLines(leftCol, pageNumber, pageWidth, pageHeight, 1, medianFontSize, category);
   const rightPreviewRows = buildHorizontalLines(rightCol, pageNumber, pageWidth, pageHeight, 2, medianFontSize, category);
-  if (leftPreviewRows.length < 3 || rightPreviewRows.length < 3) {
+  // B：左右列數各 >= 3，slides 放寬為 2（政策 twoColumnMinRowsPerSide；
+  // 量測雙欄投影片每側常只有 2 條條列）
+  const minRowsPerSide = policy.twoColumnMinRowsPerSide ?? 3;
+  if (leftPreviewRows.length < minRowsPerSide || rightPreviewRows.length < minRowsPerSide) {
     return [
-      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...buildHorizontalLines(splitItems, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,
     ];
   }
@@ -403,21 +564,26 @@ export function restoreHorizontalPage(
     const rRow = rightPreviewRows.find((r) => Math.abs(r.y - lRow.y) <= yTol);
     return rRow !== undefined && TOC_TAIL_PAGE_NUM_RE.test(rRow.text.replace(/\s+/g, ''));
   }).length;
+  // B：行尾逗號閘門 >= 40%→>= 50% 且配對列 >= 4 才啟用。真雙欄中文
+  // 左欄行尾偶以逗號收尾（折行點隨機），配對列少時比例噪聲大，
+  // 舊門檻會誤擋真雙欄；單欄被空白溝假切時左半行尾逗號比例接近
+  // 全部折行，>= 50% 仍擋得住。頁碼閘門維持不變。
   if (
     pairedLeftRows.length > 0 &&
-    (alignedContinuationRows / pairedLeftRows.length >= 0.4 ||
+    ((pairedLeftRows.length >= 4 &&
+      alignedContinuationRows / pairedLeftRows.length >= 0.5) ||
       (pairedLeftRows.length >= 2 && pageNumRightRows / pairedLeftRows.length >= 0.7))
   ) {
     return [
-      ...buildHorizontalLines(items, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
+      ...buildHorizontalLines(splitItems, pageNumber, pageWidth, pageHeight, 0, medianFontSize, category),
       ...rotatedLines,
     ];
   }
 
   // 雙欄順序：跨欄頂標優先 → 左欄由上至下 → 右欄由上至下 → 跨欄底標
   // 每個區段賦予遞增的內部 subPage；左右欄正規化 X 與欄寬以修正欄內置中／縮排基準，並保留實體 Y／pageHeight 以維持頁眉頁腳 band 判定
-  const topSpan = items.filter((it) => it.y > yHigh);
-  const bottomSpan = items.filter((it) => it.y < yLow);
+  const topSpan = splitItems.filter((it) => it.y > yHigh);
+  const bottomSpan = splitItems.filter((it) => it.y < yLow);
 
   const normalizeColItems = (colItems: RawGlyph[]): { items: RawGlyph[]; width: number } => {
     const pad = medianFontSize * 0.5;

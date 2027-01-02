@@ -20,13 +20,20 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(HERE, '../../../corpus/public');
 const UPDATE_SNAPSHOT = process.env.UPDATE_PDF_GOLDEN_SNAPSHOT === '1';
 
-/** 五類 × pdf 矩陣 + 直排（階段 0 T1/T2 補齊後之完整清單） */
+/** 五類 × pdf 矩陣 + 直排 + 雙欄 A+B+D 合成案例（2027-01-02）完整清單 */
 const EXPECTED_PDF_CASES = [
   'academic-pdf',
+  'bible-outline-number-guard-pdf',
   'bible-outline-pdf',
+  'bible-verse-label-column-pdf',
   'prose-pdf',
   'sheet-music-pdf',
   'slides-pdf',
+  'slides-two-column-pdf',
+  'toc-leader-guard-pdf',
+  'two-column-narrow-gutter-pdf',
+  'two-column-partial-table-pdf',
+  'two-column-sidebar-pdf',
   'vertical-pdf',
 ];
 
@@ -97,7 +104,7 @@ async function buildSnapshot(caseId: string) {
 }
 
 describe('pdf.ts 階段 0 黃金快照（T3 PageLine / T4 指紋）', () => {
-  it('corpus PDF 案例清單完整（五類 + 直排）', () => {
+  it('corpus PDF 案例清單完整（五類 + 直排 + 雙欄 A+B+D）', () => {
     expect(discoverPdfCases()).toEqual(EXPECTED_PDF_CASES);
   });
 
