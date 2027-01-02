@@ -66,7 +66,7 @@ const VERSE_RE = new RegExp(
   `^(?:(${BOOK_PATTERN})\\s*)?(\\d{1,3})\\s*[:：]\\s*(\\d{1,3})` +
     `(?:\\s*[~～\\-－]\\s*(?:(\\d{1,3})\\s*[:：]\\s*)?(\\d{1,3}))?\\s*[上下中]?$`
 );
-const NOTE_RE = /^(\d{1,3})\s*#\s*(\d{1,2})$/;
+const NOTE_RE = /^(\d{1,3})\s*[#＃]\s*(\d{1,2})$/;
 const QUESTION_RE =
   /^(?:[Qq]\s*\d{1,3}|(?:問題|问题|問|问)\s*(?:\d{1,3}|[一二三四五六七八九十]+)|第\s*(?:\d{1,3}|[一二三四五六七八九十百]+)\s*[題题])\s*[.、．:：)）]?$/;
 const OUTLINE_RE =
@@ -137,7 +137,7 @@ export function matchStandaloneLabel(raw: string): StandaloneLabel | null {
 }
 
 const LEADING_PATTERNS: { kind: LabelKind; re: RegExp }[] = [
-  { kind: 'note', re: /^\d{1,3}\s*#\s*\d{1,2}(?![\d#])/ },
+  { kind: 'note', re: /^\d{1,3}\s*[#＃]\s*\d{1,2}(?![\d#＃])/ },
   {
     kind: 'verse',
     re: new RegExp(
@@ -175,9 +175,16 @@ export function matchLeadingLabel(raw: string): LeadingLabel | null {
   return null;
 }
 
-/** 單列右側內容達標：非空白 ≥8 字，或 ≥4 字且含句讀標點（短節放行） */
+/**
+ * 單列右側內容達標：非空白 ≥8 字，或 ≥4 字且含句讀標點（短節放行）。
+ * 另要求自然語言字元（字母／CJK）至少 3 個且佔比 ≥25%——純數字
+ * 尺寸碼（16:9 配 1920x1080、1024x768）長度與冒號皆達標，
+ * 沒有這道檢查會被誤判 verse（Antigravity 審查 2027-01-02）。
+ */
 export function isSubstantiveLabelContent(text: string): boolean {
   const compact = text.replace(/\s+/g, '');
+  const letters = compact.match(/\p{L}/gu)?.length ?? 0;
+  if (letters < 3 || letters / Math.max(compact.length, 1) < 0.25) return false;
   if (compact.length >= 8) return true;
   return compact.length >= 4 && /[，。；：！？、,.!?;:]/.test(text);
 }

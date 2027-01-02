@@ -78,6 +78,20 @@ describe('標號樣式認定（label-patterns）', () => {
     expect(matchLeadingLabel('12#1 註解：生命的光照耀人。')?.kind).toBe('note');
     expect(matchLeadingLabel('2:7 我們在你們中間')?.kind).toBe('verse');
   });
+
+  it('note 全形井號可辨識（獨立與行首）', () => {
+    expect(matchStandaloneLabel('12＃1')?.kind).toBe('note');
+    expect(matchLeadingLabel('12＃1 註解：生命的光照耀人。')?.kind).toBe('note');
+  });
+
+  it('認定閘門：純數字尺寸碼不誤判 verse（16:9／1920x1080）', () => {
+    const sizes = [
+      { label: matchStandaloneLabel('16:9')!, content: '1920x1080' },
+      { label: matchStandaloneLabel('4:3')!, content: '1024x768' },
+      { label: matchStandaloneLabel('21:9')!, content: '2560x1080' },
+    ];
+    expect(evaluateLabelRows(sizes).size).toBe(0);
+  });
 });
 
 describe('清理前段 rehomeStandaloneLabelBlocks', () => {
@@ -116,6 +130,23 @@ describe('清理前段 rehomeStandaloneLabelBlocks', () => {
       '8:32 你們必認識真理，真理必叫你們得以自由。',
     ]);
     expect(blocks[1].role).toBe('verse');
+  });
+
+  it('連續 tail 標號：前一歸位不被後一 head 覆寫', () => {
+    const { blocks } = runCleanSteps(
+      [
+        block({ text: '前一段的內容到此結束。8:11' }),
+        block({ text: '耶穌說，我也不定你的罪，去罷不要再犯罪了。8:12' }),
+        block({ text: '我是世界的光，跟從我的，就絕不在黑暗裡行，必要得著生命的光。' }),
+      ],
+      undefined,
+      'prose'
+    );
+    expect(blocks.map((b) => b.text)).toEqual([
+      '前一段的內容到此結束。',
+      '8:11 耶穌說，我也不定你的罪，去罷不要再犯罪了。',
+      '8:12 我是世界的光，跟從我的，就絕不在黑暗裡行，必要得著生命的光。',
+    ]);
   });
 
   it('同塊多節強制切塊；時刻表併段不切；單一標號不動', () => {
@@ -237,5 +268,36 @@ describe('PDF 窄左欄標號歸位（prose 類別、右齊欄）', () => {
     expect(active[0].text.startsWith('119:1 行為完全')).toBe(true);
     expect(active[1].text.startsWith('119:2 遵守祂的法度')).toBe(true);
     expect(active[2].text.startsWith('119:3 這人不作')).toBe(true);
+  });
+
+  it('節號 y 較近前節末行時下探本節首行，不吸附前節', async () => {
+    const cjk = (text: string, x: number, y: number): PdfTextDrawOp => ({
+      text,
+      x,
+      y,
+      fontSize: 12,
+      font: 'cjk',
+    });
+    // 8:12 的 y=608 距前節末行（620）12pt、距本節首行（590）18pt：
+    // 最近行是已句終的前節末行，須下探到本節首行而非併入前節
+    const ops: PdfTextDrawOp[] = [
+      { text: '8:11', x: 76, y: 651, fontSize: 12 },
+      cjk('耶穌說，我也不定你的罪；去罷，從今以後', 130, 662),
+      cjk('不要再犯罪了。這是前一節的末行內容。', 130, 620),
+      { text: '8:12', x: 76, y: 608, fontSize: 12 },
+      cjk('我是世界的光，跟從我的，就絕不在黑暗裡', 130, 590),
+      cjk('行，必要得著生命的光。這是本節的內容。', 130, 568),
+      { text: '8:13', x: 76, y: 525, fontSize: 12 },
+      cjk('法利賽人對祂說，你是為自己作見證，你的', 130, 536),
+      cjk('見證不真。這是第三節的經文內容文字。', 130, 514),
+    ];
+    const file = new File([buildPdfBytes([{ ops }])], 'verse2.pdf', {
+      type: 'application/pdf',
+    });
+    const doc = await parseLocalFile(file, undefined, { category: 'prose' });
+    const active = doc.blocks.filter((b) => !b.skipped);
+    const joined = active.map((b) => b.text).join('\n');
+    expect(joined).toContain('8:12 我是世界的光');
+    expect(active.some((b) => b.text.includes('8:12') && b.text.includes('不要再犯罪'))).toBe(false);
   });
 });
