@@ -15,6 +15,14 @@ const base = normalizeBase(process.env.VITE_BASE_PATH);
 // index.html 以 __THEME_COLOR__ 佔位、由下方 plugin 注入，避免兩處寫死漂移。
 const THEME_COLOR = '#3F6A58';
 
+const VENDOR_CHUNKS: ReadonlyArray<readonly [string, string]> = [
+  ['node_modules/pdfjs-dist/', 'vendor-pdfjs'],
+  ['node_modules/mammoth/', 'vendor-mammoth'],
+  ['node_modules/jszip/', 'vendor-jszip'],
+  ['node_modules/@mozilla/readability/', 'vendor-readability'],
+  ['src/core/script-dict', 'vendor-script-dict'],
+];
+
 export default defineConfig({
   base,
   plugins: [
@@ -89,12 +97,8 @@ export default defineConfig({
       output: {
         // 給大型 lazy 依賴穩定 chunk 名，供上方 workbox globIgnores 排除 precache。
         manualChunks(id: string) {
-          if (id.includes('node_modules/pdfjs-dist/')) return 'vendor-pdfjs';
-          if (id.includes('node_modules/mammoth/')) return 'vendor-mammoth';
-          if (id.includes('node_modules/jszip/')) return 'vendor-jszip';
-          if (id.includes('node_modules/@mozilla/readability/')) return 'vendor-readability';
-          if (id.includes('src/core/script-dict')) return 'vendor-script-dict';
-          return undefined;
+          const vendor = VENDOR_CHUNKS.find(([needle]) => id.includes(needle));
+          return vendor?.[1];
         },
       },
     },

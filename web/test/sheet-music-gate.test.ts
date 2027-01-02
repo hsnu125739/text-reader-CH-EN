@@ -11,7 +11,8 @@ import {
 
 /**
  * 歌譜強特徵硬閘門（2027-01-02）：三道 OR 強判定＋零證據否決。
- * 負例為程式／數學／文學／Markdown 各三份公開樣本的去識別
+ * 負例為程式／數學／Markdown 各一份代表（原各三份合成模板僅標題不同，2027-01-02 去重）
+ * 與文學三份公開樣本的去識別
  * corpus 案例（corpus/public/neg-*，原檔本機量測見 PR 描述）；
  * ASCII `|`（程式 `||`、Markdown 表格、數學範數）永不進字元計數。
  */
@@ -32,10 +33,10 @@ function negativeCases(): { id: string; text: string }[] {
     });
 }
 
-describe('歌譜硬閘門：12 份負例（程式／數學／文學／Markdown 各三）', () => {
+describe('歌譜硬閘門：6 份負例（程式／數學／Markdown 各一代表＋文學三）', () => {
   it('負例齊備且全數零記譜證據、觸發否決', () => {
     const cases = negativeCases();
-    expect(cases).toHaveLength(12);
+    expect(cases).toHaveLength(6);
     for (const { id, text } of cases) {
       const evidence = analyzeSheetMusicEvidence(text);
       expect(evidence.fe31Count, id).toBe(0);
