@@ -4,7 +4,8 @@
 // 處理（四段模型：跨欄頂標→左欄→右欄→跨欄底標）。混合版面（中段
 // 雙欄＋上下全寬、兩個雙欄帶夾全寬段、圖說侵入欄溝）與部分高度
 // 雙欄帶（跨度未達 restore 門檻）會順序錯位或漏切。本模組以遞迴
-// 切分樹泛化四段模型：每一節點依序嘗試分隔線、投影最大空白溝
+// 切分樹泛化四段模型：每一節點先以圖表強邊界隔離線框表格／圖片
+// （四邊必切、不看間距），再依序嘗試分隔線、投影最大空白溝
 // （X/Y 競爭）、被阻擋欄溝的帶狀抽取，葉交既有 restore 還原。
 //
 // 採用策略（superset／零回歸優先）：遞迴結果先以 shadow 方式計算
@@ -46,6 +47,8 @@ export interface RecursiveCutStats {
   yCuts: number;
   bandCuts: number;
   dividerCuts: number;
+  /** 圖表強邊界隔離次數（線框表格／圖片沿四邊切成獨立葉） */
+  strongCuts: number;
   framed: FramedKind[];
   /** X 切分時任一側含線框原子（側欄／表格與正文並排） */
   framedSeparatedByX: boolean;
@@ -275,29 +278,83 @@ function looksLikeSheetMusic(items: readonly RawGlyph[]): boolean {
 }
 
 /**
- * X 刀四護欄：窄欄（任一側欄寬 <3×字級）、欄內字距（多數列寬字距
- * 且中位欄內間距 >0.45×欄溝）、行尾逗號（配對列 ≥4 且 ≥50% 左列
- * 以逗號／頓號收尾）、頁碼（配對列 ≥2 且右列 ≥70% 為純頁碼）。
- * 門檻與 restore.restoreHorizontalPage 一致（雙欄 B 定案值）。
+ * 圖案區塊：線框表格／圖片在切分與護欄中的佔位型別。只有 bbox 與
+ * 判定種類，不造假文字、不參與文字行列；投影以 bbox 實心矩形參與
+ * 空白溝計算，護欄列數以高度換算等效列數（見 graphicEquivalentRows）。
+ * 真實內容 glyph 另存於 CutUnit.items，葉還原時才展開。
+ */
+export interface GraphicBlock {
+  kind: 'graphic';
+  framedKind: 'table' | 'image';
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  chars: number;
+}
+
+/** 護欄檢視的一側：真實文字 glyph＋圖案區塊（兩者分開計量） */
+export interface ColumnGuardSide {
+  items: RawGlyph[];
+  graphics: GraphicBlock[];
+}
+
+/**
+ * 圖案等效列數：表格依框高換算（列距 1.8×字級近似行距，封頂 12
+ * 避免單一巨框壓過 minRows 的把關意義）；圖片視為單一圖案，計 1。
+ * 量測依據（2027-01-02）：Google 文件經文表框高 228pt、實際 13 列，
+ * 單列計量使 minRows 護欄誤擋真雙欄。
+ */
+function graphicEquivalentRows(graphic: GraphicBlock, medianFs: number): number {
+  if (graphic.framedKind !== 'table') return 1;
+  return Math.max(
+    1,
+    Math.min(12, Math.round((graphic.y1 - graphic.y0) / (medianFs * 1.8)))
+  );
+}
+
+/**
+ * X 刀四護欄：窄欄（任一側寬 <3×字級，圖案以 bbox 計寬）、欄內字距
+ * （多數文字列寬字距且中位欄內間距 >0.45×欄溝）、行尾逗號（配對
+ * 文字列 ≥4 且 ≥50% 左列以逗號／頓號收尾）、頁碼（配對文字列 ≥2
+ * 且右列 ≥70% 為純頁碼）。圖案不造列：不參與字距／配對比例，
+ * 只以等效列數滿足 minRows。門檻與 restore.restoreHorizontalPage
+ * 一致（雙欄 B 定案值）。
  */
 export function passesColumnGuards(
-  leftItems: readonly RawGlyph[],
-  rightItems: readonly RawGlyph[],
+  left: ColumnGuardSide,
+  right: ColumnGuardSide,
   clearance: number,
   medianFs: number,
   minRowsPerSide: number
 ): boolean {
-  const leftWidth =
-    Math.max(...leftItems.map((it) => it.x + it.width)) -
-    Math.min(...leftItems.map((it) => it.x));
-  const rightWidth =
-    Math.max(...rightItems.map((it) => it.x + it.width)) -
-    Math.min(...rightItems.map((it) => it.x));
-  if (leftWidth < medianFs * 3 || rightWidth < medianFs * 3) return false;
+  const sideWidth = (side: ColumnGuardSide): number => {
+    const lefts = [
+      ...side.items.map((it) => it.x),
+      ...side.graphics.map((g) => g.x0),
+    ];
+    const rights = [
+      ...side.items.map((it) => it.x + it.width),
+      ...side.graphics.map((g) => g.x1),
+    ];
+    return Math.max(...rights) - Math.min(...lefts);
+  };
+  if (sideWidth(left) < medianFs * 3 || sideWidth(right) < medianFs * 3) {
+    return false;
+  }
 
-  const leftRows = clusterRows(leftItems, medianFs);
-  const rightRows = clusterRows(rightItems, medianFs);
-  if (leftRows.length < minRowsPerSide || rightRows.length < minRowsPerSide) {
+  const leftRows = clusterRows(left.items, medianFs);
+  const rightRows = clusterRows(right.items, medianFs);
+  const effectiveRows = (
+    rows: { y: number; items: RawGlyph[] }[],
+    side: ColumnGuardSide
+  ): number =>
+    rows.length +
+    side.graphics.reduce((sum, g) => sum + graphicEquivalentRows(g, medianFs), 0);
+  if (
+    effectiveRows(leftRows, left) < minRowsPerSide ||
+    effectiveRows(rightRows, right) < minRowsPerSide
+  ) {
     return false;
   }
 
@@ -335,8 +392,15 @@ export function passesColumnGuards(
 
 // ── 遞迴切分 ──────────────────────────────────────────────────────
 
-/** 切分單位：一般 glyph 或線框佔位符（bbox＋字數，內容不參與切分） */
+/**
+ * 切分單位三型：
+ * - glyph：一般文字 glyph，bbox 為字形框
+ * - framed-text：線框文字（側欄），bbox 為框，護欄展開真實行
+ * - graphic：線框表格／圖片的圖案佔位，bbox 為框實心矩形，
+ *   內容 glyph 只在葉還原時展開，切分／護欄不看框內文字
+ */
 interface CutUnit {
+  unitKind: 'glyph' | 'framed-text' | 'graphic';
   items: RawGlyph[];
   framedKind?: FramedKind;
   x0: number;
@@ -374,40 +438,42 @@ function toLeaf(units: CutUnit[]): CutLeaf {
 }
 
 /**
- * 護欄檢視用展開：表格／圖片線框以單一佔位 glyph 代表（不洩漏框內
- * 欄溝）；文字線框（側欄）展開真實行，列數／逗號護欄才有意義。
+ * 護欄檢視組裝：文字單位（glyph／線框文字）展開真實 glyph；
+ * 圖案單位以 GraphicBlock 形式交護欄計量，不造假文字。
  */
-function guardItems(units: readonly CutUnit[], medianFs: number): RawGlyph[] {
-  const out: RawGlyph[] = [];
+function guardSide(units: readonly CutUnit[]): ColumnGuardSide {
+  const items: RawGlyph[] = [];
+  const graphics: GraphicBlock[] = [];
   for (const unit of units) {
-    if (unit.framedKind && unit.framedKind !== 'text') {
-      out.push({
-        str: '框'.repeat(Math.min(40, Math.max(15, unit.chars))),
-        x: unit.x0,
-        y: unit.y1 - medianFs,
-        width: unit.x1 - unit.x0,
-        height: medianFs,
-        fontSize: medianFs,
-        fontFamily: '',
-        isRotatedVertical: false,
-        isBold: false,
+    if (unit.unitKind === 'graphic') {
+      graphics.push({
+        kind: 'graphic',
+        framedKind: unit.framedKind === 'image' ? 'image' : 'table',
+        x0: unit.x0,
+        x1: unit.x1,
+        y0: unit.y0,
+        y1: unit.y1,
+        chars: unit.chars,
       });
     } else {
-      out.push(...unit.items);
+      items.push(...unit.items);
     }
   }
-  return out;
+  return { items, graphics };
 }
 
 function isPurePageNumUnits(units: readonly CutUnit[]): boolean {
   return units.every(
     (u) =>
-      !u.framedKind &&
+      u.unitKind === 'glyph' &&
       u.items.every((it) => PURE_PAGE_NUM_TOKEN_RE.test(it.str.replace(/\s+/g, '')))
   );
 }
 
-/** 投影區間的最大空白溝（回傳溝中心與寬度），無達門檻者回 null */
+/**
+ * 投影區間的最大空白溝（回傳溝中心與寬度），無達門檻者回 null。
+ * 單位區間取 bbox：圖案佔位以實心矩形參與，框內欄溝不洩漏。
+ */
 function projectionGaps(
   intervals: [number, number][],
   minGap: number
@@ -450,6 +516,17 @@ function sideChars(units: readonly CutUnit[]): number {
   return units.reduce((sum, u) => sum + u.chars, 0);
 }
 
+/**
+ * 類別排除的強證據覆寫：sheet_music 原則不切欄（雙欄狀歌詞逐列
+ * 順序），但節點含線框表格（經文表等）且無記譜證據時，版面本質
+ * 不是歌譜——多為 AI 誤判類別——仍切欄，避免經文／註解逐列交錯。
+ * 無線框的真歌譜維持排除（既有測試護欄）。
+ */
+function columnSplitAllowed(units: readonly CutUnit[], ctx: CutContext): boolean {
+  if (ctx.enableTwoColumnSplit) return true;
+  return units.some((u) => u.framedKind === 'table');
+}
+
 /** X 刀候選驗證：字數、頁碼側、歌譜排除、四護欄 */
 function tryXCut(
   units: readonly CutUnit[],
@@ -458,17 +535,17 @@ function tryXCut(
   medianFs: number,
   ctx: CutContext
 ): [CutUnit[], CutUnit[]] | null {
-  if (!ctx.enableTwoColumnSplit) return null;
+  if (!columnSplitAllowed(units, ctx)) return null;
   const [left, right] = splitUnits(units, 'x', pos);
   if (left.length === 0 || right.length === 0) return null;
   if (sideChars(left) < 15 || sideChars(right) < 15) return null;
   if (isPurePageNumUnits(left) || isPurePageNumUnits(right)) return null;
-  const plainItems = units.filter((u) => !u.framedKind).flatMap((u) => u.items);
+  const plainItems = units.filter((u) => u.unitKind === 'glyph').flatMap((u) => u.items);
   if (looksLikeSheetMusic(plainItems)) return null;
   if (
     !passesColumnGuards(
-      guardItems(left, medianFs),
-      guardItems(right, medianFs),
+      guardSide(left),
+      guardSide(right),
       clearance,
       medianFs,
       ctx.minRowsPerSide
@@ -492,13 +569,9 @@ function tryYCut(
   if (isPurePageNumUnits(top) || isPurePageNumUnits(bottom)) return null;
   const topBox = unitBBox(top);
   const bottomBox = unitBBox(bottom);
-  // 線框原子分離屬結構切分，不受 8% 頁高薄帶限制（短前段＋大表格）
-  const separatesFramed = [...top, ...bottom].some(
-    (u) => u.framedKind === 'table' || u.framedKind === 'image'
-  );
-  const minSideH = separatesFramed
-    ? medianFs * 2
-    : Math.max(medianFs * 2, ctx.pageHeight * 0.08);
+  // 圖表分離由強邊界隔離負責（見 partitionAroundGraphic），
+  // Y 刀不另放寬薄帶限制
+  const minSideH = Math.max(medianFs * 2, ctx.pageHeight * 0.08);
   if (topBox.y1 - topBox.y0 < minSideH || bottomBox.y1 - bottomBox.y0 < minSideH) {
     return null;
   }
@@ -516,12 +589,12 @@ function extractColumnBand(
   medianFs: number,
   ctx: CutContext
 ): { top: CutUnit[]; band: [CutUnit[], CutUnit[]]; bottom: CutUnit[] } | null {
-  if (!ctx.enableTwoColumnSplit) return null;
+  if (!columnSplitAllowed(units, ctx)) return null;
   const box = unitBBox(units);
   const contentWidth = box.x1 - box.x0;
   const minGutter = 1.1 * medianFs;
   if (contentWidth <= minGutter * 3) return null;
-  const plainItems = units.filter((u) => !u.framedKind).flatMap((u) => u.items);
+  const plainItems = units.filter((u) => u.unitKind === 'glyph').flatMap((u) => u.items);
   if (looksLikeSheetMusic(plainItems)) return null;
 
   const halfMin = minGutter / 2;
@@ -574,8 +647,8 @@ function extractColumnBand(
       if (best && score <= best.score) continue;
       if (
         !passesColumnGuards(
-          guardItems(left, medianFs),
-          guardItems(right, medianFs),
+          guardSide(left),
+          guardSide(right),
           clearance,
           medianFs,
           ctx.minRowsPerSide
@@ -604,12 +677,96 @@ function extractColumnBand(
   return { top, band, bottom };
 }
 
+/**
+ * 圖表強邊界（2027-01-02 定案）：線框表格／圖片的四邊都是強邊界，
+ * 切分不看間距大小、優先於空白溝競爭——先沿圖案上下／左右邊界把
+ * 節點分成上／左／圖案／右／下五區，圖案隔離成獨立葉，其餘區域
+ * 再遞迴。貼欄邊時只有有內容的一側成區（空區自然略過）。
+ *
+ * 裝飾框誤判護欄：有實質內容（≥15 字或另一線框單位）跨越圖案
+ * 邊界與其重疊時不強切，退回分隔線／空白溝既有邏輯，避免假框
+ * 打斷段落；少量跨界字元（貼邊圖說等）併入圖案葉。
+ */
+function partitionAroundGraphic(
+  units: readonly CutUnit[],
+  graphic: CutUnit
+): {
+  above: CutUnit[];
+  left: CutUnit[];
+  center: CutUnit[];
+  right: CutUnit[];
+  below: CutUnit[];
+} | null {
+  const tol = 2;
+  const above: CutUnit[] = [];
+  const left: CutUnit[] = [];
+  const center: CutUnit[] = [graphic];
+  const right: CutUnit[] = [];
+  const below: CutUnit[] = [];
+  const overlapping: CutUnit[] = [];
+  for (const unit of units) {
+    if (unit === graphic) continue;
+    if (unit.y0 >= graphic.y1 - tol) above.push(unit);
+    else if (unit.y1 <= graphic.y0 + tol) below.push(unit);
+    else if (unit.x1 <= graphic.x0 + tol) left.push(unit);
+    else if (unit.x0 >= graphic.x1 - tol) right.push(unit);
+    else overlapping.push(unit);
+  }
+  if (above.length + left.length + right.length + below.length === 0) {
+    return null;
+  }
+  const overlapChars = sideChars(overlapping);
+  if (
+    overlapChars >= 15 ||
+    overlapping.some((u) => u.unitKind !== 'glyph')
+  ) {
+    return null;
+  }
+  center.push(...overlapping);
+  return { above, left, center, right, below };
+}
+
 function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
-  const totalChars = sideChars(units);
-  if (units.length <= 1 || totalChars < 30 || depth >= 5) {
+  if (units.length <= 1) {
     return [toLeaf(units)];
   }
-  const plainItems = units.filter((u) => !u.framedKind).flatMap((u) => u.items);
+
+  // 0. 圖表強邊界隔離：優先於分隔線與空白溝競爭，且不受深度／
+  //    字數停止條件限制（每隔離一次移除一個圖案，必然終止）。
+  //    取最上（同高取最左）圖案先隔離，其餘圖案在子區遞迴處理。
+  const graphics = units
+    .filter((u) => u.unitKind === 'graphic')
+    .sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
+  if (graphics.length > 0) {
+    const partition = partitionAroundGraphic(units, graphics[0]);
+    if (partition) {
+      ctx.stats.strongCuts++;
+      const leaves: CutLeaf[] = [];
+      for (const part of [
+        partition.above,
+        partition.left,
+        partition.center,
+        partition.right,
+        partition.below,
+      ]) {
+        if (part.length === 0) continue;
+        leaves.push(
+          ...(part === partition.center
+            ? [{ ...toLeaf(part), framedKind: graphics[0].framedKind }]
+            : cutNode(part, depth + 1, ctx))
+        );
+      }
+      return leaves;
+    }
+  }
+
+  const totalChars = sideChars(units);
+  // 深度上限 7（量測混合版面：標題／問題／段落 Y 刀先耗 4 層，
+  // 經文表＋註解 X 刀在第 6 層，舊上限 5 使其成葉交 restore 錯序）
+  if (totalChars < 30 || depth >= 7) {
+    return [toLeaf(units)];
+  }
+  const plainItems = units.filter((u) => u.unitKind === 'glyph').flatMap((u) => u.items);
   const medianFs =
     median((plainItems.length > 0 ? plainItems : units.flatMap((u) => u.items)).map((i) => i.fontSize)) || 12;
   const box = unitBBox(units);
@@ -657,6 +814,25 @@ function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
         d.end <= u.y1 + 2
     );
     if (insideFrame) continue;
+    // 分隔線僅在其 y 範圍內是欄界證據：節點內若有多列全寬文字
+    // 連續跨過此 x（列內跨線處字距 <1.1×字級，如表格下方全寬段），
+    // 沿線直切會把全寬段劈成左右半，拒絕此刀改走 Y 刀／帶狀抽取。
+    const crossingRows = clusterRows(plainItems, medianFs).filter((row) => {
+      const sorted = [...row.items].sort((a, b) => a.x - b.x);
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1];
+        const curr = sorted[i];
+        if (
+          prev.x + prev.width / 2 < d.pos &&
+          curr.x + curr.width / 2 >= d.pos &&
+          curr.x - (prev.x + prev.width) < medianFs * 1.1
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }).length;
+    if (crossingRows >= 2) continue;
     const pair = splitUnits(units, 'x', d.pos);
     if (sideChars(pair[0]) < 15 || sideChars(pair[1]) < 15) continue;
     const score = overlap * 10 + Math.min(pair[0].length, pair[1].length);
@@ -669,7 +845,7 @@ function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
     // 分隔線為強證據：護欄擋下時仍依既有 layout 行為切分（parity），
     // 但歌譜排除與字數／頁碼側檢查不豁免
     if (pair) return recursePair(pair, 'divider');
-    if (ctx.enableTwoColumnSplit && !looksLikeSheetMusic(plainItems)) {
+    if (columnSplitAllowed(units, ctx) && !looksLikeSheetMusic(plainItems)) {
       const raw = splitUnits(units, 'x', bestDivider.pos);
       if (
         sideChars(raw[0]) >= 15 &&
@@ -691,6 +867,7 @@ function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
     medianFs * 1.1
   );
   const yThreshold = Math.max(medianFs * 1.2, ctx.pageHeight * 0.025);
+  // 圖表分離由強邊界隔離負責，不以放寬 Y 溝門檻猜測間距
   const yGaps = projectionGaps(
     units.map((u) => [u.y0, u.y1] as [number, number]),
     yThreshold
@@ -712,11 +889,11 @@ function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
   let yPair: [CutUnit[], CutUnit[]] | null = null;
   let yScore = 0;
   for (const gap of yGaps.slice(0, 4)) {
-    yPair = tryYCut(units, gap.pos, medianFs, ctx);
-    if (yPair) {
-      yScore = gap.size / yThreshold;
-      break;
-    }
+    const candidate = tryYCut(units, gap.pos, medianFs, ctx);
+    if (!candidate) continue;
+    yPair = candidate;
+    yScore = gap.size / yThreshold;
+    break;
   }
 
   if (xPair && (!yPair || yScore <= xScore * 2)) {
@@ -739,8 +916,8 @@ function cutNode(units: CutUnit[], depth: number, ctx: CutContext): CutLeaf[] {
     return leaves;
   }
 
-  // 進展保證：無候選通過即為葉（每刀兩側皆 ≥15 字、深度 ≤5，
-  // 切分必然終止）；葉交 restore 單欄溝掃描與建行還原。
+  // 進展保證：無候選通過即為葉（每刀兩側皆 ≥15 字、
+  // 切分必然終止，深度上限 7）；葉交 restore 單欄溝掃描與建行還原。
   return [toLeaf(units)];
 }
 
@@ -768,6 +945,7 @@ export function analyzeRecursiveCut(
     ...items
       .filter((it) => !framedItemSet.has(it))
       .map((it) => ({
+        unitKind: 'glyph' as const,
         items: [it],
         x0: it.x,
         x1: it.x + it.width,
@@ -776,6 +954,7 @@ export function analyzeRecursiveCut(
         chars: it.str.replace(/\s+/g, '').length,
       })),
     ...frames.map((f) => ({
+      unitKind: f.kind === 'text' ? ('framed-text' as const) : ('graphic' as const),
       items: f.items,
       framedKind: f.kind,
       x0: f.x0,
@@ -791,6 +970,7 @@ export function analyzeRecursiveCut(
     yCuts: 0,
     bandCuts: 0,
     dividerCuts: 0,
+    strongCuts: 0,
     framed: frames.map((f) => f.kind),
     framedSeparatedByX: false,
     hasPartialBand: false,

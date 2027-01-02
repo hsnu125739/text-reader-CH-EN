@@ -336,7 +336,15 @@ export async function parsePdfFile(
     for (const page of nonEmptyPages) {
       const pageCat = pageCategories?.[page.pageNumber] ?? category;
       const pagePolicy = getPdfLayoutPolicy(pageCat);
-      const split = splitPageIntoRegions(page, docLayout);
+      // 歌譜誤判防線：AI 低信心判 sheet_music 時不以類別一票否決
+      // 雙欄切分（量測 Google 文件經文／註解版面誤判歌譜後逐列
+      // 交錯）；指定類別或高信心維持排除，記譜啟發式與四護欄把關。
+      const enableTwoColumnSplit =
+        pagePolicy.enableTwoColumnSplit ||
+        (pageCat === 'sheet_music' &&
+          categoryConfidence !== undefined &&
+          categoryConfidence < LOW_CONFIDENCE_THRESHOLD);
+      const split = splitPageIntoRegions(page, docLayout, { enableTwoColumnSplit });
       const medianFs = median(page.items.map((i) => i.fontSize)) || 12;
 
       if (split.topMarginItems.length > 0) {
@@ -362,7 +370,7 @@ export async function parsePdfFile(
         const restored =
           region.layout === 'vertical'
             ? restoreVerticalPage(region.page, pageCat, isMultiRegion)
-            : restoreHorizontalPage(region.page, pagePolicy.enableTwoColumnSplit, pageCat);
+            : restoreHorizontalPage(region.page, enableTwoColumnSplit, pageCat);
         const internalSubVp = new Map<number, { vp: number; subPage: number }>();
         const hasInternalSubPages = restored.some((l) => l.subPage !== undefined);
         const baseVp = hasInternalSubPages ? -1 : nextVirtualPage++;

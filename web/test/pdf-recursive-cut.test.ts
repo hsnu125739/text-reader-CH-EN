@@ -3,6 +3,8 @@ import { parseLocalFile } from '../src/app/orchestrator';
 import {
   analyzeRecursiveCut,
   detectFramedRegions,
+  passesColumnGuards,
+  type GraphicBlock,
 } from '../src/parsers/pdf/recursive-cut';
 import type { DividerLine, RawGlyph } from '../src/parsers/pdf/types';
 import { buildPdfBytes, type PdfPageSpec, type PdfTextDrawOp } from './pdf-builder';
@@ -19,9 +21,13 @@ function makeFile(buffer: ArrayBuffer, name: string): File {
   return new File([buffer], name, { type: 'application/pdf' });
 }
 
-async function parseOps(pages: PdfPageSpec[], includeSkipped = false): Promise<string> {
+async function parseOps(
+  pages: PdfPageSpec[],
+  includeSkipped = false,
+  category: 'prose' | 'sheet_music' = 'prose'
+): Promise<string> {
   const doc = await parseLocalFile(makeFile(buildPdfBytes(pages), 'case.pdf'), undefined, {
-    category: 'prose',
+    category,
   });
   return doc.blocks
     .filter((b) => includeSkipped || !b.skipped)
@@ -228,6 +234,48 @@ describe('修法 C：線框原子化', () => {
     expectOrder(fullText, ['圖片前段第一行', '圖說文字說明圖片', '圖片後段第一行']);
   });
 
+  it('混合版面：右上問題＋線框經文表＋右註解＋下全寬，順序正確（prose／歌譜誤判皆然）', async () => {
+    // 幾何仿 Google 文件真實檔：標題／問題只在右半，經文在左線框
+    // 表格、註解在右，下半全寬段跨過表格右緣分隔線的 x。
+    const ops: PdfTextDrawOp[] = [
+      line('標題文字在右上方', 14, 330, 790, 14),
+      line('問題第一行內容在這裡', 13, 360, 740),
+      line('問題第二行內容在這裡', 13, 360, 716),
+      line('問題第三行內容在這裡', 13, 360, 660),
+    ];
+    for (let r = 0; r < 6; r++) {
+      ops.push(line(`經文第${r + 1}行內容文字`, 16, 60, 575 - r * 32));
+      ops.push(line(`註解第${r + 1}行內容文字說明`, 17, 345, 570 - r * 32));
+    }
+    ops.push(line('下段標題：', 5, 24, 336));
+    for (let r = 0; r < 6; r++) ops.push(full(`下全寬第${r + 1}行`, 312 - r * 24));
+    const lines = [
+      ...frameLines(24, 380, 326, 592),
+      { x1: 52, y1: 380, x2: 52, y2: 592 },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        x1: 24,
+        y1: 412 + i * 32,
+        x2: 326,
+        y2: 412 + i * 32,
+      })),
+    ];
+    const markers = [
+      '標題文字在右上方',
+      '問題第一行',
+      '問題第三行',
+      '經文第1行',
+      '經文第6行',
+      '註解第1行',
+      '註解第6行',
+      '下段標題',
+      '下全寬第1行',
+      '下全寬第6行',
+    ];
+    expectOrder(await parseOps([{ ops, lines }]), markers);
+    // 歌譜誤判：線框表格強證據覆寫類別排除，仍切欄不交錯
+    expectOrder(await parseOps([{ ops, lines }], false, 'sheet_music'), markers);
+  });
+
   it('線框側欄：框內長段落原子化，主欄讀完才接側欄', async () => {
     const ops: PdfTextDrawOp[] = [];
     for (let i = 0; i < 12; i++) ops.push(line(`主欄第${i + 1}行`, 20, 72, 680 - i * 24));
@@ -357,5 +405,210 @@ describe('修法 C：shadow 採用判定', () => {
 
     const open = detectFramedRegions(tableItems, frame.slice(0, 3), 612, 792);
     expect(open).toHaveLength(0);
+  });
+});
+
+describe('圖表強邊界', () => {
+  const frameLines = (x0: number, y0: number, x1: number, y1: number) => [
+    { x1: x0, y1: y1, x2: x1, y2: y1 },
+    { x1: x0, y1: y0, x2: x1, y2: y0 },
+    { x1: x0, y1: y0, x2: x0, y2: y1 },
+    { x1: x1, y1: y0, x2: x1, y2: y1 },
+  ];
+  const tableOps = (prefix: string, topY: number, rows = 6): PdfTextDrawOp[] => {
+    const ops: PdfTextDrawOp[] = [];
+    for (let r = 0; r < rows; r++) {
+      const y = topY - r * 30;
+      ops.push(line(`${prefix}${r + 1}甲`, 8, 84, y));
+      ops.push(line(`${prefix}${r + 1}乙`, 8, 240, y));
+      ops.push(line(`${prefix}${r + 1}丙`, 8, 396, y));
+    }
+    return ops;
+  };
+  const tableLines = (y0: number, y1: number) => [
+    ...frameLines(72, y0, 540, y1),
+    { x1: 228, y1: y0, x2: 228, y2: y1 },
+    { x1: 384, y1: y0, x2: 384, y2: y1 },
+  ];
+
+  it('緊貼間距：框上下文字間距未達 Y 溝門檻仍沿強邊界分離', async () => {
+    // 框頂 600、框底 380；上文基線 606（溝 6pt）、下文基線 356
+    // （溝 12pt），皆未達 Y 溝門檻 max(1.2×12, 2.5%×792)=19.8pt
+    const ops: PdfTextDrawOp[] = [
+      full('緊貼上文第一行', 630),
+      full('緊貼上文第二行', 606),
+      ...tableOps('緊表', 570),
+      full('緊貼下文第一行', 356),
+      full('緊貼下文第二行', 332),
+    ];
+    const fullText = await parseOps([{ ops, lines: tableLines(380, 600) }]);
+    expectOrder(fullText, [
+      '緊貼上文第一行',
+      '緊貼上文第二行',
+      '緊表1甲',
+      '緊表1乙',
+      '緊表6丙',
+      '緊貼下文第一行',
+      '緊貼下文第二行',
+    ]);
+  });
+
+  it('貼欄邊：左表格右註解同帶，強邊界隔離後左表先於右註解', async () => {
+    const ops: PdfTextDrawOp[] = [full('貼邊上文第一行', 720), full('貼邊上文第二行', 698)];
+    for (let r = 0; r < 6; r++) {
+      ops.push(line(`左表${r + 1}甲`, 8, 36, 620 - r * 32));
+      ops.push(line(`左表${r + 1}乙`, 8, 180, 620 - r * 32));
+      ops.push(line(`右註第${r + 1}行內容文字說明`, 17, 345, 615 - r * 32));
+    }
+    ops.push(full('貼邊下文第一行', 380), full('貼邊下文第二行', 358));
+    const lines = [
+      ...frameLines(24, 420, 326, 640),
+      { x1: 168, y1: 420, x2: 168, y2: 640 },
+    ];
+    const fullText = await parseOps([{ ops, lines }]);
+    expectOrder(fullText, [
+      '貼邊上文第一行',
+      '左表1甲',
+      '左表6乙',
+      '右註第1行',
+      '右註第6行',
+      '貼邊下文第一行',
+    ]);
+  });
+
+  it('雙圖表堆疊：兩表夾緊貼中段，逐表隔離順序正確', async () => {
+    const ops: PdfTextDrawOp[] = [
+      full('雙表上文第一行', 736),
+      ...tableOps('上表', 676, 4),
+      full('雙表中段文字行', 536),
+      ...tableOps('下表', 496, 4),
+      full('雙表下文第一行', 356),
+    ];
+    const lines = [...tableLines(560, 700), ...tableLines(380, 520)];
+    const fullText = await parseOps([{ ops, lines }]);
+    expectOrder(fullText, [
+      '雙表上文第一行',
+      '上表1甲',
+      '上表4丙',
+      '雙表中段文字行',
+      '下表1甲',
+      '下表4丙',
+      '雙表下文第一行',
+    ]);
+  });
+
+  it('裝飾框護欄：實質文字跨越框邊界時不被強切吞入表格葉', () => {
+    const frame: DividerLine[] = [
+      { orientation: 'h', pos: 600, start: 156, end: 456 },
+      { orientation: 'h', pos: 380, start: 156, end: 456 },
+      { orientation: 'v', pos: 156, start: 380, end: 600 },
+      { orientation: 'v', pos: 456, start: 380, end: 600 },
+      { orientation: 'v', pos: 306, start: 380, end: 600 },
+    ];
+    const items: RawGlyph[] = [gFull('框上正文行', 680), gFull('框上正文續', 656)];
+    for (let r = 0; r < 5; r++) {
+      items.push(glyph(`欄位甲${r}資料`, 180, 560 - r * 36));
+      items.push(glyph(`欄位乙${r}資料`, 330, 560 - r * 36));
+      // 中心在框外、bbox 跨入框內的正文行（裝飾框／假框形狀）
+      items.push(glyph(`跨界正文第${r + 1}行內容文字`, 60, 545 - r * 36));
+    }
+    items.push(gFull('框下正文行', 330), gFull('框下正文續', 306));
+    const analysis = analyzeRecursiveCut(items, {
+      pageWidth: 612,
+      pageHeight: 792,
+      dividers: frame,
+    });
+    expect(analysis.stats.framed).toContain('table');
+    // 跨界正文不併入表格葉、不遺失（強切被護欄擋下後由既有
+    // 分隔線／空白溝邏輯分離，表格再與上下正文隔離）
+    const tableLeaf = analysis.leaves.find((l) => l.framedKind === 'table');
+    expect(tableLeaf).toBeDefined();
+    expect(tableLeaf!.items.map((i) => i.str).join('')).not.toContain('跨界正文');
+    const allText = analysis.leaves
+      .flatMap((l) => l.items.map((i) => i.str))
+      .join('');
+    expect(allText).toContain('跨界正文第1行');
+    expect(allText).toContain('跨界正文第5行');
+  });
+
+  it('強邊界計數：正常線框表格隔離記錄 strongCuts 且成獨立葉', () => {
+    const frame: DividerLine[] = [
+      { orientation: 'h', pos: 600, start: 72, end: 540 },
+      { orientation: 'h', pos: 380, start: 72, end: 540 },
+      { orientation: 'v', pos: 72, start: 380, end: 600 },
+      { orientation: 'v', pos: 540, start: 380, end: 600 },
+      { orientation: 'v', pos: 306, start: 380, end: 600 },
+    ];
+    const items: RawGlyph[] = [gFull('表上正文行', 612)];
+    for (let r = 0; r < 5; r++) {
+      items.push(glyph(`欄位甲${r}資料`, 96, 560 - r * 36));
+      items.push(glyph(`欄位乙${r}資料`, 330, 560 - r * 36));
+    }
+    items.push(gFull('表下正文行', 356));
+    const analysis = analyzeRecursiveCut(items, {
+      pageWidth: 612,
+      pageHeight: 792,
+      dividers: frame,
+    });
+    expect(analysis.stats.strongCuts).toBe(1);
+    expect(analysis.leaves.some((l) => l.framedKind === 'table')).toBe(true);
+    expect(analysis.adopted).toBe(true);
+  });
+});
+
+describe('圖案佔位護欄計量', () => {
+  const tableGraphic: GraphicBlock = {
+    kind: 'graphic',
+    framedKind: 'table',
+    x0: 24,
+    x1: 326,
+    y0: 380,
+    y1: 592,
+    chars: 120,
+  };
+  const rightText = Array.from({ length: 6 }, (_, i) =>
+    glyph(`註解第${i + 1}行內容文字說明`, 345, 570 - i * 32)
+  );
+
+  it('表格圖案以高度換算等效列數滿足 minRows，不造假文字', () => {
+    expect(
+      passesColumnGuards(
+        { items: [], graphics: [tableGraphic] },
+        { items: rightText, graphics: [] },
+        19,
+        12,
+        3
+      )
+    ).toBe(true);
+  });
+
+  it('圖片圖案只計一列，單圖一側不滿足 minRows', () => {
+    expect(
+      passesColumnGuards(
+        { items: [], graphics: [{ ...tableGraphic, framedKind: 'image' }] },
+        { items: rightText, graphics: [] },
+        19,
+        12,
+        3
+      )
+    ).toBe(false);
+  });
+
+  it('圖案不稀釋行尾逗號配對比例', () => {
+    const leftText = Array.from({ length: 4 }, (_, i) =>
+      glyph(`左欄句子第${i + 1}行，`, 72, 570 - i * 32)
+    );
+    const pairedRight = Array.from({ length: 4 }, (_, i) =>
+      glyph(`右欄句子第${i + 1}行文字`, 345, 570 - i * 32)
+    );
+    expect(
+      passesColumnGuards(
+        { items: leftText, graphics: [tableGraphic] },
+        { items: pairedRight, graphics: [] },
+        19,
+        12,
+        3
+      )
+    ).toBe(false);
   });
 });
