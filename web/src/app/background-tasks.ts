@@ -87,13 +87,14 @@ export class BackgroundTaskRunner {
     return true;
   }
 
-  /** 取消符合條件的任務（真取消：signal abort，排隊中的 API 批次不送出）。 */
+  /** 取消符合條件的任務（真取消：signal abort 並同步釋放槽位，允許同 id 立即重啟）。 */
   cancel(filter: { kind?: BackgroundTaskKind; documentId?: string; exceptDocumentId?: string }): number {
     let cancelled = 0;
-    for (const { task, controller } of this.active.values()) {
+    for (const [id, { task, controller }] of [...this.active]) {
       if (filter.kind && task.kind !== filter.kind) continue;
       if (filter.documentId && task.documentId !== filter.documentId) continue;
       if (filter.exceptDocumentId && task.documentId === filter.exceptDocumentId) continue;
+      this.active.delete(id);
       if (!controller.signal.aborted) {
         controller.abort();
         cancelled++;
@@ -120,12 +121,12 @@ export class BackgroundTaskRunner {
   async commitIfAlive(
     documentId: string,
     signal: AbortSignal,
-    commit: () => Promise<void>,
+    commit: () => Promise<boolean | void>,
   ): Promise<boolean> {
     if (signal.aborted) return false;
     if (this.isTombstoned && (await this.isTombstoned(documentId))) return false;
     if (signal.aborted) return false;
-    await commit();
-    return true;
+    const ok = await commit();
+    return ok !== false;
   }
 }

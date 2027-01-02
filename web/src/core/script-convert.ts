@@ -57,19 +57,26 @@ export function detectSimplifiedChinese(
   let simplifiedHits = 0;
   let traditionalHits = 0;
   let cjkCount = 0;
+  let kanaCount = 0;
   for (const text of texts) {
     for (const ch of text) {
       if (SIMPLIFIED_SET.has(ch)) simplifiedHits++;
       else if (TRADITIONAL_SET.has(ch)) traditionalHits++;
       const cp = ch.codePointAt(0) ?? 0;
       if (cp >= 0x3400 && cp <= 0x9fff) cjkCount++;
+      else if (cp >= 0x3040 && cp <= 0x30ff) kanaCount++;
     }
   }
   const denom = simplifiedHits + traditionalHits;
   const ratio = denom > 0 ? simplifiedHits / denom : 0;
+  // 排除日文文章：日文新字體與簡體高度重疊，平／片假名達門檻即判定非簡體中文
+  const isJapanese =
+    kanaCount >= 5 && kanaCount + cjkCount > 0 && kanaCount / (kanaCount + cjkCount) >= 0.05;
   return {
     isSimplified:
-      simplifiedHits >= SIMPLIFIED_MIN_HITS && ratio >= SIMPLIFIED_MIN_RATIO,
+      !isJapanese &&
+      simplifiedHits >= SIMPLIFIED_MIN_HITS &&
+      ratio >= SIMPLIFIED_MIN_RATIO,
     simplifiedHits,
     traditionalHits,
     cjkCount,

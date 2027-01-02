@@ -111,15 +111,16 @@ export function configureApiClient(options: {
   };
 }
 
-/** 回應帶的契約版本與 client 不符時通知一次（同版本不重複吵） */
+/** 回應帶的契約版本與 client 不符時通知一次（同版本不重複吵；尚未註冊 handler 不鎖死） */
 function noteContractVersion(res: Response): void {
   const raw = res.headers.get(CONTRACT_VERSION_HEADER);
   if (!raw) return; // 舊後端無 handshake header：容忍，不提示
   const serverVersion = Number(raw);
   if (!Number.isFinite(serverVersion) || serverVersion === CONTRACT_VERSION) return;
+  if (!contractMismatchHandler) return;
   if (notifiedMismatchVersion === serverVersion) return;
   notifiedMismatchVersion = serverVersion;
-  contractMismatchHandler?.(serverVersion);
+  contractMismatchHandler(serverVersion);
 }
 
 /** 所有端點共用的請求選項：AbortSignal 真取消（排隊中亦取消，不耗額度）。 */
@@ -142,16 +143,32 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
+function safeLocalStorage(): Storage | null {
+  try {
+    if (
+      typeof localStorage !== 'undefined' &&
+      typeof localStorage.getItem === 'function' &&
+      typeof localStorage.setItem === 'function' &&
+      typeof localStorage.removeItem === 'function'
+    ) {
+      return localStorage;
+    }
+  } catch {
+    // 隱私瀏覽或受限環境降級為無持久通行碼
+  }
+  return null;
+}
+
 export function getStoredPasscode(): string {
-  return localStorage.getItem(PASSCODE_STORAGE_KEY) ?? '';
+  return safeLocalStorage()?.getItem(PASSCODE_STORAGE_KEY) ?? '';
 }
 
 export function setStoredPasscode(passcode: string): void {
-  localStorage.setItem(PASSCODE_STORAGE_KEY, passcode);
+  safeLocalStorage()?.setItem(PASSCODE_STORAGE_KEY, passcode);
 }
 
 export function clearStoredPasscode(): void {
-  localStorage.removeItem(PASSCODE_STORAGE_KEY);
+  safeLocalStorage()?.removeItem(PASSCODE_STORAGE_KEY);
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiClientError> {
@@ -266,23 +283,38 @@ export async function synthesizeTts(
   signal?: AbortSignal,
   idempotencyKey?: string,
 ): Promise<TtsResponse> {
+  throwIfAborted(signal);
   if (!idempotencyKey) return fetchTts(req, signal, undefined);
 
   let entry = ttsInFlight.get(idempotencyKey);
+  if (entry && entry.controller.signal.aborted) {
+    ttsInFlight.delete(idempotencyKey);
+    entry = undefined;
+  }
   if (!entry) {
     const controller = new AbortController();
     const promise = fetchTts(req, controller.signal, idempotencyKey).finally(() => {
       if (ttsInFlight.get(idempotencyKey) === entry) ttsInFlight.delete(idempotencyKey);
     });
+    // 防止全部等待者提早取消時產生 unhandled rejection
+    promise.catch(() => undefined);
     entry = { promise, controller, waiters: 0 };
     ttsInFlight.set(idempotencyKey, entry);
   }
   const joined = entry;
   joined.waiters++;
   return new Promise<TtsResponse>((resolve, reject) => {
+    let settled = false;
     const leave = () => {
-      joined.waiters--;
-      if (joined.waiters === 0) joined.controller.abort();
+      if (settled) return;
+      settled = true;
+      joined.waiters = Math.max(0, joined.waiters - 1);
+      if (joined.waiters === 0) {
+        if (ttsInFlight.get(idempotencyKey) === joined) {
+          ttsInFlight.delete(idempotencyKey);
+        }
+        joined.controller.abort();
+      }
     };
     const onAbort = () => {
       leave();
@@ -301,14 +333,18 @@ export async function synthesizeTts(
     }
     joined.promise.then(
       (res) => {
+        if (settled) return;
+        settled = true;
         signal?.removeEventListener('abort', onAbort);
-        joined.waiters--;
+        joined.waiters = Math.max(0, joined.waiters - 1);
         resolve(res);
       },
       (err: unknown) => {
+        if (settled) return;
+        settled = true;
         signal?.removeEventListener('abort', onAbort);
-        joined.waiters--;
-        reject(err instanceof Error ? err : new Error(String(err)));
+        joined.waiters = Math.max(0, joined.waiters - 1);
+        reject(err);
       },
     );
   });
@@ -390,6 +426,7 @@ function enqueueAiRequest<T>(
   task: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
+  const prevTail = aiQueueTail;
   const run = async (): Promise<T> => {
     // 排隊中被取消：不執行 task、不更新 pacing（未耗額度，Q-05 只減不增）
     throwIfAborted(signal);
@@ -409,12 +446,36 @@ function enqueueAiRequest<T>(
       lastAiTokens = estimatedTokens;
     }
   };
-  const next = aiQueueTail.then(run, run);
+  const next = prevTail.then(run, run);
   aiQueueTail = next.then(
     () => undefined,
     () => undefined,
   );
-  return next;
+  if (!signal) return next;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException('The operation was aborted.', 'AbortError'),
+      );
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    next.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 async function postJsonWithRateLimitRetry<T>(
@@ -594,9 +655,13 @@ export async function classifyDocumentPages(
   onStatus?: (message: string) => void,
   options?: ApiRequestOptions,
 ): Promise<{ categories: Record<number, DocCategory>; confidences: Record<number, number> }> {
+  const normalized = pages.map((p) => ({
+    ...p,
+    sampleText: p.sampleText.slice(0, 500),
+  }));
   const batches = packByTokenBudget(
-    pages,
-    (p) => estimateTextTokens(p.sampleText.slice(0, 500)) + 45,
+    normalized,
+    (p) => estimateTextTokens(p.sampleText) + 45,
     AI_PAGES_MAX_ITEMS,
     280,
   );

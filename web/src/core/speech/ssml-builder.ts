@@ -61,10 +61,13 @@ export function inferVoiceTier(voiceName: string, fallback: VoiceTier): VoiceTie
 }
 
 /**
- * 跳脫 XML 保留字元（& < > " '）。
+ * 濾除 XML 1.0 非法控制字元並跳脫保留字元（& < > " '）。
  */
 export function escapeXml(text: string): string {
   return text
+    .replace(/[\v\f]/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000E-\u001F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

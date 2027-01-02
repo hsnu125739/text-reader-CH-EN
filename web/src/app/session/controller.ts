@@ -31,6 +31,7 @@ import {
   templateStore,
   type DocChangeMessage,
   type DocWriteOrigin,
+  type UpdateDocumentOptions,
 } from '../../adapters/db';
 import { buildAiPreviewKey } from '../../core/ai-decisions';
 import { deriveProgressAnchor, resolveProgressAnchor } from '../../domain/progress-anchor';
@@ -104,6 +105,10 @@ export class ReaderSessionController implements SessionLocatePort {
   // 與 ReaderView 卸載重掛的重置語意相同）
   /** O3：編輯模式期間收到的跨分頁更新 rev，離開編輯後重載套用 */
   private pendingExternalRev: number | null = null;
+  /** 同 docId 寫入串行佇列＋序號，防止連續快速編輯自撞假性 CAS merge */
+  private writeChains = new Map<string, Promise<void>>();
+  private writeSeq = new Map<string, number>();
+  private lastSavedRev = new Map<string, number>();
   private autoAttemptedDocs = new Set<string>();
   private lastAutoBlock = new Map<string, number>();
   private lastAutoAiStart = new Map<string, number>();
@@ -127,16 +132,15 @@ export class ReaderSessionController implements SessionLocatePort {
         this.setState({
           mode: leavingEdit ? { kind: 'read' } : { kind: 'edit' },
         });
-        // O3：編輯期間延後的跨分頁同步，離開編輯後套用（不丟編輯草稿）
-        if (leavingEdit && this.pendingExternalRev !== null) {
-          this.pendingExternalRev = null;
-          void this.reloadExternalDoc();
-        }
+        if (leavingEdit) this.scheduleExternalReloadAfterEdit();
       },
-      toggleScriptMode: () =>
+      toggleScriptMode: () => {
+        const leavingEdit = this.state.mode.kind === 'edit';
         this.setState({
           mode: this.state.mode.kind === 'script' ? { kind: 'read' } : { kind: 'script' },
-        }),
+        });
+        if (leavingEdit) this.scheduleExternalReloadAfterEdit();
+      },
       cleanAi: (options) => this.ports.triggerAi(options),
       dismissAiNotice: () => this.setAiNotice(null),
       requestRestore: (kind) => this.requestRestore(kind),
@@ -250,6 +254,19 @@ export class ReaderSessionController implements SessionLocatePort {
     });
   };
 
+  setPuaContested = (
+    contested: { docId: string; candidates: Record<string, string[]> } | null,
+    docId: string,
+  ): void => {
+    const prev = this.state.ai.puaContested ?? null;
+    this.setState({
+      ai: {
+        ...this.state.ai,
+        puaContested: contested ?? (prev?.docId === docId ? null : prev),
+      },
+    });
+  };
+
   setChunkBusy = (busy: boolean): void => {
     this.setState({ segments: { ...this.state.segments, busy } });
   };
@@ -280,28 +297,35 @@ export class ReaderSessionController implements SessionLocatePort {
     return this.ports.stores?.lexicon ?? lexiconStore;
   }
 
-  // ── commit 入口（S5 單一入口，逐字複刻） ─────────────────────────
+  // ── commit 入口（S5 單一入口） ─────────────────────────────────
   private commitActiveDoc(
     next: DocumentRecord,
     moveToTop = false,
     extraPatch: Partial<ReaderSessionState> = {},
+    trustIncomingProgress = false,
   ): void {
-    const syncedIndex =
-      this.latestDoc?.id === next.id
-        ? Math.max(next.lastSentenceIndex, this.latestDoc.lastSentenceIndex)
+    const sameActive = this.latestDoc?.id === next.id;
+    const baseIndex =
+      !trustIncomingProgress && sameActive
+        ? this.latestDoc!.lastSentenceIndex
         : next.lastSentenceIndex;
-    // 既有錨點 resolve 後與 index 不一致＝sentences 已位移（rebuild），錨點為權威；
-    // 一致但進度已前進（背景 commit 落後）才依新 index 衍生錨點。
-    const anchorIndex = next.progressAnchor
-      ? resolveProgressAnchor(next, next.progressAnchor, next.lastSentenceIndex)
-      : next.lastSentenceIndex;
+    const baseAnchor =
+      !trustIncomingProgress && sameActive
+        ? (this.latestDoc!.progressAnchor ?? next.progressAnchor)
+        : next.progressAnchor;
+    // 既有錨點 resolve 後定位至新句子中的實際位置（rebuild／跨頁合併後不漂移）
+    const maxIdx = Math.max(0, next.sentences.length - 1);
+    const clampedBase = Math.max(0, Math.min(baseIndex, maxIdx));
+    const resolvedIndex = baseAnchor
+      ? resolveProgressAnchor(next, baseAnchor, clampedBase)
+      : clampedBase;
     const syncedAnchor =
-      anchorIndex !== next.lastSentenceIndex
-        ? next.progressAnchor
-        : deriveProgressAnchor(next, syncedIndex);
+      baseAnchor && resolvedIndex !== clampedBase
+        ? baseAnchor
+        : deriveProgressAnchor(next, resolvedIndex);
     const synced: DocumentRecord = {
       ...next,
-      lastSentenceIndex: anchorIndex !== next.lastSentenceIndex ? anchorIndex : syncedIndex,
+      lastSentenceIndex: resolvedIndex,
       ...(syncedAnchor ? { progressAnchor: syncedAnchor } : {}),
     };
     this.latestDoc = synced;
@@ -310,55 +334,111 @@ export class ReaderSessionController implements SessionLocatePort {
   }
 
   /**
-   * 儲存失敗可見化（C-167）：所有文件儲存經此包裝，失敗顯示非阻斷
-   * 提示而非靜默。O3：走 updateDoc 統一入口（CAS rev＋欄位級
-   * merge），origin 標示寫入來源供 merge 所有權判定（AI 背景
-   * 'ai'、續載/重建 'system'、使用者意圖預設 'user'）。回傳實際
-   * 落盤文件（含新 rev／merge 結果），已刪除/失敗回 null。
+   * 儲存失敗可見化（C-167）＋同 docId 寫入串行化（C4）：
+   * 同一文件的連續落盤依序執行，避免快速連續編輯自撞假性 CAS merge；
+   * 每筆分配遞增 writeSeq，落盤後僅於該筆仍為最新序號時更新記憶體 rev（不原地 mutate 快照）。
    */
   saveDocument = async (
     doc: DocumentRecord,
-    origin: DocWriteOrigin = 'user',
+    originOrOptions: DocWriteOrigin | UpdateDocumentOptions = 'user',
   ): Promise<DocumentRecord | null> => {
-    const settings = this.ports.getSettings();
-    const result = await withStorageNotice(
-      () =>
-        this.documents.update(doc, {
-          origin,
-          readingOptions: settings.readingOptions,
-          mixedLangMode: settings.mixedLangMode,
-        }),
-      this.ports.onAppNotice,
-    );
-    if (!result.ok || result.value.status !== 'saved') return null;
-    const saved = result.value;
-    this.adoptSavedDoc(doc, saved.doc, saved.merged);
-    return saved.doc;
+    const extraOpts: UpdateDocumentOptions =
+      typeof originOrOptions === 'string'
+        ? { origin: originOrOptions }
+        : originOrOptions;
+    const origin = extraOpts.origin ?? 'user';
+    const docId = doc.id;
+    const seq = (this.writeSeq.get(docId) ?? 0) + 1;
+    this.writeSeq.set(docId, seq);
+
+    const prevChain = this.writeChains.get(docId);
+    let release!: () => void;
+    const currentTail = new Promise<void>((r) => {
+      release = r;
+    });
+    const nextChain = prevChain ? prevChain.then(() => currentTail) : currentTail;
+    this.writeChains.set(docId, nextChain);
+
+    if (prevChain) await prevChain;
+    try {
+      const settings = this.ports.getSettings();
+      // 若本分頁前一筆同 docId 寫入剛成功推進 rev，且本次 incoming 原本是基於前一筆之前的舊 rev，
+      // 銜接 expectedRev 為最新已落盤 rev，避免同分頁連續編輯自撞假性 merge。
+      const knownRev = this.lastSavedRev.get(docId);
+      const effectiveDoc =
+        knownRev !== undefined &&
+        revOf(doc) < knownRev &&
+        origin === 'user' &&
+        !extraOpts.force &&
+        !extraOpts.replaceDocument
+          ? { ...doc, rev: knownRev }
+          : doc;
+      const result = await withStorageNotice(
+        () =>
+          this.documents.update(effectiveDoc, {
+            ...extraOpts,
+            origin,
+            readingOptions: settings.readingOptions,
+            mixedLangMode: settings.mixedLangMode,
+          }),
+        this.ports.onAppNotice,
+      );
+      if (!result.ok) return null;
+      if (result.value.status === 'deleted') {
+        this.ports.removeSummary(docId);
+        return null;
+      }
+      const saved = result.value;
+      this.lastSavedRev.set(docId, saved.rev);
+      this.adoptSavedDoc(saved.doc, saved.merged, seq);
+      return saved.doc;
+    } finally {
+      release();
+      if (this.writeChains.get(docId) === nextChain) {
+        this.writeChains.delete(docId);
+      }
+    }
   };
 
   /**
-   * 落盤結果同步回 session（O3）：無 merge 時只把新 rev 寫回
-   * latest/渲染快照（不換 identity、不觸發重渲染，後續寫入基底
-   * 正確不走 spurious merge）；有 merge 且期間無更新的本機 commit
-   * 時以 merge 結果 commit（他分頁/AI 成果即時可見）。期間已有
-   * 更新本機 commit 時不覆蓋，其落盤會再 merge 收斂。
+   * 落盤結果同步回 session（O3/C4）：僅於此寫入仍為該 docId 最新序號時
+   * 套用 rev／merge 結果，不原地 mutate React 快照物件。
    */
   private adoptSavedDoc(
-    incoming: DocumentRecord,
     saved: DocumentRecord,
     merged: boolean,
+    seq: number,
   ): void {
     if (this.latestDoc?.id !== saved.id) {
       this.ports.upsertSummary(saved);
       return;
     }
-    if (revOf(this.latestDoc) !== revOf(incoming)) return;
+    if (this.writeSeq.get(saved.id) !== seq) return;
     if (merged) {
       this.commitActiveDoc(saved);
       return;
     }
-    this.latestDoc.rev = saved.rev;
-    if (this.state.doc?.id === saved.id) this.state.doc.rev = saved.rev;
+    const updatedLatest: DocumentRecord = { ...this.latestDoc, rev: saved.rev };
+    this.latestDoc = updatedLatest;
+    if (this.state.doc?.id === saved.id) {
+      this.setState({ doc: { ...this.state.doc, rev: saved.rev } });
+    }
+  }
+
+  /** 離開編輯模式後等 EditBlock unmount flush 與本機寫入佇列完成，再同步他分頁更新 */
+  private scheduleExternalReloadAfterEdit(): void {
+    if (this.pendingExternalRev === null) return;
+    const docId = this.latestDoc?.id;
+    this.pendingExternalRev = null;
+    if (!docId) return;
+    void (async () => {
+      // 讓出一個 macrotask／microtask 讓 React 卸載 EditBlock cleanup 先呼叫 updateBlock
+      await Promise.resolve();
+      const pendingWrite = this.writeChains.get(docId);
+      if (pendingWrite) await pendingWrite;
+      if (this.latestDoc?.id !== docId || this.state.mode.kind === 'edit') return;
+      await this.reloadExternalDoc();
+    })();
   }
 
   /**
@@ -368,8 +448,11 @@ export class ReaderSessionController implements SessionLocatePort {
    * 關閉文件回書架並提示。書架摘要重載由 App 處理。
    */
   handleExternalDocChange = async (message: DocChangeMessage): Promise<void> => {
+    if (message.type !== 'doc-updated' && message.type !== 'doc-deleted') return;
     if (this.latestDoc?.id !== message.docId) return;
     if (message.type === 'doc-deleted') {
+      this.openReqId++;
+      this.ports.pausePlayback();
       this.ports.cancelBackgroundDocument(message.docId);
       evictRawBuffer(message.docId);
       this.pendingExternalRev = null;
@@ -378,7 +461,9 @@ export class ReaderSessionController implements SessionLocatePort {
       this.setState({
         doc: null,
         mode: { kind: 'read' },
-        ai: { ...this.state.ai, notice: null },
+        pendingRestore: null,
+        pendingReanalyze: null,
+        ai: { ...this.state.ai, notice: null, puaError: null, puaContested: null },
         segments: { ...this.state.segments, missingSourceDocId: null, error: null },
       });
       this.ports.onAppNotice({
@@ -404,10 +489,29 @@ export class ReaderSessionController implements SessionLocatePort {
   private async reloadExternalDoc(): Promise<void> {
     const current = this.latestDoc;
     if (!current) return;
-    const fresh = await this.documents.get(current.id);
-    if (!fresh || this.latestDoc?.id !== current.id) return;
+    const loaded = await withStorageNotice(
+      () => this.documents.get(current.id),
+      this.ports.onAppNotice,
+    );
+    if (!loaded.ok || !loaded.value) return;
+    const fresh = loaded.value;
+    if (this.latestDoc?.id !== current.id) return;
     if (revOf(fresh) <= revOf(this.latestDoc)) return;
-    this.commitActiveDoc(fresh, false, { mode: this.state.mode });
+    const settings = this.ports.getSettings();
+    const calibrated = updateDocumentReadingOptions(
+      fresh,
+      settings.readingOptions,
+      settings.mixedLangMode,
+    );
+    const nextDoc: DocumentRecord = {
+      ...calibrated,
+      rev: fresh.rev,
+      lastSentenceIndex: fresh.lastSentenceIndex,
+      ...(fresh.progressAnchor ? { progressAnchor: fresh.progressAnchor } : {}),
+    };
+    this.lastSavedRev.set(nextDoc.id, revOf(nextDoc));
+    // 外部重載／匯入覆蓋以 IDB 最新進度為權威（trustIncomingProgress=true）
+    this.commitActiveDoc(nextDoc, false, { mode: this.state.mode }, true);
     this.ports.onAppNotice({
       kind: 'storage',
       code: 'EXTERNAL_DOC_UPDATED',
@@ -417,9 +521,7 @@ export class ReaderSessionController implements SessionLocatePort {
 
   /**
    * 單一 commit 入口：文件異動一律經此——目前文件走 commitActiveDoc
-   * （進度同步＋摘要衍生），非目前文件只衍生摘要；persist 時同批落盤
-   * （儲存原文 next，進度同步僅作用於狀態/摘要，與既有行為相同）。
-   * 例外：播放進度只寫摘要層（C-165）、刪除/離開的生命週期清除。
+   * （進度同步＋摘要衍生），非目前文件只衍生摘要；persist 時同批落盤。
    */
   commitDocument = async (
     next: DocumentRecord,
@@ -427,16 +529,29 @@ export class ReaderSessionController implements SessionLocatePort {
       moveToTop?: boolean;
       persist?: boolean;
       forceActivate?: boolean;
-      /** O3 merge 所有權：AI 背景 'ai'、系統重建 'system'、預設 'user' */
+      /** O3 merge 所有權與額外選項 */
       origin?: DocWriteOrigin;
+      updateOptions?: UpdateDocumentOptions;
+      trustIncomingProgress?: boolean;
     } = {},
   ): Promise<boolean> => {
     if (options.forceActivate || this.latestDoc?.id === next.id) {
-      this.commitActiveDoc(next, options.moveToTop);
+      this.commitActiveDoc(
+        next,
+        options.moveToTop,
+        {},
+        options.trustIncomingProgress ?? false,
+      );
     } else {
       this.ports.upsertSummary(next, options.moveToTop);
     }
-    if (options.persist) return (await this.saveDocument(next, options.origin)) !== null;
+    if (options.persist) {
+      const mergedOpts: UpdateDocumentOptions = {
+        ...options.updateOptions,
+        origin: options.origin ?? options.updateOptions?.origin ?? 'user',
+      };
+      return (await this.saveDocument(next, mergedOpts)) !== null;
+    }
     return true;
   };
 
@@ -455,12 +570,12 @@ export class ReaderSessionController implements SessionLocatePort {
     }
     this.ports.applyProgressToSummary(docId, anchor, index, nowIso);
     // 進度只寫摘要層（語意錨點 C-165），不觸碰完整文件
-    void this.documents.updateProgress(docId, anchor, index);
+    void Promise.resolve(this.documents.updateProgress(docId, anchor, index)).catch(() => undefined);
   };
 
   /** 設定變更需重建句子時，以新設定重建目前文件（App 判定 needsRebuild 後呼叫） */
   applySettingsRebuild(next: UserSettings): void {
-    const activeDoc = this.state.doc;
+    const activeDoc = this.latestDoc;
     if (!activeDoc) return;
     const updated = updateDocumentReadingOptions(
       activeDoc,
@@ -506,12 +621,25 @@ export class ReaderSessionController implements SessionLocatePort {
     const targetDoc = changed ? updated : hydrated;
     // 文件切換中止：取消其他文件的背景批次（真取消，不耗額度）
     this.ports.cancelBackgroundExcept(targetDoc.id);
-    if (changed) {
-      void this.saveDocument(targetDoc, 'system');
-    }
     const activate = () => {
+      if (reqId !== this.openReqId) return;
+      this.pendingExternalRev = null;
+      this.lastSavedRev.set(targetDoc.id, revOf(targetDoc));
       this.resetPresentation();
-      this.commitActiveDoc(targetDoc, false, { mode: { kind: 'read' } });
+      this.commitActiveDoc(
+        targetDoc,
+        false,
+        {
+          mode: { kind: 'read' },
+          pendingRestore: null,
+          ...(this.state.reanalyzeConfirmBusy ? {} : { pendingReanalyze: null }),
+          segments: { ...this.state.segments, missingSourceDocId: null, error: null },
+        },
+        true,
+      );
+      if (changed) {
+        void this.saveDocument(targetDoc, 'system');
+      }
     };
     if (this.ports.presentDocumentOpen) {
       this.ports.presentDocumentOpen(activate, targetDoc);
@@ -522,6 +650,8 @@ export class ReaderSessionController implements SessionLocatePort {
 
   /** 離開文件回書架：暫停、背景批次真取消、session 狀態清除 */
   closeDocument(): void {
+    this.openReqId++;
+    this.pendingExternalRev = null;
     this.ports.pausePlayback();
     // 離開文件：enrichment/PUA/續載排隊批次真取消（已 commit 保留，省額度）
     this.ports.cancelBackgroundExcept(null);
@@ -530,21 +660,29 @@ export class ReaderSessionController implements SessionLocatePort {
     this.setState({
       doc: null,
       mode: { kind: 'read' },
-      ai: { ...this.state.ai, notice: null },
+      pendingRestore: null,
+      ...(this.state.reanalyzeConfirmBusy ? {} : { pendingReanalyze: null }),
+      ai: { ...this.state.ai, notice: null, puaError: null, puaContested: null },
       segments: { ...this.state.segments, missingSourceDocId: null, error: null },
     });
   }
 
   deleteDocument = async (id: string): Promise<void> => {
+    this.openReqId++;
     // 背景任務真取消＋tombstone（documentStore.delete 寫入）雙重防復活（C-166）
     this.ports.cancelBackgroundDocument(id);
     evictRawBuffer(id);
     if (this.latestDoc?.id === id) {
+      this.ports.pausePlayback();
+      this.pendingExternalRev = null;
       this.latestDoc = null;
       this.resetPresentation();
       this.setState({
         doc: null,
         mode: { kind: 'read' },
+        pendingRestore: null,
+        ...(this.state.reanalyzeConfirmBusy ? {} : { pendingReanalyze: null }),
+        ai: { ...this.state.ai, notice: null, puaError: null, puaContested: null },
         segments: { ...this.state.segments, missingSourceDocId: null, error: null },
       });
     }
@@ -572,8 +710,9 @@ export class ReaderSessionController implements SessionLocatePort {
     const nextBlocks = baseBlocks.map((b) => {
       if (b.id !== blockId) return b;
       const next: PersistedBlock = { ...b, ...patch };
-      // F2：使用者改文字後簡體原文不再對應，清除 sourceText
+      // 使用者改文字後，PUA 替換前原文與簡體原文皆不再對應，一併清除避免後續套用蓋回舊字
       if (patch.text !== undefined && patch.text !== b.text) {
+        delete next.rawText;
         delete next.sourceText;
       }
       if (patch.role !== undefined && patch.role !== 'heading' && patch.role !== 'numbered') {
@@ -598,7 +737,7 @@ export class ReaderSessionController implements SessionLocatePort {
       Object.keys(overridePatch).length > 0
         ? recordUserOverride({ ...currentDoc, blocks: baseBlocks }, blockId, overridePatch)
         : currentDoc.overrides;
-    void this.handleUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides);
+    void this.handleUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides, [blockId]);
   }
 
   /** 待確認區塊確認（抽出前 ReaderView.confirmReviewBlock） */
@@ -625,13 +764,14 @@ export class ReaderSessionController implements SessionLocatePort {
         ...(isStructural && block.level !== undefined ? { level: block.level } : {}),
       },
     );
-    void this.handleUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides);
+    void this.handleUpdateBlocks(currentDoc.id, nextBlocks, nextOverrides, [block.id]);
   }
 
   private async handleUpdateBlocks(
     docId: string,
     blocks: PersistedBlock[],
     overrides?: BlockOverride[],
+    dirtyBlockIds?: readonly string[],
   ): Promise<void> {
     // docId 守衛（以 latest 為準）：編輯 debounce 的卸載 flush 可能在離開/切換
     // 文件後抵達，過期 commit 丟棄，避免已離開文件被 commit 復活
@@ -679,7 +819,10 @@ export class ReaderSessionController implements SessionLocatePort {
     };
     if (nextCache) nextDoc.aiPreviewCache = nextCache;
     else delete nextDoc.aiPreviewCache;
-    await this.commitDocument(nextDoc, { persist: true });
+    await this.commitDocument(nextDoc, {
+      persist: true,
+      updateOptions: dirtyBlockIds ? { dirtyBlockIds } : undefined,
+    });
   }
 
   /** S8 區塊新增/刪除/拆分（C-160…C-162）：edit-document 用例＋commit 入口 */
@@ -703,11 +846,17 @@ export class ReaderSessionController implements SessionLocatePort {
       });
       return;
     }
-    await this.commitDocument(next, { persist: true });
+    await this.commitDocument(next, {
+      persist: true,
+      updateOptions:
+        op.kind === 'delete'
+          ? { deletedBlockIds: [op.blockId] }
+          : undefined,
+    });
   }
 
   private async handleApplyGlyphMap(glyphMap: Record<string, string>): Promise<void> {
-    const activeDoc = this.state.doc;
+    const activeDoc = this.latestDoc;
     if (!activeDoc) return;
     const settings = this.ports.getSettings();
     const isRevert = Object.values(glyphMap).every((v) => !v.trim());
@@ -727,13 +876,27 @@ export class ReaderSessionController implements SessionLocatePort {
       const hasUnmapped = allGlyphs.some((g) => !nextDoc.glyphMap?.[g.char]?.trim());
       if (!hasUnmapped) delete nextDoc.puaBannerDismissedKey;
     }
+    const contestedSet = new Set(
+      Object.keys(
+        this.state.ai.puaContested?.docId === activeDoc.id
+          ? this.state.ai.puaContested.candidates
+          : {},
+      ),
+    );
     await this.commitDocument(nextDoc, { persist: true });
-    // F3：使用者確認／修正寫入跨文件對映表（user 來源，衝突永遠勝出；
-    // 字體缺失／歧義降級不寫）。還原原文（全空）不刪表——本文件由
-    // puaAutoPaused 保護，修正值再套用即可覆寫表中錯誤對映。
-    // 寫表失敗不影響已落盤之文件對映（best-effort）。
+    this.setPuaError(null, activeDoc.id);
+    this.setPuaContested(null, activeDoc.id);
+    // F3：僅將使用者本次實際異動或新確認（原先未套用／與原值不同／原為衝突字）的條目
+    // 以 source:'user' 寫入跨文件表，避免改 1 字將其餘未核對 AI 結果全部漂白為 user。
     if (!isRevert) {
+      const prevMap = activeDoc.glyphMap ?? {};
       const entries = Object.entries(glyphMap)
+        .filter(([char, value]) => {
+          const trimmed = value.trim();
+          if (!trimmed) return false;
+          const prevVal = prevMap[char]?.trim() ?? '';
+          return prevVal !== trimmed || contestedSet.has(char);
+        })
         .map(([char, value]) =>
           makeGlyphMapEntry({
             fontName: usablePuaFont(activeDoc.puaFonts, char),
@@ -754,7 +917,7 @@ export class ReaderSessionController implements SessionLocatePort {
   }
 
   private async handleDismissPuaBanner(dismissedKey: string): Promise<void> {
-    const activeDoc = this.state.doc;
+    const activeDoc = this.latestDoc;
     if (!activeDoc) return;
     const nextDoc: DocumentRecord = {
       ...activeDoc,
@@ -766,8 +929,11 @@ export class ReaderSessionController implements SessionLocatePort {
   private async handleSaveLexiconEntry(entry: LexiconEntry): Promise<void> {
     const existing = this.ports.getLexicon().find((item) => item.match === entry.match);
     const saved: LexiconEntry = existing ? { ...entry, id: existing.id } : entry;
-    await this.lexicon.save(saved);
-    this.ports.upsertLexiconEntry(saved);
+    const res = await withStorageNotice(
+      () => this.lexicon.save(saved),
+      this.ports.onAppNotice,
+    );
+    if (res.ok) this.ports.upsertLexiconEntry(saved);
   }
 
   // ── 重新分析／改類別／還原 ───────────────────────────────────────
@@ -800,6 +966,8 @@ export class ReaderSessionController implements SessionLocatePort {
       });
       return;
     }
+    // 取消進行中的 AI/PUA/續載背景任務，避免舊批次覆寫重新分析結果
+    this.ports.cancelBackgroundDocument(fullTarget.id);
     // S6：先完整計算、最後單一交易寫入（commitDocument→saveDocument 同交易）；
     // 計算失敗原文件不動，僅顯示錯誤提示。
     const settings = this.ports.getSettings();
@@ -826,7 +994,11 @@ export class ReaderSessionController implements SessionLocatePort {
     }
     if (await this.documents.isTombstoned(fullTarget.id)) return;
     const wasActive = this.latestDoc?.id === fullTarget.id;
-    await this.commitDocument(updated, { persist: true });
+    const saved = await this.commitDocument(updated, {
+      persist: true,
+      updateOptions: mode === 'full' ? { replaceDocument: true } : undefined,
+    });
+    if (!saved) return;
     if (wasActive) {
       const assetNotes = [
         assets.aiCarriedCount > 0 ? `保留 ${assets.aiCarriedCount} 筆完全一致的 AI 整理結果` : '',
@@ -854,24 +1026,25 @@ export class ReaderSessionController implements SessionLocatePort {
     category: DocCategory,
     confirmedBlockEditLoss = false,
   ): Promise<void> {
-    const activeDoc = this.state.doc;
+    const activeDoc = this.latestDoc;
     if (!activeDoc) return;
-    // S8/Q-10：改類別經重新分析，full 重解析前先二次確認（範本失效等異動之前）
-    if (!confirmedBlockEditLoss) {
-      const source = await this.sources.getByDocumentId(activeDoc.id);
-      const plan = planReanalyze(activeDoc, Boolean(source));
-      if (plan.requiresConfirmation) {
-        this.setState({
-          pendingReanalyze: {
-            title: activeDoc.title,
-            userBlockEditCount: plan.userBlockEditCount,
-            onConfirm: () => this.handleChangeCategory(category, true),
-          },
-        });
-        return;
-      }
-    }
     try {
+      // S8/Q-10：改類別經重新分析，full 重解析前先二次確認（範本失效等異動之前）
+      if (!confirmedBlockEditLoss) {
+        const source = await this.sources.getByDocumentId(activeDoc.id);
+        const plan = planReanalyze(activeDoc, Boolean(source));
+        if (plan.requiresConfirmation) {
+          this.setState({
+            pendingReanalyze: {
+              title: activeDoc.title,
+              userBlockEditCount: plan.userBlockEditCount,
+              onConfirm: () => this.handleChangeCategory(category, true),
+            },
+          });
+          return;
+        }
+      }
+      this.ports.cancelBackgroundDocument(activeDoc.id);
       const templates = this.ports.getTemplates();
       const targetTemplateId =
         activeDoc.analysis?.templateId ??
@@ -894,15 +1067,21 @@ export class ReaderSessionController implements SessionLocatePort {
 
   // C-168 還原二選一：有 user 修正先提示（預設保留），無修正直接還原（行為不變）
   private async doRestore(kind: RestoreKind, choice: RestoreChoice): Promise<void> {
-    const activeDoc = this.state.doc;
+    const activeDoc = this.latestDoc;
     if (!activeDoc) return;
     if (kind === 'snapshot' && !activeDoc.previousSnapshot) return;
+    // 取消進行中的手動／自動 AI 與 PUA 批次，避免還原後被飛行中批次覆寫
+    this.ports.cancelBackgroundDocument(activeDoc.id);
     const settings = this.ports.getSettings();
     const restored = restoreWithChoice(activeDoc, kind, choice, {
       mixedLangMode: settings.mixedLangMode,
       readingOptions: settings.readingOptions,
     });
-    await this.commitDocument(restored, { persist: true });
+    const saved = await this.commitDocument(restored, {
+      persist: true,
+      updateOptions: { replaceDocument: true },
+    });
+    if (!saved) return;
     const unmatchedCount = restored.unmatchedOverrides?.length ?? 0;
     this.setAiNotice({
       type: 'info',
@@ -915,7 +1094,7 @@ export class ReaderSessionController implements SessionLocatePort {
   }
 
   private requestRestore(kind: RestoreKind): void {
-    const activeDoc = this.state.doc;
+    const activeDoc = this.latestDoc;
     if (!activeDoc) return;
     if (kind === 'snapshot' && !activeDoc.previousSnapshot) return;
     const plan = planRestore(activeDoc, kind);
@@ -954,7 +1133,7 @@ export class ReaderSessionController implements SessionLocatePort {
   }
 
   private async dismissUnmatchedOverrides(): Promise<void> {
-    const activeDoc = this.state.doc;
+    const activeDoc = this.latestDoc;
     if (!activeDoc) return;
     const nextDoc = { ...activeDoc };
     delete nextDoc.unmatchedOverrides;

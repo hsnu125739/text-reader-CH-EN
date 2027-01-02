@@ -94,8 +94,9 @@ export class SentenceAudioSource {
    * 朗讀設定失效等情境不保留。被中止者自 in-flight 表移除，
    * 後續同句需求重新合成（與原 abortAll 語意相同）。
    */
-  abortAll(options?: { preservePreload?: boolean }): void {
+  abortAll(options?: { preservePreload?: boolean; keepCacheKey?: string }): void {
     for (const [key, item] of [...this.inFlight]) {
+      if (options?.keepCacheKey && key === options.keepCacheKey) continue;
       if (
         options?.preservePreload &&
         [...item.waiters.values()].includes('preload')
@@ -105,6 +106,11 @@ export class SentenceAudioSource {
       item.controller.abort();
       this.inFlight.delete(key);
     }
+  }
+
+  /** 計算合成快取鍵（供 playFrom 保留同句進行中 prefetch） */
+  async keyOf(prepared: PreparedSentenceSpeech): Promise<string> {
+    return this.adapters.hashKey(prepared.cacheKeyInput);
   }
 
   /** F3 估算探測：已快取／合成中／待合成（不合成、不耗額度） */
@@ -123,16 +129,20 @@ export class SentenceAudioSource {
     cacheLimitBytes: number,
     options?: AudioFetchOptions,
   ): Promise<AudioFetchResult> {
+    if (options?.signal?.aborted) throw abortError();
     const cacheKey = await this.adapters.hashKey(prepared.cacheKeyInput);
+    if (options?.signal?.aborted) throw abortError();
 
     const cached = await this.adapters.cacheStore.get(cacheKey);
+    if (options?.signal?.aborted) throw abortError();
     if (cached) return { blob: cached.blob, source: 'cached' };
 
     const existing = this.inFlight.get(cacheKey);
-    if (existing) {
-      const blob = await this.join(existing, options);
+    if (existing && !existing.controller.signal.aborted) {
+      const blob = await this.join(cacheKey, existing, options);
       return { blob, source: 'joined' };
     }
+    if (existing) this.inFlight.delete(cacheKey);
 
     const controller = new AbortController();
     const holder: { entry?: InFlightSynthesis } = {};
@@ -154,21 +164,25 @@ export class SentenceAudioSource {
             cacheKey,
           );
           const now = this.adapters.now();
-          await this.adapters.cacheStore.put(
-            {
-              key: cacheKey,
-              documentId: doc.id,
-              sentenceId: sentence.id,
-              voiceName: prepared.voiceName,
-              mimeType: res.mimeType,
-              blob: res.blob,
-              byteLength: res.blob.size,
-              createdAt: now,
-              lastAccessedAt: now,
-            },
-            cacheLimitBytes,
-          );
-          this.onCacheChange?.(doc.id);
+          try {
+            await this.adapters.cacheStore.put(
+              {
+                key: cacheKey,
+                documentId: doc.id,
+                sentenceId: sentence.id,
+                voiceName: prepared.voiceName,
+                mimeType: res.mimeType,
+                blob: res.blob,
+                byteLength: res.blob.size,
+                createdAt: now,
+                lastAccessedAt: now,
+              },
+              cacheLimitBytes,
+            );
+            this.onCacheChange?.(doc.id);
+          } catch {
+            // 寫入快取失敗（如配額滿）降級：仍回傳已付費合成的音訊供當次播放
+          }
           return res.blob;
         } finally {
           // 僅移除自己（abortAll 可能已移除並有新合成接手同鍵）
@@ -178,17 +192,19 @@ export class SentenceAudioSource {
         }
       })(),
     };
+    entry.promise.catch(() => undefined);
     holder.entry = entry;
     this.inFlight.set(cacheKey, entry);
-    const blob = await this.join(entry, options);
+    const blob = await this.join(cacheKey, entry, options);
     return { blob, source: 'synthesized' };
   }
 
   /**
    * 加入 in-flight 等待：呼叫端 signal 中止時僅自身退出（收到
-   * AbortError），最後一位等待者退出才中止底層合成。
+   * AbortError），最後一位等待者退出時同步自 inFlight 移除並中止底層合成。
    */
   private join(
+    cacheKey: string,
     entry: InFlightSynthesis,
     options?: AudioFetchOptions,
   ): Promise<Blob> {
@@ -196,9 +212,17 @@ export class SentenceAudioSource {
     entry.waiters.set(waiter, options?.kind ?? 'playback');
     const signal = options?.signal;
     return new Promise<Blob>((resolve, reject) => {
+      let settled = false;
       const leave = () => {
+        if (settled) return;
+        settled = true;
         entry.waiters.delete(waiter);
-        if (entry.waiters.size === 0) entry.controller.abort();
+        if (entry.waiters.size === 0) {
+          if (this.inFlight.get(cacheKey) === entry) {
+            this.inFlight.delete(cacheKey);
+          }
+          entry.controller.abort();
+        }
       };
       const onAbort = () => {
         leave();
@@ -213,14 +237,18 @@ export class SentenceAudioSource {
       }
       entry.promise.then(
         (blob) => {
+          if (settled) return;
+          settled = true;
           signal?.removeEventListener('abort', onAbort);
           entry.waiters.delete(waiter);
           resolve(blob);
         },
         (err: unknown) => {
+          if (settled) return;
+          settled = true;
           signal?.removeEventListener('abort', onAbort);
           entry.waiters.delete(waiter);
-          reject(err instanceof Error ? err : new Error(String(err)));
+          reject(err);
         },
       );
     });

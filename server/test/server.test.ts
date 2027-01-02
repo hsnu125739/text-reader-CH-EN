@@ -14,7 +14,7 @@ import {
   sanitizeSsmlForTier,
   type ServiceAccountKey,
 } from '../src/gcp-tts.js';
-import { getTaipeiMonthKey, MemoryQuotaStore } from '../src/quota-store.js';
+import { getBillingMonthKey, MemoryQuotaStore } from '../src/quota-store.js';
 import { D1QuotaStore, type D1DatabaseLike, type D1PreparedStatementLike } from '../src/d1-quota-store.js';
 import worker from '../src/worker.js';
 
@@ -213,10 +213,11 @@ describe('AC-02: passcode gate & SSRF protection', () => {
 });
 
 describe('AC-03: quota hard lock & atomic persistence', () => {
-  it('computes monthKey in Asia/Taipei timezone', () => {
-    // 2026-12-31 16:30 UTC === 2027-01-01 00:30 Asia/Taipei
-    assert.equal(getTaipeiMonthKey(new Date('2026-12-31T16:30:00Z')), '2027-01');
-    assert.equal(getTaipeiMonthKey(new Date('2026-12-31T15:59:59Z')), '2026-12');
+  it('computes monthKey in America/Los_Angeles timezone (GCP billing reset)', () => {
+    // 2027-01-01 07:59:59 UTC === 2026-12-31 23:59:59 PST
+    assert.equal(getBillingMonthKey(new Date('2027-01-01T07:59:59Z')), '2026-12');
+    // 2027-01-01 08:00:00 UTC === 2027-01-01 00:00:00 PST
+    assert.equal(getBillingMonthKey(new Date('2027-01-01T08:00:00Z')), '2027-01');
   });
 
   it('enforces independent tier limits under concurrent requests with zero upstream calls on exceed', async () => {
@@ -1161,7 +1162,7 @@ describe('Cloudflare Workers & D1QuotaStore', () => {
     try {
       const store = new D1QuotaStore(db, { wavenet: 10, neural2: 10, chirp3_hd: 10 });
       const fixedNow = new Date();
-      const expectedMonth = getTaipeiMonthKey(fixedNow);
+      const expectedMonth = getBillingMonthKey(fixedNow);
 
       const r1 = await store.consumeOrReject('wavenet', 6, fixedNow);
       assert.deepEqual(r1, { ok: true, monthKey: expectedMonth, remainingChars: 4 });

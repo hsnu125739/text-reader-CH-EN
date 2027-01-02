@@ -13,6 +13,7 @@ const encoder = new TextEncoder();
 const validTiers = new Set<string>(VOICE_TIERS);
 const MAX_IDEMPOTENCY_KEY_CHARS = 128;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]+$/;
+const LANGUAGE_CODE_RE = /^[a-z]{2,3}-[A-Z]{2}$/;
 
 /**
  * 冪等鍵解析（O1/D-16）：未帶/空白視為無冪等（舊 client 行為不變）；
@@ -46,8 +47,8 @@ export function registerTtsRoutes(app: Hono, ctx: RouteContext): void {
     if (typeof voiceName !== 'string' || voiceName.trim().length === 0) {
       throw new HttpError(400, 'INVALID_INPUT', 'voiceName 不可為空。');
     }
-    if (typeof languageCode !== 'string' || languageCode.trim().length === 0) {
-      throw new HttpError(400, 'INVALID_INPUT', 'languageCode 不可為空。');
+    if (typeof languageCode !== 'string' || !LANGUAGE_CODE_RE.test(languageCode.trim())) {
+      throw new HttpError(400, 'INVALID_INPUT', 'languageCode 格式無效（例：cmn-TW、en-US）。');
     }
     if (typeof tier !== 'string' || !validTiers.has(tier)) {
       throw new HttpError(400, 'INVALID_INPUT', 'tier 必須為 wavenet、neural2 或 chirp3_hd。');
@@ -159,8 +160,9 @@ export function registerTtsRoutes(app: Hono, ctx: RouteContext): void {
       }
       return { audio, chargedChars, remainingChars };
     };
+    const fingerprint = `${inputType}|${voiceName.trim()}|${languageCode.trim()}|${voiceTier}|${effectiveContent}`;
     const { promise } = idempotencyKey
-      ? ctx.ttsIdempotency.run(idempotencyKey, execute)
+      ? ctx.ttsIdempotency.run(idempotencyKey, execute, fingerprint)
       : { promise: execute() };
     const result = await promise;
     const { audio } = result;

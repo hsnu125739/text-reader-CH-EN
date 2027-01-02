@@ -196,7 +196,10 @@ export function applyOverridesToBlocks(
   newBlocks: PersistedBlock[],
   overrides: readonly BlockOverride[]
 ): { blocks: PersistedBlock[]; unmatchedOverrides: UnmatchedOverride[] } {
-  const anchored = assignBlockAnchors(newBlocks);
+  // 保留已存在之穩定 anchor（例如還原規則保留手動修正時，避免以改字後文字覆寫原 anchor 造成失配）
+  const anchored = newBlocks.every((b) => Boolean(b.anchor))
+    ? newBlocks
+    : assignBlockAnchors(newBlocks);
   if (overrides.length === 0) {
     return { blocks: anchored, unmatchedOverrides: [] };
   }
@@ -232,7 +235,8 @@ export function applyOverridesToBlocks(
     applyOverrideToBlock(block, ov);
     if (ov.text !== undefined) {
       block.text = ov.text;
-      // F2：使用者文字覆寫後簡體原文不再對應，清除 sourceText
+      // 使用者文字覆寫後，PUA 替換前原文與簡體原文皆不再對應，一併清除避免後續套用蓋回舊字
+      delete block.rawText;
       delete block.sourceText;
     }
     if (levelDropped(ov, block)) pushUnmatched(ov, { level: ov.level });
@@ -362,8 +366,16 @@ async function reparseFromSource(
   const file = new File([copy.buffer], fileName, {
     type: source.mimeType || MIME_BY_FORMAT[source.format],
   });
+  const preserveExistingCategory = !category && !classify && !classifyPages;
   return parseLocalFile(file, undefined, {
-    ...(category ? { category } : !classify && !classifyPages ? { category: doc.category ?? 'prose' } : {}),
+    ...(category
+      ? { category }
+      : preserveExistingCategory
+        ? {
+            category: doc.category ?? 'prose',
+            ...(doc.pageCategories ? { pageCategories: doc.pageCategories } : {}),
+          }
+        : {}),
     mixedLangMode,
     stagedLoading: false,
     ...(category ? {} : { classify, classifyPages }),
@@ -448,20 +460,40 @@ export async function reanalyzeDocument(
       protectedCategory ? { ...options, category: protectedCategory } : options,
     );
 
+    const preserveExistingClassification =
+      !options.category && !protectedCategory && !options.classify && !options.classifyPages;
     const finalCategory = options.category ?? protectedCategory ?? reparsed.category ?? 'prose';
     const categorySource = options.category
       ? 'user'
       : protectedCategory
         ? doc.categorySource!
-        : (reparsed.categorySource ?? 'default');
+        : preserveExistingClassification
+          ? (doc.categorySource ?? doc.analysis?.categorySource ?? reparsed.categorySource ?? 'default')
+          : (reparsed.categorySource ?? 'default');
     const categoryConfidence =
-      options.category || protectedCategory ? undefined : reparsed.categoryConfidence;
+      options.category || protectedCategory
+        ? undefined
+        : preserveExistingClassification
+          ? doc.categoryConfidence
+          : reparsed.categoryConfidence;
     const templateId =
-      options.category || protectedCategory ? undefined : reparsed.analysis?.templateId;
+      options.category || protectedCategory
+        ? undefined
+        : preserveExistingClassification
+          ? doc.analysis?.templateId
+          : reparsed.analysis?.templateId;
     const pageCategories =
-      options.category || protectedCategory ? undefined : reparsed.pageCategories;
+      options.category || protectedCategory
+        ? undefined
+        : preserveExistingClassification
+          ? doc.pageCategories
+          : reparsed.pageCategories;
     const pageCategoryConfidences =
-      options.category || protectedCategory ? undefined : reparsed.pageCategoryConfidences;
+      options.category || protectedCategory
+        ? undefined
+        : preserveExistingClassification
+          ? doc.pageCategoryConfidences
+          : reparsed.pageCategoryConfidences;
 
     // glyph 資產重新套用（anchor 以 rawText 為基準，套用後不漂移）
     const glyphBlocks =
@@ -543,6 +575,8 @@ export async function reanalyzeDocument(
       options.readingOptions
     );
     nextDoc.id = doc.id;
+    // O3：保留既有 rev，避免 full 重解析寫入 IDB 時因 rev=0 必然觸發假性 CAS merge
+    if (doc.rev !== undefined) nextDoc.rev = doc.rev;
     nextDoc.updatedAt = now;
     // 進度以語意錨點在新句子中重新定位，index 僅快取（C-165）
     nextDoc.lastSentenceIndex = resolveProgressAnchor(
@@ -565,12 +599,39 @@ export async function reanalyzeDocument(
 
   // 無原始檔：退回階段 ③～⑤ 重套規則（單次 rebuildDocument）
   const finalCategory = options.category ?? doc.category ?? 'prose';
-  const categoryChanged = Boolean(options.category && options.category !== (doc.category ?? 'prose'));
+  const categoryChanged = Boolean(
+    options.category &&
+      (options.category !== (doc.category ?? 'prose') ||
+        Boolean(doc.pageCategories && Object.keys(doc.pageCategories).length > 0)),
+  );
   const baseBlocks = categoryChanged
     ? doc.blocks.map((b) => {
-        if (!b.aiChecked) return b;
+        if (b.origin === 'user-edit') return b;
         const next = { ...b };
         delete next.aiChecked;
+        delete next.mergeChecked;
+        if (next.roleSource === 'ai') {
+          next.role = next.ruleRole;
+          next.roleSource = 'rule';
+          delete next.roleConfidence;
+        }
+        if (next.levelSource === 'ai') {
+          if (next.ruleLevel !== undefined) {
+            next.level = next.ruleLevel;
+            next.levelSource = 'rule';
+          } else {
+            delete next.level;
+            delete next.levelSource;
+          }
+          delete next.levelConfidence;
+        }
+        if (next.flags) {
+          const kept = next.flags.filter(
+            (f) => f !== 'none_answer' && f !== 'ai_rule_disagree' && f !== 'low_confidence',
+          );
+          if (kept.length > 0) next.flags = kept;
+          else delete next.flags;
+        }
         return next;
       })
     : doc.blocks;

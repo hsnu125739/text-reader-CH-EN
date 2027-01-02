@@ -68,17 +68,17 @@ export async function executeImport(
   intent: ImportIntent,
   ports: ImportPorts,
 ): Promise<ImportResult> {
+  const { onNotice, onProgress, signal } = ports;
   const classifier: DocumentClassifier | undefined = ports.aiAssistEnabled
-    ? (ports.classify ?? classifyDocument)
+    ? (ports.classify ?? ((sample) => classifyDocument(sample, { signal })))
     : undefined;
   // 即使未開啟逐頁分類，仍提供 classifyPages 供低信心多頁 PDF 自適應升級
   const pageClassifier: DocumentPagesClassifier | undefined = ports.aiAssistEnabled
-    ? (ports.classifyPages ?? classifyDocumentPages)
+    ? (ports.classifyPages ?? ((pages) => classifyDocumentPages(pages, undefined, { signal })))
     : undefined;
   const templateMatcher = ports.templateFingerprintEnabled
     ? (cand: FingerprintSignature) => matchTemplate(cand, ports.templates)
     : undefined;
-  const { onNotice, onProgress, signal } = ports;
 
   switch (intent.kind) {
     case 'paste': {

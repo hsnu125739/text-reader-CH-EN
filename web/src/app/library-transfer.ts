@@ -169,6 +169,14 @@ function validateBlock(value: unknown, path: string): void {
   }
 }
 
+function hasInvalidGlyphValue(value: string): boolean {
+  for (const ch of value) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || cp < 0x20 || cp === 0x7f || isPuaCodePoint(cp)) return true;
+  }
+  return false;
+}
+
 function validateDocument(value: unknown, path: string): void {
   if (!isRecord(value)) throw invalid(path);
   requireNonEmptyString(value, 'id', path);
@@ -188,7 +196,13 @@ function validateDocument(value: unknown, path: string): void {
     throw invalid(`${path}.category`);
   }
   requireFiniteNumber(value, 'lastSentenceIndex', path);
+  if (!Number.isInteger(value.lastSentenceIndex) || (value.lastSentenceIndex as number) < 0) {
+    throw invalid(`${path}.lastSentenceIndex`);
+  }
   requireFiniteNumber(value, 'totalEstimatedSeconds', path);
+  if ((value.totalEstimatedSeconds as number) < 0) {
+    throw invalid(`${path}.totalEstimatedSeconds`);
+  }
   optionalFiniteNumber(value, 'userBlockEditCount', path);
   // O3 rev：舊備份無此欄位視為 0（匯入時 rev 單調遞增重發）；
   // 新備份帶 rev 匯出、舊版匯入忽略未知欄位（雙向相容）。
@@ -228,6 +242,49 @@ function validateDocument(value: unknown, path: string): void {
     !Array.isArray(value.previousSnapshot.blocks)
   ) {
     throw invalid(`${path}.previousSnapshot.blocks`);
+  }
+  if (isRecord(value.progressAnchor)) {
+    requireNonEmptyString(value.progressAnchor, 'blockAnchor', `${path}.progressAnchor`);
+    requireFiniteNumber(value.progressAnchor, 'sentenceOrdinal', `${path}.progressAnchor`);
+    if (
+      !Number.isInteger(value.progressAnchor.sentenceOrdinal) ||
+      (value.progressAnchor.sentenceOrdinal as number) < 0
+    ) {
+      throw invalid(`${path}.progressAnchor.sentenceOrdinal`);
+    }
+    requireString(value.progressAnchor, 'sentenceHash', `${path}.progressAnchor`);
+  }
+  if (isRecord(value.glyphMap)) {
+    for (const [ch, mapped] of Object.entries(value.glyphMap)) {
+      const cp = ch.codePointAt(0);
+      if (
+        ch.length !== 1 ||
+        cp === undefined ||
+        !isPuaCodePoint(cp) ||
+        typeof mapped !== 'string' ||
+        !mapped.trim() ||
+        mapped.trim().length > 16 ||
+        hasInvalidGlyphValue(mapped)
+      ) {
+        throw invalid(`${path}.glyphMap`);
+      }
+    }
+  }
+  if (isRecord(value.glyphSuggestions)) {
+    for (const [ch, sugg] of Object.entries(value.glyphSuggestions)) {
+      const cp = ch.codePointAt(0);
+      if (
+        ch.length !== 1 ||
+        cp === undefined ||
+        !isPuaCodePoint(cp) ||
+        !isRecord(sugg) ||
+        typeof sugg.best !== 'string' ||
+        !Array.isArray(sugg.alts) ||
+        sugg.alts.some((a) => typeof a !== 'string')
+      ) {
+        throw invalid(`${path}.glyphSuggestions`);
+      }
+    }
   }
   // F3 PUA 字體紀錄：record<字元, 字體名清單>，形狀異常全檔拒絕
   if (value.puaFonts !== undefined) {
@@ -309,12 +366,18 @@ function validateBookmarkRecord(value: unknown, path: string): void {
   requireNonEmptyString(value, 'id', path);
   requireNonEmptyString(value, 'documentId', path);
   requireFiniteNumber(value, 'sentenceIndex', path);
+  if (!Number.isInteger(value.sentenceIndex) || (value.sentenceIndex as number) < 0) {
+    throw invalid(`${path}.sentenceIndex`);
+  }
   requireString(value, 'preview', path);
   requireString(value, 'createdAt', path);
   if (!isRecord(value.anchor)) throw invalid(`${path}.anchor`);
   requireNonEmptyString(value.anchor, 'blockAnchor', `${path}.anchor`);
   requireFiniteNumber(value.anchor, 'sentenceOrdinal', `${path}.anchor`);
-  if ((value.anchor.sentenceOrdinal as number) < 0) {
+  if (
+    !Number.isInteger(value.anchor.sentenceOrdinal) ||
+    (value.anchor.sentenceOrdinal as number) < 0
+  ) {
     throw invalid(`${path}.anchor.sentenceOrdinal`);
   }
   requireString(value.anchor, 'sentenceHash', `${path}.anchor`);
@@ -348,7 +411,9 @@ function validateGlyphMapEntryRecord(
     throw invalid(`${path}.codePoint`);
   }
   const restored = (value.value as string).trim();
-  if (!restored || restored.length > 16) throw invalid(`${path}.value`);
+  if (!restored || restored.length > 16 || hasInvalidGlyphValue(restored)) {
+    throw invalid(`${path}.value`);
+  }
   const confidence = value.confidence as number;
   if (confidence < 0 || confidence > 1) throw invalid(`${path}.confidence`);
   if (value.source !== undefined && !GLYPH_SOURCES.has(value.source as string)) {
@@ -363,6 +428,7 @@ function validateGlyphMapEntryRecord(
       typeof c.value !== 'string' ||
       !c.value.trim() ||
       c.value.trim().length > 16 ||
+      hasInvalidGlyphValue(c.value.trim()) ||
       typeof c.confidence !== 'number' ||
       !Number.isFinite(c.confidence) ||
       c.confidence < 0 ||
@@ -387,7 +453,7 @@ function validateGlyphMapEntryRecord(
     codePoint,
     value: restored,
     confidence:
-      source === 'import' && value.source === undefined
+      source === 'import'
         ? Math.min(confidence, GLYPH_IMPORT_UNKNOWN_CONFIDENCE_CAP)
         : confidence,
     source,
@@ -473,8 +539,20 @@ export function parseLibraryExport(text: string): LibraryExportFile {
     docIds.add(id);
   });
   validateSettingsShape(raw.settings);
-  raw.lexicon.forEach((entry, i) => validateLexiconEntry(entry, `lexicon[${i}]`));
-  raw.templates.forEach((tpl, i) => validateTemplateRecord(tpl, `templates[${i}]`));
+  const lexiconIds = new Set<string>();
+  raw.lexicon.forEach((entry, i) => {
+    validateLexiconEntry(entry, `lexicon[${i}]`);
+    const id = (entry as Record<string, unknown>).id as string;
+    if (lexiconIds.has(id)) throw invalid(`lexicon[${i}].id（重複）`);
+    lexiconIds.add(id);
+  });
+  const templateIds = new Set<string>();
+  raw.templates.forEach((tpl, i) => {
+    validateTemplateRecord(tpl, `templates[${i}]`);
+    const id = (tpl as Record<string, unknown>).id as string;
+    if (templateIds.has(id)) throw invalid(`templates[${i}].id（重複）`);
+    templateIds.add(id);
+  });
   if (raw.bookmarks !== undefined) {
     if (!Array.isArray(raw.bookmarks)) throw invalid('bookmarks');
     raw.bookmarks.forEach((bookmark, i) =>

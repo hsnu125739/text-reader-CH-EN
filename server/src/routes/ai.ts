@@ -46,7 +46,11 @@ export function registerAiRoutes(app: Hono, ctx: RouteContext): void {
       if (typeof preview !== 'string' || preview.length > MAX_AI_TEXT_FIELD_CHARS) {
         throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 preview 無效或過長。`);
       }
-      if (typeof charCount !== 'number' || !Number.isFinite(charCount) || charCount < 0) {
+      if (
+        typeof charCount !== 'number' ||
+        !Number.isInteger(charCount) ||
+        charCount < 0
+      ) {
         throw new HttpError(400, 'INVALID_INPUT', `區塊 ${id} 的 charCount 無效。`);
       }
       if (
@@ -223,7 +227,11 @@ export function registerAiRoutes(app: Hono, ctx: RouteContext): void {
     let imageBase64: string | undefined;
     let imageMimeType: 'image/jpeg' | 'image/png' | undefined;
     if (body.imageBase64 !== undefined) {
-      if (typeof body.imageBase64 !== 'string' || body.imageBase64.length > 300_000) {
+      if (
+        typeof body.imageBase64 !== 'string' ||
+        body.imageBase64.length === 0 ||
+        body.imageBase64.length > 300_000
+      ) {
         throw new HttpError(400, 'INVALID_INPUT', 'imageBase64 格式無效或超過大小上限。');
       }
       if (body.imageMimeType !== 'image/jpeg' && body.imageMimeType !== 'image/png') {
@@ -251,14 +259,21 @@ export function registerAiRoutes(app: Hono, ctx: RouteContext): void {
       throw new HttpError(400, 'INVALID_INPUT', `pages 必須為 1 至 ${MAX_PAGES_PER_BATCH} 筆的陣列。`);
     }
 
+    const seenPages = new Set<number>();
     const pages: AiClassifyPageInput[] = body.pages.map((item) => {
       if (!item || typeof item !== 'object') {
         throw new HttpError(400, 'INVALID_INPUT', 'pages 元素格式錯誤。');
       }
       const { pageNumber, sampleText } = item as Record<string, unknown>;
-      if (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1) {
-        throw new HttpError(400, 'INVALID_INPUT', 'pageNumber 必須為正整數。');
+      if (
+        typeof pageNumber !== 'number' ||
+        !Number.isInteger(pageNumber) ||
+        pageNumber < 1 ||
+        seenPages.has(pageNumber)
+      ) {
+        throw new HttpError(400, 'INVALID_INPUT', 'pageNumber 必須為不重複的正整數。');
       }
+      seenPages.add(pageNumber);
       if (
         typeof sampleText !== 'string' ||
         sampleText.trim().length === 0 ||

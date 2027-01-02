@@ -18,6 +18,7 @@ import type { PersistedBlock } from '../domain/types';
 import type { MixedLangMode } from '../types/settings';
 import { detectBlockQualityFlags } from './confidence';
 import { detectDocumentFeatures } from './features';
+import { mergePuaFonts } from './glyph-map';
 import { applyGlyphMapToBlocks } from './pua';
 import { resolveRolePolicy } from './speech';
 import { buildSentencesFromBlocks } from './sentences';
@@ -31,15 +32,20 @@ export function mergeSegmentIntoDocument(
   segmentPayload: SegmentPayload,
   targetMeta: SegmentMeta,
   chunkSkippedImagePages?: readonly number[],
-  chunkLargeImagePages?: readonly number[]
+  chunkLargeImagePages?: readonly number[],
+  chunkPuaFonts?: Record<string, string[]>,
+  convertedFromSimplified?: boolean
 ): { doc: DocumentRecord; mergedSegment: SegmentPayload; updatedMeta: SegmentMeta } {
   const existingIds = new Set(doc.blocks.map((b) => b.id));
   const freshNewBlocks = segmentPayload.blocks.filter((b) => !existingIds.has(b.id));
+  const freshBlockIds = new Set(freshNewBlocks.map((b) => b.id));
   const sentenceStart = doc.sentences.length;
-  const reindexedSentences = segmentPayload.sentences.map((s, i) => ({
-    ...s,
-    index: sentenceStart + i,
-  }));
+  const reindexedSentences = segmentPayload.sentences
+    .filter((s) => freshBlockIds.has(s.blockId))
+    .map((s, i) => ({
+      ...s,
+      index: sentenceStart + i,
+    }));
   const chunkSeconds = reindexedSentences.reduce((sum, s) => sum + s.estimatedSeconds, 0);
   const updatedMeta: SegmentMeta = {
     ...targetMeta,
@@ -75,6 +81,7 @@ export function mergeSegmentIntoDocument(
   const nextSentences = [...doc.sentences, ...reindexedSentences];
   const nextStyleState = buildDocStyleState(freshNewBlocks, doc.styleState);
   const nextFeatures = detectDocumentFeatures(nextBlocks, doc.category ?? 'prose');
+  const mergedPuaFonts = mergePuaFonts(doc.puaFonts, chunkPuaFonts);
   const nextDoc: DocumentRecord = {
     ...doc,
     blocks: nextBlocks,
@@ -82,6 +89,8 @@ export function mergeSegmentIntoDocument(
     segments: nextSegments,
     features: nextFeatures,
     styleState: nextStyleState,
+    ...(mergedPuaFonts ? { puaFonts: mergedPuaFonts } : {}),
+    ...(convertedFromSimplified ? { convertedFromSimplified: true } : {}),
     ...(mergedSkippedImagePages ? { skippedImagePages: mergedSkippedImagePages } : {}),
     ...(mergedLargeImagePages ? { largeImagePages: mergedLargeImagePages } : {}),
     totalSentencesCount: nextSentences.length,
@@ -169,10 +178,11 @@ export function rebuildDocument(
     features,
     blocks: flaggedBlocks,
     sentences,
+    ...(doc.totalSentencesCount !== undefined ? { totalSentencesCount: sentences.length } : {}),
     totalEstimatedSeconds,
-    lastSentenceIndex: Math.min(
-      doc.lastSentenceIndex,
-      Math.max(0, sentences.length - 1)
+    lastSentenceIndex: Math.max(
+      0,
+      Math.min(doc.lastSentenceIndex, Math.max(0, sentences.length - 1))
     ),
     updatedAt: nowIso ?? new Date().toISOString(),
   };
@@ -246,6 +256,12 @@ export function applyGlyphMapToDocument(
       next.role = prev.role;
       next.skipped = prev.skipped;
       next.roleSource = 'user';
+      if (prev.role !== 'heading' && prev.role !== 'numbered') {
+        delete next.level;
+        delete next.levelSource;
+        delete next.levelConfidence;
+        delete next.numbering;
+      }
     } else if (!textChanged && prev.roleSource === 'ai') {
       next.role = prev.role;
       next.skipped = prev.skipped;

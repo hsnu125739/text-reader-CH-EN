@@ -126,12 +126,10 @@ export function ReaderView(props: ReaderViewProps) {
   const [autoFollow, setAutoFollow] = useState(true);
   const [nearBottom, setNearBottom] = useState(false);
   const [renderWindow, setRenderWindow] = useState<{ docId: string; start: number; end: number }>(() => {
-    const startIdx = (() => {
-      const s = doc.sentences[playerState.currentIndex];
-      if (!s) return 0;
-      const idx = doc.blocks.findIndex((b) => b.id === s.blockId);
-      return idx >= 0 ? idx : 0;
-    })();
+    const initSentenceIdx = playerState.documentId === doc.id ? playerState.currentIndex : doc.lastSentenceIndex;
+    const s = doc.sentences[initSentenceIdx];
+    const idx = s ? doc.blocks.findIndex((b) => b.id === s.blockId) : 0;
+    const startIdx = idx >= 0 ? idx : 0;
     return {
       docId: doc.id,
       start: Math.max(0, startIdx - RENDER_WINDOW_HALF),
@@ -571,14 +569,13 @@ export function ReaderView(props: ReaderViewProps) {
     if (el) scrollToElement(el);
   }, [playerState.currentIndex, autoFollow, mode.kind, visibleStart, visibleEnd, scrollToElement]);
 
-  // F2 首屏：開啟捲到第一個未跳過區塊（hook 內每文件一次）
+  // F2 首屏：開啟捲到第一個未跳過區塊（hook 內每文件一次；排除空標題與 player 時序落差）
   useInitialReadableScroll({
     docId: doc.id, readMode: mode.kind === 'read', blocks: doc.blocks,
-    isSkippedDisplay: (b) => isSkippedDisplay(b as PersistedBlock),
-    currentIndex: playerState.currentIndex,
-    currentBlockId: currentSentence?.blockId ?? null,
-    blockRefs: blockRefs.current, reviewBarHeight: reviewBarHeightRef.current,
-    expandWindowToBlock: panelDeps.expandWindowToBlock,
+    isSkippedDisplay: (b) => isSkippedDisplay(b as PersistedBlock) || ((b as PersistedBlock).role === 'heading' && !/[\p{L}\p{N}\uE000-\uF8FF]/u.test((b as PersistedBlock).text)),
+    playerDocId: playerState.documentId, currentIndex: playerState.currentIndex, currentBlockId: currentSentence?.blockId ?? null,
+    fallbackLastIndex: doc.lastSentenceIndex, fallbackBlockId: doc.sentences[doc.lastSentenceIndex]?.blockId ?? null,
+    blockRefs: blockRefs.current, reviewBarHeight: reviewBarHeightRef.current, expandWindowToBlock: panelDeps.expandWindowToBlock,
     pendingScrollBlockRef, skipAutoFollowOnceRef, programmaticScrollUntil,
   });
 
@@ -939,11 +936,11 @@ export function ReaderView(props: ReaderViewProps) {
               className="btn btn-primary follow-fab"
               onClick={() => {
                 if (editMode) {
-                  scrollToElement(blockRefs.current.get(currentSentence.blockId));
-                } else {
-                  setAutoFollow(true);
-                  scrollToElement(sentenceRefs.current.get(playerState.currentIndex));
-                }
+                  const el = blockRefs.current.get(currentSentence.blockId);
+                  if (el) { scrollToElement(el); return; }
+                  pendingScrollBlockRef.current = currentSentence.blockId;
+                  panelDeps.expandWindowToBlock(doc.blocks.findIndex((b) => b.id === currentSentence.blockId));
+                } else { setAutoFollow(true); scrollToElement(sentenceRefs.current.get(playerState.currentIndex)); }
               }}
             >
               回到目前朗讀處
@@ -969,6 +966,7 @@ export function ReaderView(props: ReaderViewProps) {
         open={puaOpen}
         doc={doc}
         glyphs={puaGlyphs}
+        contestedCandidates={session.ai.puaContested?.docId === doc.id ? session.ai.puaContested.candidates : undefined}
         onClose={() => setPuaOpen(false)}
         onApply={intents.applyGlyphMap}
         onRequestReupload={() => {

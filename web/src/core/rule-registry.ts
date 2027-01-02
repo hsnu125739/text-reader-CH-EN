@@ -461,12 +461,6 @@ export const BLOCK_RULES: readonly BlockRule[] = [
     apply: (blocks) => markNoiseWhere(blocks, isMusicalNotationNoise),
   },
   {
-    id: 'sheet_music.notation-density-noise',
-    description: 'F1 第一層：記譜行密度偵測（記譜字元佔比≥60% 且無連續2+漢字）標記略過，保留區塊不刪除',
-    appliesTo: ['sheet_music'],
-    apply: (blocks) => markNoiseWhere(blocks, isNotationDensityBlock),
-  },
-  {
     id: 'sheet_music.collapse-cjk-spaces',
     description: '移除歌譜歌詞中文字／全形標點彼此間的對齊空白，保留英文單字間與中英交界空白',
     appliesTo: ['sheet_music'],
@@ -491,6 +485,24 @@ export const BLOCK_RULES: readonly BlockRule[] = [
           ...block,
           role: 'meta' as BlockRole,
           ruleRole: 'meta' as BlockRole,
+          skipped: true,
+        };
+      }),
+  },
+  {
+    id: 'sheet_music.notation-density-noise',
+    description: 'F1 第一層：記譜行密度偵測（非空白記譜字元佔比≥60% 且≥2 個記譜符、無連續2+漢字）標記略過，保留區塊不刪除',
+    appliesTo: ['sheet_music'],
+    apply: (blocks) =>
+      blocks.map((block) => {
+        if (block.role === 'noise' || block.role === 'toc' || block.role === 'meta') {
+          return block;
+        }
+        if (!isNotationDensityBlock(block.text)) return block;
+        return {
+          ...block,
+          role: 'noise' as BlockRole,
+          ruleRole: 'noise' as BlockRole,
           skipped: true,
         };
       }),

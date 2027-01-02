@@ -1,5 +1,6 @@
-import type { DocumentRecord, TextBlock } from '@reader/shared';
+import type { DocumentRecord, SegmentMeta, TextBlock } from '@reader/shared';
 import { mergePuaFonts } from '../../core/glyph-map';
+import { applyGlyphMapToBlocks } from '../../core/pua';
 import { updateDocumentBlocks } from '../../core/rebuild';
 import type { MixedLangMode } from '../../types/settings';
 
@@ -43,9 +44,21 @@ import type { MixedLangMode } from '../../types/settings';
 
 export type DocWriteOrigin = 'user' | 'ai' | 'system' | 'import';
 
+export type AiWriteOp = 'role' | 'merge' | 'hierarchy' | 'pua';
+
 export interface DocMergeOptions {
   readingOptions?: Record<string, boolean | string>;
   mixedLangMode?: MixedLangMode;
+  /** AI 背景寫入子意圖：僅 merge 允許依 absorbedBlockIds 刪塊與改合併塊文字 */
+  aiOp?: AiWriteOp;
+  /** enrich-merge 吸收掉的區塊 ID 清單（其餘 stored 區塊絕不誤刪） */
+  absorbedBlockIds?: readonly string[];
+  /** 使用者本次明確刪除的區塊 ID（避免衝突合併復活已刪的 user-edit 區塊） */
+  deletedBlockIds?: readonly string[];
+  /** 使用者本次實際修改的區塊 ID（未異動區塊保留 stored 的他分頁編輯） */
+  dirtyBlockIds?: readonly string[];
+  /** 僅明確重傳原始檔時設 true，允許更新 sourceId（防 clearAllSources 復活） */
+  allowSourceIdChange?: boolean;
 }
 
 export function revOf(doc: { rev?: number } | undefined | null): number {
@@ -55,11 +68,23 @@ export function revOf(doc: { rev?: number } | undefined | null): number {
     : 0;
 }
 
-function isUserBlock(block: TextBlock): boolean {
+function collectTextOverrideAnchors(doc: DocumentRecord): ReadonlySet<string> {
+  const set = new Set<string>();
+  for (const ov of doc.overrides ?? []) {
+    if (ov.text !== undefined) set.add(ov.anchor);
+  }
+  return set;
+}
+
+function isUserBlock(
+  block: TextBlock,
+  textOverrideAnchors?: ReadonlySet<string>,
+): boolean {
   return (
     block.origin === 'user-edit' ||
     block.roleSource === 'user' ||
-    block.levelSource === 'user'
+    block.levelSource === 'user' ||
+    Boolean(block.anchor && textOverrideAnchors?.has(block.anchor))
   );
 }
 
@@ -86,49 +111,128 @@ function applyAiBlockFields(target: TextBlock, source: TextBlock): TextBlock {
   return next;
 }
 
+/** 合併他分頁未觸及的使用者角色／層級修改（當 incoming 仍為 rule 時保留 stored 的 user 判定） */
+function preserveStoredUserAnnotations(
+  target: TextBlock,
+  stored: TextBlock,
+): TextBlock {
+  let next = applyAiBlockFields(target, stored);
+  if (stored.roleSource === 'user' && target.roleSource !== 'user') {
+    next = {
+      ...next,
+      role: stored.role,
+      skipped: stored.skipped,
+      roleSource: 'user',
+    };
+    delete next.roleConfidence;
+  }
+  if (stored.levelSource === 'user' && target.levelSource !== 'user') {
+    next = { ...next, levelSource: 'user' };
+    if (stored.level !== undefined) next.level = stored.level;
+    else delete next.level;
+    delete next.levelConfidence;
+  }
+  return next;
+}
+
+function mergeSegments(
+  stored: SegmentMeta[] | undefined,
+  incoming: SegmentMeta[] | undefined,
+): SegmentMeta[] | undefined {
+  if (!stored) return incoming;
+  if (!incoming) return stored;
+  const byIndex = new Map<number, SegmentMeta>();
+  for (const seg of stored) byIndex.set(seg.index, seg);
+  for (const seg of incoming) {
+    const prev = byIndex.get(seg.index);
+    if (!prev || (prev.parseStatus !== 'parsed' && seg.parseStatus === 'parsed')) {
+      byIndex.set(seg.index, seg);
+    }
+  }
+  return [...byIndex.values()].sort((a, b) => a.index - b.index);
+}
+
+function unionNumbers(
+  a: number[] | undefined,
+  b: number[] | undefined,
+): number[] | undefined {
+  if (!a?.length && !b?.length) return undefined;
+  return [...new Set([...(a ?? []), ...(b ?? [])])].sort((x, y) => x - y);
+}
+
 function mergeBlocks(
   stored: DocumentRecord,
   incoming: DocumentRecord,
   origin: DocWriteOrigin,
+  options: DocMergeOptions,
 ): TextBlock[] {
   const incomingById = new Map(incoming.blocks.map((b) => [b.id, b]));
   const storedIds = new Set(stored.blocks.map((b) => b.id));
+  const storedTextOverrides = collectTextOverrideAnchors(stored);
   const result: TextBlock[] = [];
 
   if (origin === 'user' || origin === 'import') {
-    // 使用者/匯入意圖為結構權威；逐區塊保留 stored 的 AI 決策
-    // （文字未變且未被使用者改判時），不讓舊基底洗掉背景 AI 成果。
     const storedById = new Map(stored.blocks.map((b) => [b.id, b]));
+    const dirtySet = options.dirtyBlockIds ? new Set(options.dirtyBlockIds) : null;
+    const deletedSet = options.deletedBlockIds ? new Set(options.deletedBlockIds) : null;
     for (const block of incoming.blocks) {
       const prev = storedById.get(block.id);
-      if (!prev || prev.text !== block.text) {
+      if (!prev) {
         result.push(block);
         continue;
       }
-      result.push(applyAiBlockFields(block, prev));
+      // 具明確 dirtyBlockIds 時：未異動區塊保留 stored（保留他分頁文字與角色編輯）
+      if (origin === 'user' && dirtySet && !dirtySet.has(block.id)) {
+        result.push(prev);
+        continue;
+      }
+      if (prev.text !== block.text) {
+        result.push(block);
+        continue;
+      }
+      result.push(
+        origin === 'user'
+          ? preserveStoredUserAnnotations(block, prev)
+          : applyAiBlockFields(block, prev),
+      );
     }
-    // stored 有、incoming 無：使用者刪除/拆分意圖，移除；
-    // 但 origin='user-edit' 且 incoming 完全未含（可能為他分頁新增）
-    // ——incoming 基底舊於 stored 時無法區分「我刪的」與「他新增的」，
-    // 保全優先：保留他分頁新增的使用者區塊，附在原相對位置尾端由
-    // order 重排。匯入覆蓋（import）則以備份為準，不保留。
+    // stored 有、incoming 無：排除本機明確刪除（deletedSet）與匯入覆蓋；
+    // 僅保留他分頁新增的 user-edit 區塊並依原 order 插回相對位置。
     if (origin === 'user') {
+      const preserved: TextBlock[] = [];
       for (const block of stored.blocks) {
-        if (!incomingById.has(block.id) && block.origin === 'user-edit') {
-          result.push(block);
+        if (
+          !incomingById.has(block.id) &&
+          block.origin === 'user-edit' &&
+          !deletedSet?.has(block.id)
+        ) {
+          preserved.push(block);
+        }
+      }
+      if (preserved.length > 0) {
+        for (const block of preserved) {
+          const insertAt = Math.max(0, Math.min(block.order, result.length));
+          result.splice(insertAt, 0, block);
         }
       }
     }
     return result;
   }
 
+  const absorbedSet =
+    origin === 'ai' && options.aiOp === 'merge' && options.absorbedBlockIds
+      ? new Set(options.absorbedBlockIds)
+      : null;
+
   // ai / system：stored 為結構權威。
   for (const block of stored.blocks) {
     const inc = incomingById.get(block.id);
     if (!inc) {
-      // incoming 缺少此區塊：ai 跨頁合併移除（使用者區塊除外保全），
-      // system 續載不刪既有區塊。
-      if (origin === 'ai' && !isUserBlock(block)) continue;
+      // 僅 enrich-merge 明確回報吸收的 blockId（且非使用者區塊）才移除；
+      // 其他 incoming 缺少的區塊（例如分段續載新增段或重解析新塊）一律保留。
+      if (absorbedSet?.has(block.id) && !isUserBlock(block, storedTextOverrides)) {
+        continue;
+      }
       result.push(block);
       continue;
     }
@@ -136,23 +240,26 @@ function mergeBlocks(
       result.push(block);
       continue;
     }
-    // ai：套 AI 決策；文字差異僅在 stored 非使用者區塊時取 incoming
-    // （跨頁合併串接文字），使用者編輯文字永不被 AI 覆蓋。
+    // ai：只套 AI 決策；絕不在 role/hierarchy/pua 時以舊快照覆寫 text/rawText/sourceText。
     let next = applyAiBlockFields(block, inc);
-    if (inc.text !== block.text && !isUserBlock(block)) {
+    if (
+      options.aiOp === 'merge' &&
+      inc.text !== block.text &&
+      !isUserBlock(block, storedTextOverrides)
+    ) {
       next = { ...next, text: inc.text };
       if (inc.rawText !== undefined) next.rawText = inc.rawText;
       else delete next.rawText;
-      // F2：簡體原文隨文字同進退，不留舊原文對應新文字
       if (inc.sourceText !== undefined) next.sourceText = inc.sourceText;
       else delete next.sourceText;
     }
     result.push(next);
   }
-  // incoming 新增區塊：system 為 segment 追加（併入）；ai 不新增
-  // 結構（合併結果區塊 id 沿用既有），出現新 id 視為他方資產併入保全。
-  for (const block of incoming.blocks) {
-    if (!storedIds.has(block.id)) result.push(block);
+  // incoming 新增區塊：僅 system（分段續載）併入新塊；ai 不得把舊快照塊塞回重解析文件
+  if (origin === 'system') {
+    for (const block of incoming.blocks) {
+      if (!storedIds.has(block.id)) result.push(block);
+    }
   }
   return result;
 }
@@ -205,11 +312,26 @@ export function mergeDocuments(
       incoming.userBlockEditCount ?? 0,
     );
     if (!base.userBlockEditCount) delete base.userBlockEditCount;
+    // 聯集 glyphMap（incoming 勝同鍵，不洗掉他分頁或背景 PUA 剛寫入的對映）
+    base.glyphMap = unionRecord(stored.glyphMap, incoming.glyphMap, 'incoming');
+    if (stored.puaAutoPaused && !incoming.puaAutoPaused && !incoming.glyphMap) {
+      base.puaAutoPaused = true;
+    }
+    if (!incoming.puaBannerDismissedKey && stored.puaBannerDismissedKey) {
+      base.puaBannerDismissedKey = stored.puaBannerDismissedKey;
+    }
     // 使用者寫入不洗掉 stored 的暫停旗標（他分頁剛按還原/暫停）
     if (stored.aiAutoPaused && !incoming.aiAutoPaused && incoming.aiCleaned === stored.aiCleaned) {
       // 僅在 incoming 未涉及 AI 狀態時保留；還原意圖（aiCleaned 變化）尊重 incoming
       base.aiAutoPaused = true;
     }
+  }
+
+  // sourceId 權威在 stored（防 clearAllSources 後舊快照將 sourceId 寫回復活）；
+  // 僅明確重傳原始檔（allowSourceIdChange）或 import 時採 incoming。
+  if (!options.allowSourceIdChange && origin !== 'import') {
+    if (stored.sourceId !== undefined) base.sourceId = stored.sourceId;
+    else delete base.sourceId;
   }
 
   // AI 資產聯集/OR（雙向皆不遺失）
@@ -230,12 +352,18 @@ export function mergeDocuments(
   if (!base.glyphMap) delete base.glyphMap;
 
   if (origin === 'system') {
-    // 續載系統欄位取 incoming（segment 進度/原始檔關聯）
-    base.segments = incoming.segments ?? stored.segments;
-    base.sourceId = incoming.sourceId ?? stored.sourceId;
-    base.skippedImagePages = incoming.skippedImagePages ?? stored.skippedImagePages;
-    base.largeImagePages = incoming.largeImagePages ?? stored.largeImagePages;
+    // 續載系統欄位逐段合併（parsed 優先於 pending，不讓舊快照把已載入段退回 pending）
+    base.segments = mergeSegments(stored.segments, incoming.segments);
+    if (!base.segments) delete base.segments;
+    if (options.allowSourceIdChange && incoming.sourceId !== undefined) {
+      base.sourceId = incoming.sourceId;
+    }
+    base.skippedImagePages = unionNumbers(stored.skippedImagePages, incoming.skippedImagePages);
+    base.largeImagePages = unionNumbers(stored.largeImagePages, incoming.largeImagePages);
+    if (!base.skippedImagePages) delete base.skippedImagePages;
+    if (!base.largeImagePages) delete base.largeImagePages;
     base.styleState = incoming.styleState ?? stored.styleState;
+    if (incoming.convertedFromSimplified) base.convertedFromSimplified = true;
   }
   if (origin === 'ai') {
     // AI 分類資產：incoming 分類來源為 ai/fingerprint 時套用，
@@ -259,29 +387,35 @@ export function mergeDocuments(
     incoming.updatedAt > stored.updatedAt ? incoming.updatedAt : stored.updatedAt;
   base.rev = revOf(stored);
 
-  const blocks = mergeBlocks(stored, incoming, origin).map((b, i) => ({
+  let blocks = mergeBlocks(stored, incoming, origin, options).map((b, i) => ({
     ...b,
     order: i,
   }));
-  // sentences 為 blocks 衍生：merge 後區塊與某一側完全一致時保留該側
-  // sentences（不重建洗掉句子位移/分段句序）；兩側皆不一致（真合併）
-  // 才以注入設定重建。
-  const blockSignature = (list: TextBlock[]) =>
-    JSON.stringify(
+  // PUA 背景寫入衝突時，於合併後統一重套合併的 glyphMap（不回滾其他欄位、不覆蓋已使用者改字）
+  if (origin === 'ai' && options.aiOp === 'pua' && !base.puaAutoPaused && base.glyphMap) {
+    blocks = applyGlyphMapToBlocks(blocks, base.glyphMap);
+  }
+  // sentences 為 blocks 衍生：merge 後區塊與類別／語系皆與某一側一致時保留該側
+  // sentences；兩側皆不一致（真合併）才以注入設定重建。
+  const blockSignature = (list: TextBlock[], docRef: DocumentRecord) =>
+    JSON.stringify([
+      docRef.category ?? 'prose',
+      docRef.primaryLang,
       list.map((b) => [
         b.id, b.text, b.role, b.skipped, b.level ?? null,
         b.roleSource ?? null, b.levelSource ?? null, b.origin ?? null,
+        b.numbering?.sig ?? null, b.numbering?.value ?? null,
       ]),
-    );
-  const signature = blockSignature(blocks);
-  if (signature === blockSignature(incoming.blocks)) {
+    ]);
+  const signature = blockSignature(blocks, base);
+  if (signature === blockSignature(incoming.blocks, incoming)) {
     base.blocks = blocks;
     base.sentences = incoming.sentences;
     base.totalEstimatedSeconds = incoming.totalEstimatedSeconds;
     base.totalSentencesCount = incoming.sentences.length;
     return { ...base, rev: revOf(stored) };
   }
-  if (signature === blockSignature(stored.blocks)) {
+  if (signature === blockSignature(stored.blocks, stored)) {
     base.blocks = blocks;
     base.sentences = stored.sentences;
     base.totalEstimatedSeconds = stored.totalEstimatedSeconds;
@@ -298,6 +432,7 @@ export function mergeDocuments(
   // 此處保留 stored 錨點供 deriveSummary resolve。
   return {
     ...rebuilt,
+    totalSentencesCount: rebuilt.sentences.length,
     lastSentenceIndex: stored.lastSentenceIndex,
     ...(stored.progressAnchor ? { progressAnchor: stored.progressAnchor } : {}),
     rev: revOf(stored),

@@ -26,6 +26,22 @@ export function PuaBanner({
   onDismiss,
 }: PuaBannerProps) {
   if (glyphKindCount === 0) return null;
+  const errorText = aiError?.trim() || null;
+  // 有衝突或錯誤時優先顯示，不受已略過 key 或其他狀態分支遮蔽
+  if (errorText) {
+    return (
+      <div className="reader-toolbar-sub">
+        <div className="alert alert-warn pua-banner" role="alert">
+          <span>{errorText}</span>
+          <div className="pua-banner-actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={onOpen}>
+              查看並確認
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   const visible =
     summary.unmapped === 0
       ? dismissedKey !== summary.appliedKey
@@ -98,7 +114,7 @@ export function PuaBanner({
         <div className="alert alert-warn pua-banner" role="status">
           <span>
             偵測到 {summary.unmapped} 種造字未對映（
-            {aiError ?? '畫面保留原字，朗讀時會改以停頓帶過'}
+            {errorText || '畫面保留原字，朗讀時會改以停頓帶過'}
             ）
           </span>
           <div className="pua-banner-actions">

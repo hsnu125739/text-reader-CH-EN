@@ -143,10 +143,14 @@ export function createApp(deps: AppDeps): Hono {
    * 鎖定期間直接 429 且不延長窗口；成功清除計數。
    * 節流 store 故障時 fail-open 只進 log（通行碼本身仍把關，見部署手冊）。
    */
-  const authKey = (c: { req: { header(name: string): string | undefined } }): string =>
-    c.req.header('CF-Connecting-IP')?.trim() ||
-    c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
-    'unknown';
+  const authKey = (c: { req: { header(name: string): string | undefined }; env?: unknown }): string => {
+    const raw =
+      deps.getClientIp?.(c)?.trim() ||
+      c.req.header('CF-Connecting-IP')?.trim() ||
+      c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
+      'unknown';
+    return raw.slice(0, 64);
+  };
 
   app.use('/api/*', async (c, next) => {
     if (c.req.path === '/api/health') return next();

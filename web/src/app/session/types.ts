@@ -44,6 +44,8 @@ export interface SessionAiState {
   notice: { type: 'info' | 'error'; message: string } | null;
   puaBusyDocId: string | null;
   puaError: { docId: string; message: string } | null;
+  /** F3 跨文件對映衝突候選（供 PuaGlyphDialog 顯示衝突候選字） */
+  puaContested?: { docId: string; candidates: Record<string, string[]> } | null;
 }
 
 export interface SessionSegmentState {

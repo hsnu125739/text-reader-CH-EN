@@ -16,7 +16,7 @@ import {
   type BookmarkRecord,
 } from '../app/bookmarks';
 import { deriveProgressAnchor } from '../domain/progress-anchor';
-import { bookmarkStore } from '../adapters/db';
+import { bookmarkStore, subscribeDocChanges } from '../adapters/db';
 import type { ReaderSessionIntents } from '../app/session';
 
 export interface BookmarkStorePort {
@@ -99,6 +99,18 @@ export function useReaderBookmarks(deps: UseReaderBookmarksDeps): ReaderBookmark
     }
   }, []);
 
+  // 跨分頁同步：他分頁變更目前文件書籤時重載（面板開啟中）
+  useEffect(
+    () =>
+      subscribeDocChanges((msg) => {
+        if (msg.type !== 'bookmarks-updated') return;
+        const activeId = depsRef.current.doc.id;
+        if (msg.docId && msg.docId !== activeId) return;
+        if (open) void load(activeId);
+      }),
+    [open, load],
+  );
+
   // 切換文件關閉面板並清空（書籤不跨文件呈現）
   useEffect(() => {
     setOpen(false);
@@ -123,10 +135,14 @@ export function useReaderBookmarks(deps: UseReaderBookmarksDeps): ReaderBookmark
     [doc, bookmarks],
   );
 
+  const savingAnchorRef = useRef<Set<string>>(new Set());
+
   const addAtCurrent = useCallback(() => {
     const d = depsRef.current;
     const anchor = deriveProgressAnchor(d.doc, d.currentSentenceIndex);
     if (!anchor) return;
+    const anchorKey = `${d.doc.id}:${anchor.blockAnchor}:${anchor.sentenceOrdinal}:${anchor.sentenceHash}`;
+    if (savingAnchorRef.current.has(anchorKey)) return;
     if (findBookmarkAtAnchor(bookmarks, anchor)) {
       setNotice('目前句已有書籤。');
       setError(null);
@@ -137,6 +153,7 @@ export function useReaderBookmarks(deps: UseReaderBookmarksDeps): ReaderBookmark
       createdAt: new Date().toISOString(),
     });
     if (!record) return;
+    savingAnchorRef.current.add(anchorKey);
     const store = d.store ?? bookmarkStore;
     void (async () => {
       try {
@@ -147,7 +164,9 @@ export function useReaderBookmarks(deps: UseReaderBookmarksDeps): ReaderBookmark
           return;
         }
         setBookmarks((prev) =>
-          prev.some((b) => b.id === record.id) ? prev : [...prev, record],
+          prev.some((b) => b.id === record.id) || findBookmarkAtAnchor(prev, anchor)
+            ? prev
+            : [...prev, record],
         );
         setNotice('已加書籤於目前句。');
         setError(null);
@@ -155,6 +174,8 @@ export function useReaderBookmarks(deps: UseReaderBookmarksDeps): ReaderBookmark
         if (depsRef.current.doc.id === record.documentId) {
           setError('書籤儲存失敗，請稍後再試。');
         }
+      } finally {
+        savingAnchorRef.current.delete(anchorKey);
       }
     })();
   }, [bookmarks]);

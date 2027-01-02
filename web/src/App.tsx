@@ -12,7 +12,7 @@ import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { reconcileVoiceSettings, SettingsDrawer } from './components/SettingsDrawer';
 import { UnlockView } from './components/UnlockView';
-import { clearRawBufferCache } from './core/staged-loader';
+import { clearRawBufferCache, evictRawBuffer } from './core/staged-loader';
 import {
   audioCacheStore,
   documentStore,
@@ -158,20 +158,15 @@ export function App() {
         }),
         cancel: () => {},
       },
-    presentDocumentOpen: (activate, targetDoc) => {
+    presentDocumentOpen: (activate) => {
+      // 開書捲動定位統一由 ReaderView 的 useInitialReadableScroll 負責（不在此覆寫回 top: 0）
       const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (!reduceMotion && typeof document.startViewTransition === 'function') {
         document.startViewTransition(() => {
           flushSync(activate);
-          if (targetDoc.lastSentenceIndex === 0) {
-            window.scrollTo({ top: 0, behavior: 'instant' });
-          }
         });
       } else {
         activate();
-        if (targetDoc.lastSentenceIndex === 0) {
-          requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'instant' }));
-        }
       }
     },
   });
@@ -180,18 +175,31 @@ export function App() {
     sessionRef.current = session;
   }, [session]);
 
-  // O3 跨分頁同步：他分頁 doc-updated/deleted 廣播→重載書架摘要，
-  // 目前文件由 session 重載/提示（編輯中延後套用，不丟草稿）。
+  // O3 / 已裁決 #6 跨分頁同步：文件、設定、詞典、範本變更即時同步，
+  // listSummaries 以單調序號防亂序覆寫。
+  const summariesSeqRef = useRef(0);
   useEffect(
     () =>
       subscribeDocChanges((message) => {
-        void documentStore
-          .listSummaries()
-          .then(setDocs)
-          .catch(() => undefined);
-        void sessionRef.current?.handleExternalDocChange(message);
+        if (message.type === 'doc-updated' || message.type === 'doc-deleted') {
+          const seq = ++summariesSeqRef.current;
+          void documentStore
+            .listSummaries()
+            .then((list) => {
+              if (summariesSeqRef.current === seq) setDocs(list);
+            })
+            .catch(() => undefined);
+          void sessionRef.current?.handleExternalDocChange(message);
+          if (message.type === 'doc-deleted') void refreshCacheStats();
+        } else if (message.type === 'settings-updated') {
+          void settingsStore.get().then(hydrateSettings).catch(() => undefined);
+        } else if (message.type === 'lexicon-updated') {
+          void lexiconStore.list().then(setLexicon).catch(() => undefined);
+        } else if (message.type === 'templates-updated') {
+          void templateStore.list().then(setTemplates).catch(() => undefined);
+        }
       }),
-    [setDocs],
+    [setDocs, hydrateSettings, setLexicon, setTemplates, refreshCacheStats],
   );
 
   // S4 背景任務組裝：enrichment／PUA／segment 續載共用同一 runner
@@ -203,11 +211,17 @@ export function App() {
         getActiveDoc: () => session.getActiveDoc(),
         getSettings: () => settingsRef.current,
         getPlayerIndex: () => session.getPlayerIndex(),
-        commitDoc: (doc) => session.commitDocument(doc, { persist: true, origin: 'ai' }),
+        commitDoc: (doc, meta) =>
+          session.commitDocument(doc, {
+            persist: true,
+            origin: 'ai',
+            updateOptions: meta,
+          }),
         onAiBusyChange: session.setAiBusy,
         onAiNotice: session.setAiNotice,
         onPuaBusyChange: session.setPuaBusyDocId,
         onPuaError: session.setPuaError,
+        onPuaContested: session.setPuaContested,
         // F3 PUA 對映表：查表命中零 API 還原、Vision 結果寫回
         glyphMapTable: glyphMapStore,
         refreshQuota: () => void refreshQuota(),
@@ -218,11 +232,13 @@ export function App() {
       {
         getActiveDoc: () => session.getActiveDoc(),
         getSettings: () => settingsRef.current,
-        saveDoc: (doc) => session.saveDocument(doc, 'system'),
+        saveDoc: (doc, opts) =>
+          session.saveDocument(doc, { origin: 'system', ...opts }),
         commitDoc: (doc) => void session.commitDocument(doc),
         onBusyChange: session.setChunkBusy,
         onMissingSource: session.setMissingSourceDocId,
         onError: session.setChunkError,
+        onNotice: setAppNotice,
         onSegmentLoaded: (fromBlockIndex) =>
           enrichment.triggerAi({ trigger: 'segment-loaded', fromBlockIndex }),
       },
@@ -233,6 +249,7 @@ export function App() {
   useEffect(() => {
     orchestratorsRef.current = { runner: backgroundRunner, enrichment, segmentLoader };
   }, [backgroundRunner, enrichment, segmentLoader]);
+  useEffect(() => () => { backgroundRunner.cancelAll(); }, [backgroundRunner]);
 
   // S5 播放狀態下放 usePlayer；進度落盤意圖轉入 session
   const player = usePlayer({
@@ -484,8 +501,16 @@ export function App() {
       onProgress,
       signal,
     });
-    if (signal.aborted) throw new DOMException('匯入已取消', 'AbortError');
-    return handleImportComplete(doc, rawSource);
+    if (signal.aborted) {
+      evictRawBuffer(doc.id);
+      throw new DOMException('匯入已取消', 'AbortError');
+    }
+    try {
+      return await handleImportComplete(doc, rawSource);
+    } catch (err) {
+      evictRawBuffer(doc.id);
+      throw err;
+    }
   };
 
   /** S8 書架匯出（C-163）：快照讀取＋序列化，下載由 LibraryTransfer 組件執行 */

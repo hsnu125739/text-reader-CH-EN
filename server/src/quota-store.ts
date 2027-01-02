@@ -25,6 +25,7 @@ export const AUTH_FAILURE_LIMIT = 10;
 export const AUTH_FAILURE_WINDOW_MS = 10 * 60 * 1000;
 const MAX_ANOMALIES_KEPT = 20;
 const MAX_ANOMALIES_REPORTED = 5;
+const MAX_AUTH_FAILURE_KEYS = 1000;
 
 export interface AuthThrottleState {
   locked: boolean;
@@ -66,8 +67,12 @@ export interface QuotaStore {
   recordAnomaly(anomaly: QuotaAnomaly): Promise<void>;
 }
 
-const taipeiMonthFmt = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'Asia/Taipei',
+/**
+ * 月度 TTS 配額鍵（已裁決 #5）：對齊 GCP 帳單重設時區 America/Los_Angeles，
+ * 避免月初 16 小時時差造成超用付費。
+ */
+const billingMonthFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
   year: 'numeric',
   month: '2-digit',
 });
@@ -87,8 +92,8 @@ function partsMap(fmt: Intl.DateTimeFormat, date: Date): Record<string, string> 
   return map;
 }
 
-export function getTaipeiMonthKey(now: Date = new Date()): string {
-  const p = partsMap(taipeiMonthFmt, now);
+export function getBillingMonthKey(now: Date = new Date()): string {
+  const p = partsMap(billingMonthFmt, now);
   return `${p.year}-${p.month}`;
 }
 
@@ -165,7 +170,7 @@ export class MemoryQuotaStore implements QuotaStore {
 
   getStatus(now: Date = new Date()): Promise<QuotaStatus> {
     return this.withLock(async () => {
-      const monthKey = getTaipeiMonthKey(now);
+      const monthKey = getBillingMonthKey(now);
       const dateKey = getTaipeiDateKey(now);
       const monthUsage = this.data.months[monthKey] ?? {};
 
@@ -199,8 +204,9 @@ export class MemoryQuotaStore implements QuotaStore {
 
   consumeOrReject(tier: VoiceTier, chars: number, now: Date = new Date()): Promise<ConsumeResult> {
     return this.withLock(async () => {
-      const monthKey = getTaipeiMonthKey(now);
-      const monthUsage = this.data.months[monthKey] ?? {};
+      const monthKey = getBillingMonthKey(now);
+      const prevMonthUsage = this.data.months[monthKey];
+      const monthUsage = prevMonthUsage ?? {};
       const usedChars = monthUsage[tier] ?? 0;
       const hardLimitChars = this.limits[tier];
 
@@ -210,27 +216,45 @@ export class MemoryQuotaStore implements QuotaStore {
 
       const nextUsed = usedChars + chars;
       this.data.months[monthKey] = { ...monthUsage, [tier]: nextUsed };
-      await this.persist();
+      try {
+        await this.persist();
+      } catch (err) {
+        if (prevMonthUsage === undefined) delete this.data.months[monthKey];
+        else this.data.months[monthKey] = prevMonthUsage;
+        throw err;
+      }
       return { ok: true, monthKey, remainingChars: hardLimitChars - nextUsed };
     });
   }
 
   refund(monthKey: string, tier: VoiceTier, chars: number): Promise<void> {
     return this.withLock(async () => {
-      const monthUsage = this.data.months[monthKey];
-      if (!monthUsage) return;
-      const nextUsed = Math.max(0, (monthUsage[tier] ?? 0) - chars);
-      this.data.months[monthKey] = { ...monthUsage, [tier]: nextUsed };
-      await this.persist();
+      const prevMonthUsage = this.data.months[monthKey];
+      if (!prevMonthUsage) return;
+      const nextUsed = Math.max(0, (prevMonthUsage[tier] ?? 0) - chars);
+      this.data.months[monthKey] = { ...prevMonthUsage, [tier]: nextUsed };
+      try {
+        await this.persist();
+      } catch (err) {
+        this.data.months[monthKey] = prevMonthUsage;
+        throw err;
+      }
     });
   }
 
   incrementAiRequests(now: Date = new Date()): Promise<number> {
     return this.withLock(async () => {
       const dateKey = getTaipeiDateKey(now);
-      const nextCount = (this.data.aiDaily[dateKey] ?? 0) + 1;
+      const prev = this.data.aiDaily[dateKey];
+      const nextCount = (prev ?? 0) + 1;
       this.data.aiDaily[dateKey] = nextCount;
-      await this.persist();
+      try {
+        await this.persist();
+      } catch (err) {
+        if (prev === undefined) delete this.data.aiDaily[dateKey];
+        else this.data.aiDaily[dateKey] = prev;
+        throw err;
+      }
       return nextCount;
     });
   }
@@ -243,6 +267,7 @@ export class MemoryQuotaStore implements QuotaStore {
   recordAuthFailure(key: string, now: Date = new Date()): Promise<AuthThrottleState> {
     return this.withLock(async () => {
       const nowMs = now.getTime();
+      const prevFailures = { ...this.data.authFailures };
       // 順手清過期窗口，避免失敗鍵無界累積
       for (const [k, v] of Object.entries(this.data.authFailures)) {
         if (nowMs - v.windowStartMs >= AUTH_FAILURE_WINDOW_MS) delete this.data.authFailures[k];
@@ -253,7 +278,19 @@ export class MemoryQuotaStore implements QuotaStore {
           ? { count: 1, windowStartMs: nowMs }
           : { count: prev.count + 1, windowStartMs: prev.windowStartMs };
       this.data.authFailures[key] = next;
-      await this.persist();
+      const keys = Object.keys(this.data.authFailures);
+      if (keys.length > MAX_AUTH_FAILURE_KEYS) {
+        keys.sort((a, b) => this.data.authFailures[a].windowStartMs - this.data.authFailures[b].windowStartMs);
+        for (const k of keys.slice(0, keys.length - MAX_AUTH_FAILURE_KEYS)) {
+          if (k !== key) delete this.data.authFailures[k];
+        }
+      }
+      try {
+        await this.persist();
+      } catch (err) {
+        this.data.authFailures = prevFailures;
+        throw err;
+      }
       return authThrottleState(next, nowMs);
     });
   }
@@ -261,15 +298,27 @@ export class MemoryQuotaStore implements QuotaStore {
   clearAuthFailures(key: string): Promise<void> {
     return this.withLock(async () => {
       if (!(key in this.data.authFailures)) return;
+      const prev = this.data.authFailures[key];
       delete this.data.authFailures[key];
-      await this.persist();
+      try {
+        await this.persist();
+      } catch (err) {
+        this.data.authFailures[key] = prev;
+        throw err;
+      }
     });
   }
 
   recordAnomaly(anomaly: QuotaAnomaly): Promise<void> {
     return this.withLock(async () => {
-      this.data.anomalies = [...this.data.anomalies, anomaly].slice(-MAX_ANOMALIES_KEPT);
-      await this.persist();
+      const prev = this.data.anomalies;
+      this.data.anomalies = [...prev, anomaly].slice(-MAX_ANOMALIES_KEPT);
+      try {
+        await this.persist();
+      } catch (err) {
+        this.data.anomalies = prev;
+        throw err;
+      }
     });
   }
 }

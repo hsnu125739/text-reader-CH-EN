@@ -54,32 +54,84 @@ function isBlockedIpv4(ip: string): boolean {
   );
 }
 
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+function parseIpv6(raw: string): Uint16Array | null {
+  const stripped = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  if (!stripped.includes(':')) return null;
+
+  let working = stripped;
+  const lastColon = working.lastIndexOf(':');
+  const tail = working.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const octets = parseIpv4Octets(tail);
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dblIdx = working.indexOf('::');
+  if (dblIdx !== -1 && working.indexOf('::', dblIdx + 2) !== -1) return null;
+
+  let left: string[];
+  let right: string[];
+  if (dblIdx === -1) {
+    left = working.split(':');
+    right = [];
+    if (left.length !== 8) return null;
+  } else {
+    const leftRaw = working.slice(0, dblIdx);
+    const rightRaw = working.slice(dblIdx + 2);
+    left = leftRaw ? leftRaw.split(':') : [];
+    right = rightRaw ? rightRaw.split(':') : [];
+    if (left.length + right.length >= 8) return null;
+  }
+
+  const out = new Uint16Array(8);
+  for (let i = 0; i < left.length; i++) {
+    if (!/^[0-9a-f]{1,4}$/.test(left[i])) return null;
+    out[i] = parseInt(left[i], 16);
+  }
+  const rightStart = 8 - right.length;
+  for (let i = 0; i < right.length; i++) {
+    if (!/^[0-9a-f]{1,4}$/.test(right[i])) return null;
+    out[rightStart + i] = parseInt(right[i], 16);
+  }
+  return out;
+}
+
 function isBlockedIpv6(raw: string): boolean {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!ip.includes(':')) return false;
-  if (ip === '::' || ip === '::1') return true;
-  if (/^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(ip)) return true;
+  const h = parseIpv6(raw);
+  if (!h) return false;
+  const zeroPrefix = (count: number): boolean => {
+    for (let i = 0; i < count; i++) if (h[i] !== 0) return false;
+    return true;
+  };
+  const embeddedIpv4 = (hiIdx: number, loIdx: number): string =>
+    `${h[hiIdx] >> 8}.${h[hiIdx] & 0xff}.${h[loIdx] >> 8}.${h[loIdx] & 0xff}`;
 
-  // IPv4-mapped IPv6: ::ffff:127.0.0.1 or normalized ::ffff:7f00:1
-  const mappedDotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (mappedDotted) return isBlockedIpv4(mappedDotted[1]);
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16);
-    const lo = parseInt(mappedHex[2], 16);
-    return isBlockedIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  if (zeroPrefix(6)) return true; // ::/96（含 ::、::1、已棄用 IPv4-compatible）
+  if (zeroPrefix(5) && h[5] === 0xffff) return isBlockedIpv4(embeddedIpv4(6, 7)); // ::ffff:0:0/96
+  if (zeroPrefix(4) && h[4] === 0xffff && h[5] === 0) return isBlockedIpv4(embeddedIpv4(6, 7)); // ::ffff:0:0:0/96
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return true; // 64:ff9b::/96 NAT64 well-known
   }
-
-  if (ip.startsWith('64:ff9b:')) return true; // NAT64 well-known＋local-use prefix
-  if (ip.startsWith('2001:db8:') || ip === '2001:db8::') return true; // documentation
-  const firstHextet = ip.split(':')[0];
-  if (firstHextet.length > 0 && /^[0-9a-f]{1,4}$/.test(firstHextet)) {
-    const val = parseInt(firstHextet, 16);
-    if ((val & 0xfe00) === 0xfc00) return true; // fc00::/7
-    if ((val & 0xffc0) === 0xfe80) return true; // fe80::/10
-    if ((val & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local（已棄用）
-    if ((val & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-  }
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true; // 64:ff9b:1::/48 NAT64 local-use
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // 100::/64 discard
+  if (h[0] === 0x2001 && h[1] === 0x0000) return true; // 2001::/32 Teredo
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+  if (h[0] === 0x2002) return isBlockedIpv4(embeddedIpv4(1, 2)); // 2002::/16 6to4
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+  if ((h[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
 
@@ -88,6 +140,9 @@ export function isBlockedHostOrIp(host: string): boolean {
   if (
     h === 'localhost' ||
     h.endsWith('.localhost') ||
+    h.endsWith('.local') ||
+    h === 'home.arpa' ||
+    h.endsWith('.home.arpa') ||
     h === 'metadata.google.internal' ||
     h === 'metadata.goog' ||
     h.endsWith('.internal')
@@ -129,6 +184,9 @@ export async function assertSafeUrl(url: URL, resolveHostname?: HostResolver): P
     } catch {
       throw new HttpError(502, 'URL_FETCH_FAILED', `無法解析目標網域（${host}），請確認網址是否正確。`);
     }
+    if (addrs.length === 0) {
+      throw new HttpError(502, 'URL_FETCH_FAILED', `無法解析目標網域（${host}），請確認網址是否正確。`);
+    }
     if (addrs.some((addr) => isBlockedHostOrIp(addr))) {
       throw new HttpError(403, 'URL_BLOCKED', '目標網域解析至受阻擋的內網位址。');
     }
@@ -142,10 +200,11 @@ export function normalizeTargetUrl(rawUrl: string): { url: URL; sourceFormat: 'g
   } catch {
     throw new HttpError(400, 'INVALID_INPUT', '網址格式無效。');
   }
-  // O1：gdoc 正規化會重組 URL，先在原始 URL 驗 userinfo/port，避免被洗掉
-  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-    assertNoUserinfoOrBadPort(parsed);
+  // O1：協定與 userinfo/port 皆先於 gdoc 正規化驗證，避免非 http(s) 或異常欄位被洗掉
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new HttpError(400, 'URL_BLOCKED', '僅允許 http:// 或 https:// 協定。');
   }
+  assertNoUserinfoOrBadPort(parsed);
   if (parsed.hostname === 'docs.google.com') {
     const match = /^\/document\/d\/([a-zA-Z0-9_-]+)/.exec(parsed.pathname);
     if (match) {
@@ -292,7 +351,17 @@ export async function fetchPublicUrl(
         );
       }
 
-      const bytes = await readBodyWithLimit(res, maxBytes);
+      let bytes: Uint8Array;
+      try {
+        bytes = await readBodyWithLimit(res, maxBytes);
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        if (controller.signal.aborted) {
+          throw new HttpError(502, 'URL_FETCH_FAILED', '抓取網頁逾時（超過 10 秒）。');
+        }
+        console.error('[fetch-url.body]', err instanceof Error ? err.message : String(err));
+        throw new HttpError(502, 'URL_FETCH_FAILED', '讀取網頁回應失敗，請稍後重試。');
+      }
       return {
         finalUrl: currentUrl.toString(),
         sourceFormat,

@@ -119,6 +119,15 @@ function getDb(): Promise<IDBPDatabase<ReaderDB>> {
           db.createObjectStore('glyphMap', { keyPath: 'key' });
         }
       },
+      blocking(_currentVersion, _blockedVersion, event) {
+        // 他分頁欲升版時主動讓出舊連線，避免多頁籤升版永久卡在 loading
+        (event.target as IDBDatabase | null)?.close();
+        dbPromise = null;
+      },
+      terminated() {
+        // 瀏覽器異常回收連線後清空快取，下次存取可自動重連
+        dbPromise = null;
+      },
     }).catch((err: unknown) => {
       dbPromise = null;
       throw new StorageError(
@@ -218,6 +227,11 @@ export interface UpdateDocumentOptions extends DocMergeOptions {
    * rev 仍單調遞增（max(現行, incoming)+1）。進度亦以 incoming 為準。
    */
   force?: boolean;
+  /**
+   * 意圖性結構替換（full 重新分析／還原規則／還原快照）：跳過 merge、
+   * 接受 incoming 結構與清除資產，但仍保留摘要層現行進度。
+   */
+  replaceDocument?: boolean;
 }
 
 export type UpdateDocumentResult =
@@ -254,7 +268,7 @@ export async function updateDocument(
       const origin = options.origin ?? 'user';
       let merged = false;
       let next: FullDocument;
-      if (!stored || options.force) {
+      if (!stored || options.force || options.replaceDocument) {
         next = { ...doc };
       } else if (expectedRev === storedRev) {
         next = { ...doc };
@@ -462,24 +476,27 @@ export async function listTemplates(): Promise<TemplateFingerprintRecord[]> {
 }
 
 export async function saveTemplate(record: TemplateFingerprintRecord): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     await db.put('templates', record);
   });
+  broadcastDocChange({ type: 'templates-updated' });
 }
 
 export async function deleteTemplate(id: string): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     await db.delete('templates', id);
   });
+  broadcastDocChange({ type: 'templates-updated' });
 }
 
 export async function clearTemplates(): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     await db.clear('templates');
   });
+  broadcastDocChange({ type: 'templates-updated' });
 }
 
 export async function listLexicon(): Promise<LexiconEntry[]> {
@@ -491,24 +508,27 @@ export async function listLexicon(): Promise<LexiconEntry[]> {
 }
 
 export async function saveLexiconEntry(entry: LexiconEntry): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     await db.put('lexicon', entry);
   });
+  broadcastDocChange({ type: 'lexicon-updated' });
 }
 
 export async function deleteLexiconEntry(id: string): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     await db.delete('lexicon', id);
   });
+  broadcastDocChange({ type: 'lexicon-updated' });
 }
 
 export async function clearLexicon(): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     await db.clear('lexicon');
   });
+  broadcastDocChange({ type: 'lexicon-updated' });
 }
 
 // ── 音訊快取 audioCache（cursor metadata LRU） ──────────────────────────────
@@ -516,17 +536,17 @@ export async function clearLexicon(): Promise<void> {
 export async function getAudio(key: string): Promise<AudioCacheEntry | undefined> {
   return guard(async () => {
     const db = await getDb();
-    const tx = db.transaction('audioCache', 'readwrite');
-    const raw = await tx.store.get(key);
-    if (!raw) {
-      await tx.done;
-      return undefined;
-    }
+    const raw = await db.get('audioCache', key);
+    if (!raw) return undefined;
     const entry = validateAudioEntry(raw);
-    entry.lastAccessedAt = Date.now();
-    await tx.store.put(entry);
-    await tx.done;
-    return entry;
+    const updated: AudioCacheEntry = { ...entry, lastAccessedAt: Date.now() };
+    // LRU 觸碰走 best-effort：磁碟滿或交易競爭時仍回傳已讀到的快取音訊
+    try {
+      await db.put('audioCache', updated);
+      return updated;
+    } catch {
+      return entry;
+    }
   });
 }
 
@@ -552,25 +572,31 @@ export async function putAudio(entry: AudioCacheEntry, limitBytes: number): Prom
     const db = await getDb();
     const tx = db.transaction(['audioCache', 'tombstones'], 'readwrite');
     return withTx(tx, async () => {
-    const tombstone = await tx.objectStore('tombstones').get(entry.documentId);
-    if (tombstone) return false;
-    const store = tx.objectStore('audioCache');
-    await store.put(entry);
+      const tombstone = await tx.objectStore('tombstones').get(entry.documentId);
+      if (tombstone) return false;
+      const store = tx.objectStore('audioCache');
 
-    const metas: Array<{ key: string; byteLength: number }> = [];
-    let cursor = await store.index('by-lastAccessedAt').openKeyCursor();
-    while (cursor) {
-      metas.push({ key: cursor.primaryKey, byteLength: cursor.key[1] });
-      cursor = await cursor.continue();
-    }
-    let totalBytes = metas.reduce((sum, item) => sum + item.byteLength, 0);
-    for (const item of metas) {
-      if (totalBytes <= limitBytes) break;
-      if (item.key === entry.key && metas.length > 1) continue;
-      await store.delete(item.key);
-      totalBytes -= item.byteLength;
-    }
-    return true;
+      // 先騰出空間再寫入，避免寫入瞬間超過儲存配額上限
+      const metas: Array<{ key: string; byteLength: number }> = [];
+      let cursor = await store.index('by-lastAccessedAt').openKeyCursor();
+      while (cursor) {
+        if (cursor.primaryKey !== entry.key) {
+          metas.push({ key: cursor.primaryKey, byteLength: cursor.key[1] });
+        }
+        cursor = await cursor.continue();
+      }
+      let totalBytes = metas.reduce((sum, item) => sum + item.byteLength, 0) + entry.byteLength;
+      for (const item of metas) {
+        if (totalBytes <= limitBytes) break;
+        await store.delete(item.key);
+        totalBytes -= item.byteLength;
+      }
+      if (limitBytes <= 0 || (entry.byteLength > limitBytes && metas.length === 0)) {
+        // 單筆即超限時不寫入死撐配額
+        if (entry.byteLength > limitBytes) return true;
+      }
+      await store.put(entry);
+      return true;
     });
   });
 }
@@ -629,7 +655,7 @@ export async function listBookmarks(documentId: string): Promise<BookmarkRecord[
 
 /** 已刪除文件不接受書籤寫入（回傳 false，不復活；比照背景寫入紀律 C-166） */
 export async function saveBookmark(record: BookmarkRecord): Promise<boolean> {
-  return guard(async () => {
+  const saved = await guard(async () => {
     const db = await getDb();
     const tx = db.transaction(['bookmarks', 'tombstones'], 'readwrite');
     return withTx(tx, async () => {
@@ -639,12 +665,23 @@ export async function saveBookmark(record: BookmarkRecord): Promise<boolean> {
       return true;
     });
   });
+  if (saved) broadcastDocChange({ type: 'bookmarks-updated', docId: record.documentId });
+  return saved;
 }
 
 export async function deleteBookmark(id: string): Promise<void> {
-  return guard(async () => {
+  const deletedDocId = await guard(async () => {
     const db = await getDb();
-    await db.delete('bookmarks', id);
+    const tx = db.transaction('bookmarks', 'readwrite');
+    return withTx(tx, async () => {
+      const existing = await tx.store.get(id);
+      await tx.store.delete(id);
+      return existing ? validateBookmark(existing).documentId : undefined;
+    });
+  });
+  broadcastDocChange({
+    type: 'bookmarks-updated',
+    ...(deletedDocId ? { docId: deletedDocId } : {}),
   });
 }
 
@@ -656,9 +693,36 @@ interface GlyphMapStoreLike {
   put: (entry: GlyphMapEntry) => Promise<unknown>;
 }
 
+function sameGlyphMapEntries(
+  raw: readonly GlyphMapEntry[],
+  merged: readonly GlyphMapEntry[],
+): boolean {
+  if (raw.length !== merged.length) return false;
+  const byKey = new Map(raw.map((e) => [e.key, e]));
+  if (byKey.size !== raw.length) return false;
+  for (const m of merged) {
+    const r = byKey.get(m.key);
+    if (
+      !r ||
+      r.fontName !== m.fontName ||
+      r.codePoint !== m.codePoint ||
+      r.value !== m.value ||
+      r.confidence !== m.confidence ||
+      r.source !== m.source ||
+      r.updatedAt !== m.updatedAt ||
+      r.contested?.value !== m.contested?.value ||
+      r.contested?.confidence !== m.contested?.confidence ||
+      r.contested?.source !== m.contested?.source
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * 舊鍵遷移（EUDC 家族合併）：store 內 tte 生成名鍵 canonical 化為 eudc、
- * 同碼點多鍵經衝突裁決合一、降級清單條目移除；有變更才落盤重寫。
+ * 同碼點多鍵經衝突裁決合一、降級清單條目移除；有實質欄位變更才落盤重寫。
  * 回傳遷移後全部條目。呼叫端須在 readwrite 交易內。
  */
 async function migrateGlyphMapStore(
@@ -666,19 +730,22 @@ async function migrateGlyphMapStore(
 ): Promise<GlyphMapEntry[]> {
   const raw = (await store.getAll()).map((item) => validateGlyphMapEntry(item));
   const merged = mergeGlyphMapEntries(raw);
-  const sortByKey = (list: GlyphMapEntry[]) =>
-    [...list].sort((a, b) => a.key.localeCompare(b.key));
-  if (JSON.stringify(sortByKey(raw)) !== JSON.stringify(merged)) {
+  if (!sameGlyphMapEntries(raw, merged)) {
     for (const entry of raw) await store.delete(entry.key);
     for (const entry of merged) await store.put(entry);
   }
   return merged;
 }
 
-/** 全部對映紀錄（表通常小；查表規劃在 core/glyph-map 純函數）。讀取時順帶舊鍵遷移落盤。 */
+/** 全部對映紀錄：先 readonly 讀取，僅在真需舊鍵遷移時才開 readwrite 寫回。 */
 export async function listGlyphMapEntries(): Promise<GlyphMapEntry[]> {
   return guard(async () => {
     const db = await getDb();
+    const raw = (await db.getAll('glyphMap')).map((item) =>
+      validateGlyphMapEntry(item),
+    );
+    const merged = mergeGlyphMapEntries(raw);
+    if (sameGlyphMapEntries(raw, merged)) return merged;
     const tx = db.transaction('glyphMap', 'readwrite');
     return withTx(tx, () => migrateGlyphMapStore(tx.store));
   });
@@ -699,18 +766,18 @@ export interface GlyphMapUpsertResult {
 export async function upsertGlyphMapEntries(
   entries: readonly GlyphMapEntry[],
 ): Promise<GlyphMapUpsertResult[]> {
-  return guard(async () => {
+  const results = await guard(async () => {
     const db = await getDb();
     const tx = db.transaction('glyphMap', 'readwrite');
     return withTx(tx, async () => {
       const current = new Map(
         (await migrateGlyphMapStore(tx.store)).map((e) => [e.key, e]),
       );
-      const results: GlyphMapUpsertResult[] = [];
+      const out: GlyphMapUpsertResult[] = [];
       for (const rawIncoming of entries) {
         const incoming = canonicalizeGlyphMapEntry(rawIncoming);
         if (!incoming) {
-          results.push({
+          out.push({
             key: rawIncoming.key,
             outcome: 'kept',
             entry: rawIncoming,
@@ -729,11 +796,22 @@ export async function upsertGlyphMapEntries(
           await tx.store.put(entry);
           current.set(entry.key, entry);
         }
-        results.push({ key: incoming.key, outcome, entry });
+        out.push({ key: incoming.key, outcome, entry });
       }
-      return results;
+      return out;
     });
   });
+  if (
+    results.some(
+      (r) =>
+        r.outcome === 'inserted' ||
+        r.outcome === 'replaced' ||
+        r.outcome === 'contested',
+    )
+  ) {
+    broadcastDocChange({ type: 'glyphmap-updated' });
+  }
+  return results;
 }
 
 // ── 設定 settings（只補缺省，Q-19） ─────────────────────────────────────────
@@ -743,19 +821,28 @@ export async function getSettings(): Promise<UserSettings> {
     const db = await getDb();
     const raw = await db.get('settings', 'user');
     const filled = fillSettingsDefaults(raw ? validateSettings(raw) : undefined);
-    // 補齊後與已存形狀不同（缺欄位或版號舊）才寫回；已存值永不覆蓋
+    // 補齊後與已存形狀不同（缺欄位或版號舊）才開單交易重讀寫回，避免覆蓋並發 saveSettings
     if (raw && JSON.stringify(raw) !== JSON.stringify(filled)) {
-      await db.put('settings', filled, 'user');
+      const tx = db.transaction('settings', 'readwrite');
+      return withTx(tx, async () => {
+        const latest = await tx.store.get('user');
+        const next = fillSettingsDefaults(latest ? validateSettings(latest) : undefined);
+        if (latest && JSON.stringify(latest) !== JSON.stringify(next)) {
+          await tx.store.put(next, 'user');
+        }
+        return next;
+      });
     }
     return filled;
   });
 }
 
 export async function saveSettings(settings: UserSettings): Promise<void> {
-  return guard(async () => {
+  await guard(async () => {
     const db = await getDb();
     await db.put('settings', settings, 'user');
   });
+  broadcastDocChange({ type: 'settings-updated' });
 }
 
 // ── S8 書架匯出/匯入（C-163/C-164）────────────────────────────────────────
@@ -998,6 +1085,7 @@ export async function importLibraryData(
         const { entry, outcome } = resolveGlyphMapUpsert(
           currentGlyphs.get(incoming.key),
           incoming,
+          'merge',
         );
         if (outcome === 'inserted' || outcome === 'replaced') {
           await glyphStore.put(entry);
@@ -1038,6 +1126,15 @@ export async function importLibraryData(
   });
   for (const doc of result.documents) {
     broadcastDocChange({ type: 'doc-updated', docId: doc.id, rev: revOf(doc) });
+  }
+  if (input.settings) broadcastDocChange({ type: 'settings-updated' });
+  if (input.lexicon.length > 0) broadcastDocChange({ type: 'lexicon-updated' });
+  if (input.templates.length > 0) broadcastDocChange({ type: 'templates-updated' });
+  if (input.bookmarks !== null && result.documents.length > 0) {
+    broadcastDocChange({ type: 'bookmarks-updated' });
+  }
+  if (result.glyphMapWrittenCount > 0 || result.glyphMapContestedCount > 0) {
+    broadcastDocChange({ type: 'glyphmap-updated' });
   }
   return result;
 }

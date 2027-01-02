@@ -8,7 +8,21 @@
 
 export type DocChangeMessage =
   | { type: 'doc-updated'; docId: string; rev: number; originTabId: string }
-  | { type: 'doc-deleted'; docId: string; originTabId: string };
+  | { type: 'doc-deleted'; docId: string; originTabId: string }
+  | { type: 'settings-updated'; originTabId: string }
+  | { type: 'bookmarks-updated'; docId?: string; originTabId: string }
+  | { type: 'lexicon-updated'; originTabId: string }
+  | { type: 'templates-updated'; originTabId: string }
+  | { type: 'glyphmap-updated'; originTabId: string };
+
+export type DocChangePayload =
+  | { type: 'doc-updated'; docId: string; rev: number }
+  | { type: 'doc-deleted'; docId: string }
+  | { type: 'settings-updated' }
+  | { type: 'bookmarks-updated'; docId?: string }
+  | { type: 'lexicon-updated' }
+  | { type: 'templates-updated' }
+  | { type: 'glyphmap-updated' };
 
 export const DOC_CHANGE_CHANNEL = 'text-reader-doc-changes';
 
@@ -38,26 +52,36 @@ function openChannel(): ChannelLike | null {
 
 let publishChannel: ChannelLike | null | undefined;
 
-export function broadcastDocChange(
-  message:
-    | { type: 'doc-updated'; docId: string; rev: number }
-    | { type: 'doc-deleted'; docId: string },
-): void {
+export function broadcastDocChange(message: DocChangePayload): void {
   if (publishChannel === undefined) publishChannel = openChannel();
   if (!publishChannel) return;
   try {
     publishChannel.postMessage({ ...message, originTabId: TAB_ID });
   } catch {
-    // 廣播失敗不影響已落盤寫入（CAS 仍守一致性）
+    // 頻道異常或已關閉：重設快取以便下次重連，不影響已落盤寫入
+    publishChannel = undefined;
   }
 }
 
 function isDocChangeMessage(value: unknown): value is DocChangeMessage {
   if (typeof value !== 'object' || value === null) return false;
   const rec = value as Record<string, unknown>;
-  if (typeof rec.docId !== 'string' || typeof rec.originTabId !== 'string') return false;
-  if (rec.type === 'doc-deleted') return true;
-  return rec.type === 'doc-updated' && typeof rec.rev === 'number';
+  if (typeof rec.originTabId !== 'string') return false;
+  switch (rec.type) {
+    case 'doc-updated':
+      return typeof rec.docId === 'string' && typeof rec.rev === 'number';
+    case 'doc-deleted':
+      return typeof rec.docId === 'string';
+    case 'bookmarks-updated':
+      return rec.docId === undefined || typeof rec.docId === 'string';
+    case 'settings-updated':
+    case 'lexicon-updated':
+    case 'templates-updated':
+    case 'glyphmap-updated':
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**

@@ -7,8 +7,8 @@ import {
 import {
   AUTH_FAILURE_WINDOW_MS,
   authThrottleState,
+  getBillingMonthKey,
   getTaipeiDateKey,
-  getTaipeiMonthKey,
   resolveHardLimits,
   type AuthThrottleState,
   type ConsumeResult,
@@ -41,7 +41,7 @@ export class D1QuotaStore implements QuotaStore {
   }
 
   async getStatus(now: Date = new Date()): Promise<QuotaStatus> {
-    const monthKey = getTaipeiMonthKey(now);
+    const monthKey = getBillingMonthKey(now);
     const dateKey = getTaipeiDateKey(now);
 
     const quotaRows = await this.db
@@ -93,7 +93,7 @@ export class D1QuotaStore implements QuotaStore {
     chars: number,
     now: Date = new Date()
   ): Promise<ConsumeResult> {
-    const monthKey = getTaipeiMonthKey(now);
+    const monthKey = getBillingMonthKey(now);
     const hardLimitChars = this.limits[tier];
 
     await this.db

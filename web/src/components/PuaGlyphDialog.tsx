@@ -11,6 +11,8 @@ interface PuaGlyphDialogProps {
   open: boolean;
   doc: DocumentRecord;
   glyphs: readonly PuaGlyphInfo[];
+  /** F3 跨文件對映衝突候選字（char -> [既有值, 挑戰者]） */
+  contestedCandidates?: Record<string, string[]>;
   onClose: () => void;
   onApply: (glyphMap: Record<string, string>) => void;
   onRequestReupload: () => void;
@@ -20,6 +22,7 @@ export function PuaGlyphDialog({
   open,
   doc,
   glyphs,
+  contestedCandidates,
   onClose,
   onApply,
   onRequestReupload,
@@ -128,7 +131,13 @@ export function PuaGlyphDialog({
           const thumbUrl = thumbs.get(g.char);
           const suggestion = doc.glyphSuggestions?.[g.char];
           const isConfirmed = Boolean(doc.glyphMap?.[g.char]?.trim());
-          const altOptions = suggestion ? [suggestion.best, ...suggestion.alts] : [];
+          const contested = contestedCandidates?.[g.char] ?? [];
+          const altOptions = Array.from(
+            new Set([
+              ...contested,
+              ...(suggestion ? [suggestion.best, ...suggestion.alts] : []),
+            ].filter(Boolean)),
+          );
           return (
             <div key={g.codePoint} className="pua-glyph-row">
               <div className="pua-glyph-thumb" aria-hidden="true">
@@ -142,6 +151,9 @@ export function PuaGlyphDialog({
                 <div className="pua-glyph-head">
                   <code>{g.codePoint}</code>
                   <span className="badge">{g.count} 次</span>
+                  {contested.length > 0 && (
+                    <span className="badge badge-warn">對映衝突</span>
+                  )}
                   {suggestion?.best && (!isConfirmed || doc.glyphMap?.[g.char] === suggestion.best) && (
                     <span className="badge pua-ai-badge">
                       {isConfirmed ? 'AI 套用' : 'AI 預填'}
@@ -158,7 +170,7 @@ export function PuaGlyphDialog({
                 </div>
                 {altOptions.length > 1 && (
                   <div className="pua-alts" role="group" aria-label={`${g.codePoint} 候選字元`}>
-                    <span className="field-hint">候選：</span>
+                    <span className="field-hint">{contested.length > 0 ? '衝突候選：' : '候選：'}</span>
                     {altOptions.map((alt) => {
                       const active = (draft[g.char] ?? '') === alt;
                       return (

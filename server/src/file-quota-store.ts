@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { VoiceTier } from '@reader/shared';
 import { emptyQuotaData, MemoryQuotaStore, type QuotaData } from './quota-store.js';
@@ -37,7 +37,12 @@ export class FileQuotaStore extends MemoryQuotaStore {
   protected override async persist(): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true });
     const tmpPath = `${this.filePath}.${process.pid}.${++this.writeSeq}.tmp`;
-    await writeFile(tmpPath, JSON.stringify(this.data, null, 2), 'utf-8');
-    await rename(tmpPath, this.filePath);
+    try {
+      await writeFile(tmpPath, JSON.stringify(this.data, null, 2), 'utf-8');
+      await rename(tmpPath, this.filePath);
+    } catch (err) {
+      await unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
   }
 }

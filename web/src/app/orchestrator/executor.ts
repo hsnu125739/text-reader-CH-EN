@@ -52,6 +52,7 @@ export async function runGraph<State, Env extends { ctx: StageRunContext }>(
     if (node.when && !node.when(state, env)) continue;
     assertStageNotAborted(env.ctx);
     const outcome = await node.run(state, env);
+    assertStageNotAborted(env.ctx);
     hooks.onDegradations?.(outcome.degradations);
     state = { ...state, ...outcome.value };
   }

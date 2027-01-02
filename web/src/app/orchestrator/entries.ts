@@ -30,7 +30,7 @@ import { convertBlocksIfSimplifiedSync } from '../../core/script-convert';
 import { parsePlainText } from '../../parsers/txt';
 import { DEFAULT_SETTINGS, type MixedLangMode } from '../../types/settings';
 import { specifiedOrDefaultDecision } from '../classification';
-import { assertNonEmptyText } from '../input-boundary';
+import { assertHardCharLimit, assertNonEmptyText } from '../input-boundary';
 import { emitDegradationNotices, type NoticeSink } from '../notices';
 import { runGraph, runGraphSync } from './executor';
 import {
@@ -104,6 +104,7 @@ async function runStageChain<Input>(
   let record = toDocumentRecord(finalized, ctx);
   if (staged && state.stagedBuffer) {
     const sourceSha256 = await computeSha256Hex(state.stagedBuffer);
+    assertStageNotAborted(ctx);
     record = {
       ...record,
       segments: buildSegmentMetasFromRanges(spec.adapter.format, staged.ranges, {
@@ -307,6 +308,7 @@ export function parsePastedText(
 ): DocumentRecord {
   // 同步入口套用與 pasteAdapter 相同的輸入邊界（C-171：空內容報錯、50 萬字硬上限）
   assertNonEmptyText(text, '貼上文字');
+  assertHardCharLimit(text.length, '貼上文字');
   const rawParsed = parsePlainText(text, title, 'paste');
   if (!rawParsed.blocks.some((b) => !b.skipped && b.text.trim().length > 0)) {
     throw new PipelineError('EMPTY_CONTENT', 'extract', '貼上文字未包含可讀取的文字內容，未建立文件。');

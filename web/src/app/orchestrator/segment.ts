@@ -5,7 +5,6 @@ import type {
 } from '@reader/shared';
 import { assignBlockAnchors } from '../../core/anchors';
 import { detectBlockQualityFlags } from '../../core/confidence';
-import { mergePuaFonts } from '../../core/glyph-map';
 import { applyGlyphMapToBlocks } from '../../core/pua';
 import { mergeSegmentIntoDocument } from '../../core/rebuild';
 import { buildSentencesFromBlocks } from '../../core/sentences';
@@ -19,6 +18,7 @@ import { PipelineError } from '../../domain/errors';
 import type { StructuredBlock } from '../../domain/types';
 import type { MixedLangMode } from '../../types/settings';
 import { specifiedOrDefaultDecision } from '../classification';
+import { emitDegradationNotices, type NoticeSink } from '../notices';
 import { runCleanStructureStages } from './entries';
 import { resolveSegmentRoute } from './routing';
 
@@ -37,7 +37,8 @@ export async function loadPendingSegment(
   buffer: ArrayBuffer,
   chunkIndex: number,
   mixedLangMode: MixedLangMode,
-  readingOptions?: Record<string, boolean | string>
+  readingOptions?: Record<string, boolean | string>,
+  onNotice?: NoticeSink
 ): Promise<{ doc: DocumentRecord; segmentPayload: SegmentPayload; meta: SegmentMeta }> {
   const segments = doc.segments;
   const target = segments?.find((c) => c.index === chunkIndex);
@@ -52,7 +53,7 @@ export async function loadPendingSegment(
   // S7：續載同樣查 registry——supportsStagedLoad 宣告可續載格式，
   // structuredOutput 宣告產出是否已結構化，編排層不寫格式名分支。
   const { adapter, structuredOutput } = resolveSegmentRoute(doc.sourceFormat);
-  const { degradations: _degradations, ...parsed } = await adapter.extract(
+  const { degradations, ...parsed } = await adapter.extract(
     { buffer, fileName },
     {
       range: { start, end },
@@ -66,6 +67,7 @@ export async function loadPendingSegment(
       ...(doc.convertedFromSimplified ? { forceSimplifiedConversion: true } : {}),
     }
   );
+  if (degradations && degradations.length > 0) emitDegradationNotices(degradations, onNotice);
   // 非 structured 格式續載走 Clean→Structure 階段子集（沿用既定
   // 類別與前段樣式）；structured 複合格式（PDF）產出經邊界型別
   // 轉換直通（M4，§4.4），錨點／旗標由下方合併邏輯補齊。
@@ -74,7 +76,7 @@ export async function loadPendingSegment(
     : runCleanStructureStages(
         toExtractedDoc(parsed),
         { ...specifiedOrDefaultDecision(category), source: doc.categorySource ?? 'default' },
-        { priorStyleState: doc.styleState },
+        { priorStyleState: doc.styleState, onNotice },
       ).map((b) => ({ ...b }));
   const chunkSkippedImagePages = parsed.skippedImagePages ?? [];
   const chunkLargeImagePages = parsed.largeImagePages ?? [];
@@ -117,17 +119,14 @@ export async function loadPendingSegment(
     ),
     sentences: rawSentences,
   };
-  const { doc: mergedDoc, mergedSegment, updatedMeta } = mergeSegmentIntoDocument(
+  const { doc: nextDoc, mergedSegment, updatedMeta } = mergeSegmentIntoDocument(
     doc,
     rawSegment,
     target,
     chunkSkippedImagePages,
-    chunkLargeImagePages
+    chunkLargeImagePages,
+    parsed.puaFonts,
+    parsed.convertedFromSimplified
   );
-  // F3：續載段 PUA 字體紀錄聯集（同字元跨段多字體→歧義降級，不猜）
-  const puaFonts = mergePuaFonts(doc.puaFonts, parsed.puaFonts);
-  const nextDoc: DocumentRecord = puaFonts
-    ? { ...mergedDoc, puaFonts }
-    : mergedDoc;
   return { doc: nextDoc, segmentPayload: mergedSegment, meta: updatedMeta };
 }

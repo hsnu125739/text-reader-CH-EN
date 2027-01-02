@@ -14,6 +14,7 @@
  * role 失敗 throw 中止整輪、merge／hierarchy 失敗回 error 續行、
  * 每批 commit 落盤、取消靜默（呼叫端判定）。
  */
+import type { AiWriteOp } from '../adapters/db';
 import type {
   BlockRole,
   DocumentRecord,
@@ -67,13 +68,18 @@ export interface EnrichSubStage<In, Out> {
   run(input: In, ctx: StageRunContext): Promise<StageOutcome<Out>>;
 }
 
+export interface EnrichCommitMeta {
+  aiOp?: AiWriteOp;
+  absorbedBlockIds?: readonly string[];
+}
+
 /** AI 三步子階段共用 ports（編排層組裝注入，測試以 fake 注入） */
 export interface EnrichAiPorts {
   /** 目前文件最新快照；文件切換／類別變更／暫停／取消時回 null 中止 */
   getFreshDoc: () => DocumentRecord | null;
   getSettings: () => EnrichmentSettings;
   /** commit 至 UI 狀態並落盤（tombstone／取消時回 false） */
-  commitDoc: (doc: DocumentRecord) => Promise<boolean>;
+  commitDoc: (doc: DocumentRecord, meta?: EnrichCommitMeta) => Promise<boolean>;
   statusCb: (message: string) => void;
   /** 429 冷卻登記（編排層集中管理，保護額度） */
   noteRateLimited: (err: unknown) => void;
@@ -122,48 +128,67 @@ export const enrichCleanStage: EnrichSubStage<EnrichCleanInput, EnrichCleanOutpu
         clearAutoPaused,
       });
       autoCheckedApplied = true;
-      if (!(await ports.commitDoc(next))) {
+      if (!(await ports.commitDoc(next, { aiOp: 'role' }))) {
         return stageOutcome({ sentCount, cachedCount, aborted: true });
       }
     }
 
     let abortedByChange = false;
     if (windowPlan.candidates.length > 0) {
-      await aiClean(
-        windowPlan.candidates,
-        ports.statusCb,
-        async (batchDecisions) => {
-          if (abortedByChange) return;
-          const fresh = ports.getFreshDoc();
-          if (!fresh) {
-            abortedByChange = true;
-            return;
-          }
-          const cacheUpdates: Record<string, { role: BlockRole | 'none'; confidence?: number }> = {};
-          for (const d of batchDecisions) {
-            const key = windowPlan.candidateKeys.get(d.id);
-            if (key) {
-              cacheUpdates[key] = {
-                role: d.role,
-                ...(d.confidence !== undefined ? { confidence: d.confidence } : {}),
-              };
+      // 子 AbortController：類別變更／暫停／tombstone 時立刻中止剩餘 aiClean 批次，不白燒額度
+      const batchAbort = new AbortController();
+      const onOuterAbort = () => batchAbort.abort();
+      if (ctx.signal.aborted) batchAbort.abort();
+      else ctx.signal.addEventListener('abort', onOuterAbort, { once: true });
+      try {
+        await aiClean(
+          windowPlan.candidates,
+          ports.statusCb,
+          async (batchDecisions) => {
+            if (abortedByChange || batchAbort.signal.aborted) return;
+            const fresh = ports.getFreshDoc();
+            if (!fresh) {
+              abortedByChange = true;
+              batchAbort.abort();
+              return;
             }
-          }
-          const curSettings = ports.getSettings();
-          const expanded = expandAiDecisions(batchDecisions, windowPlan.duplicateGroups);
-          const next = applyAiDecisions(fresh, expanded, curSettings.mixedLangMode, {
-            ...(autoCheckedApplied ? {} : { autoCheckedIds: windowPlan.autoCheckedIds }),
-            cacheUpdates,
-            readingOptions: curSettings.readingOptions,
-            clearAutoPaused,
-          });
-          autoCheckedApplied = true;
-          sentCount += batchDecisions.length;
-          onSentCount?.(sentCount);
-          await ports.commitDoc(next);
-        },
-        { signal: ctx.signal },
-      );
+            const cacheUpdates: Record<string, { role: BlockRole | 'none'; confidence?: number }> = {};
+            for (const d of batchDecisions) {
+              const key = windowPlan.candidateKeys.get(d.id);
+              if (key) {
+                cacheUpdates[key] = {
+                  role: d.role,
+                  ...(d.confidence !== undefined ? { confidence: d.confidence } : {}),
+                };
+              }
+            }
+            const curSettings = ports.getSettings();
+            const expanded = expandAiDecisions(batchDecisions, windowPlan.duplicateGroups);
+            const next = applyAiDecisions(fresh, expanded, curSettings.mixedLangMode, {
+              ...(autoCheckedApplied ? {} : { autoCheckedIds: windowPlan.autoCheckedIds }),
+              cacheUpdates,
+              readingOptions: curSettings.readingOptions,
+              clearAutoPaused,
+            });
+            autoCheckedApplied = true;
+            sentCount += batchDecisions.length;
+            onSentCount?.(sentCount);
+            const committed = await ports.commitDoc(next, { aiOp: 'role' });
+            if (!committed) {
+              abortedByChange = true;
+              batchAbort.abort();
+            }
+          },
+          { signal: batchAbort.signal },
+        );
+      } catch (err) {
+        if (abortedByChange && isAbortError(err)) {
+          return stageOutcome({ sentCount, cachedCount, aborted: true });
+        }
+        throw err;
+      } finally {
+        ctx.signal.removeEventListener('abort', onOuterAbort);
+      }
       if (abortedByChange) return stageOutcome({ sentCount, cachedCount, aborted: true });
     }
     return stageOutcome({ sentCount, cachedCount, aborted: false });
@@ -207,7 +232,12 @@ export const enrichMergeStage: EnrichSubStage<EnrichMergeInput, EnrichMergeOutpu
           curSettings.readingOptions,
         );
         mergedCount = merged.mergedCount;
-        if (merged.doc !== fresh) await ports.commitDoc(merged.doc);
+        if (merged.doc !== fresh) {
+          await ports.commitDoc(merged.doc, {
+            aiOp: 'merge',
+            absorbedBlockIds: merged.absorbedIds,
+          });
+        }
       } catch (err) {
         if (isAbortError(err) || ctx.signal.aborted) {
           return stageOutcome({ mergedCount, error, aborted: true });
@@ -268,7 +298,7 @@ export const enrichHierarchyStage: EnrichSubStage<
             plan.headingGroupMembers,
             curSettings.readingOptions,
           );
-          await ports.commitDoc(next);
+          await ports.commitDoc(next, { aiOp: 'hierarchy' });
         }
         if (plan.numberedItems.length > 0) {
           const nDecisions = await aiHierarchy('numbered', plan.numberedItems, ports.statusCb, {
@@ -284,7 +314,7 @@ export const enrichHierarchyStage: EnrichSubStage<
             plan.numberedGroupMembers,
             curSettings.readingOptions,
           );
-          await ports.commitDoc(next);
+          await ports.commitDoc(next, { aiOp: 'hierarchy' });
         }
       } catch (err) {
         if (isAbortError(err) || ctx.signal.aborted) {
@@ -305,6 +335,16 @@ export interface EnrichPuaInput {
   getSettings: () => EnrichmentSettings;
   /** runner 存活檢查下 commit（文件切換／取消不落盤） */
   commitIfAlive: (doc: DocumentRecord) => Promise<boolean>;
+  /** 每批送 Vision 前通知已嘗試字元（避免尚未送出即取消／缺檔被永久跳過） */
+  onBatchAttempted?: (chars: readonly string[]) => void;
+  /**
+   * 寫入對映表並回傳可自動套用的子集（ contested 衝突字元不自動套用，
+   * 僅保留於 glyphSuggestions 並提示使用者確認）。未提供時全部套用。
+   */
+  filterAutoApply?: (
+    batchCollected: Record<string, PuaGlyphSuggestion>,
+    freshDoc: DocumentRecord,
+  ) => Promise<ReadonlySet<string>>;
   recognizePuaGlyphs: (
     req: AiOcrGlyphsRequest,
     options: { signal: AbortSignal },
@@ -316,14 +356,14 @@ export interface EnrichPuaInput {
 export interface EnrichPuaOutput {
   collectedCount: number;
   aborted: boolean;
-  /** F3：本輪 Vision 辨識結果（字元→建議），供編排層寫回對映表；中止時為空 */
+  /** F3：本輪 Vision 辨識結果（字元→建議） */
   collected: Record<string, PuaGlyphSuggestion>;
 }
 
 /**
- * PUA 造字辨識子階段：未辨識字元分批 20 送 Vision；不覆蓋使用者已
- * 確認對映；已嘗試不重打由編排層 attempted 集合保證（D-01）。
- * 失敗 throw 由編排層轉冷卻／錯誤通知（與 M4 前相同）。
+ * PUA 造字辨識子階段：未辨識字元分批 20 送 Vision 並逐批 commit（避免
+ * 第 2 批遇 429 丟失第 1 批成果）；送出前先查對映表過濾 contested 字元，
+ * 不自動套用衝突結果；不覆蓋使用者已確認對映。
  */
 export const enrichPuaStage: EnrichSubStage<EnrichPuaInput, EnrichPuaOutput> = {
   name: 'enrich-pua',
@@ -342,11 +382,24 @@ export const enrichPuaStage: EnrichSubStage<EnrichPuaInput, EnrichPuaOutput> = {
     const collected: Record<string, PuaGlyphSuggestion> = {};
     for (const batch of batches) {
       if (ctx.signal.aborted || input.getActiveDoc()?.id !== docId) {
-        return stageOutcome({ collectedCount: 0, aborted: true, collected: {} });
+        return stageOutcome({
+          collectedCount: Object.keys(collected).length,
+          aborted: true,
+          collected,
+        });
       }
       const sheet = await input.renderPuaContactSheet(buffer, batch);
       if (!sheet) continue;
-      const items = buildNumberedPuaContexts(snapshot.blocks, batch, snapshot.glyphMap);
+      const beforeCall = input.getActiveDoc();
+      if (!beforeCall || beforeCall.id !== docId || ctx.signal.aborted) {
+        return stageOutcome({
+          collectedCount: Object.keys(collected).length,
+          aborted: true,
+          collected,
+        });
+      }
+      input.onBatchAttempted?.(batch.map((g) => g.char));
+      const items = buildNumberedPuaContexts(beforeCall.blocks, batch, beforeCall.glyphMap);
       const { results } = await input.recognizePuaGlyphs(
         {
           imageBase64: sheet.base64,
@@ -355,48 +408,61 @@ export const enrichPuaStage: EnrichSubStage<EnrichPuaInput, EnrichPuaOutput> = {
         },
         { signal: ctx.signal },
       );
+      const batchCollected: Record<string, PuaGlyphSuggestion> = {};
       batch.forEach((g, idx) => {
         const sug = results[String(idx + 1)];
-        if (sug && sug.best) collected[g.char] = sug;
+        if (sug && sug.best) {
+          batchCollected[g.char] = sug;
+          collected[g.char] = sug;
+        }
       });
+      if (ctx.signal.aborted || Object.keys(batchCollected).length === 0) continue;
+      const fresh = input.getActiveDoc();
+      if (!fresh || fresh.id !== docId) {
+        return stageOutcome({
+          collectedCount: Object.keys(collected).length,
+          aborted: true,
+          collected,
+        });
+      }
+      const blockedChars = input.filterAutoApply
+        ? await input.filterAutoApply(batchCollected, fresh)
+        : new Set<string>();
+      const mergedSuggestions: Record<string, PuaGlyphSuggestion> = {
+        ...(fresh.glyphSuggestions ?? {}),
+        ...batchCollected,
+      };
+      const mergedMap: Record<string, string> = { ...(fresh.glyphMap ?? {}) };
+      for (const [ch, sug] of Object.entries(batchCollected)) {
+        if (blockedChars.has(ch)) continue;
+        if (!mergedMap[ch]?.trim()) mergedMap[ch] = sug.best;
+      }
+      const withSuggestions: DocumentRecord = {
+        ...fresh,
+        glyphSuggestions: mergedSuggestions,
+      };
+      const settings = input.getSettings();
+      const nextDoc = fresh.puaAutoPaused
+        ? withSuggestions
+        : applyGlyphMapToDocument(
+            withSuggestions,
+            mergedMap,
+            settings.mixedLangMode,
+            settings.readingOptions,
+          );
+      const ok = await input.commitIfAlive(nextDoc);
+      if (!ok) {
+        return stageOutcome({
+          collectedCount: Object.keys(collected).length,
+          aborted: true,
+          collected,
+        });
+      }
     }
 
-    if (ctx.signal.aborted || Object.keys(collected).length === 0) {
-      return stageOutcome({
-        collectedCount: 0,
-        aborted: ctx.signal.aborted,
-        collected: {},
-      });
-    }
-    const fresh = input.getActiveDoc();
-    if (!fresh || fresh.id !== docId) {
-      return stageOutcome({ collectedCount: 0, aborted: true, collected: {} });
-    }
-    const mergedSuggestions: Record<string, PuaGlyphSuggestion> = {
-      ...(fresh.glyphSuggestions ?? {}),
-      ...collected,
-    };
-    const mergedMap: Record<string, string> = { ...(fresh.glyphMap ?? {}) };
-    for (const [ch, sug] of Object.entries(collected)) {
-      if (!mergedMap[ch]?.trim()) mergedMap[ch] = sug.best;
-    }
-    const withSuggestions: DocumentRecord = {
-      ...fresh,
-      glyphSuggestions: mergedSuggestions,
-    };
-    const settings = input.getSettings();
-    const nextDoc = fresh.puaAutoPaused
-      ? withSuggestions
-      : applyGlyphMapToDocument(
-          withSuggestions,
-          mergedMap,
-          settings.mixedLangMode,
-          settings.readingOptions,
-        );
-    await input.commitIfAlive(nextDoc);
     return stageOutcome({
       collectedCount: Object.keys(collected).length,
-      aborted: false,
+      aborted: ctx.signal.aborted,
       collected,
     });
   },

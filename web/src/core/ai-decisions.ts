@@ -845,14 +845,21 @@ export function applyAiMergeDecisions(
   decisions: readonly AiMergeDecisionInput[],
   mixedLangMode: MixedLangMode,
   readingOptions?: Record<string, boolean | string>
-): { doc: DocumentRecord; mergedCount: number } {
-  if (decisions.length === 0) return { doc, mergedCount: 0 };
+): { doc: DocumentRecord; mergedCount: number; absorbedIds: string[] } {
+  if (decisions.length === 0) return { doc, mergedCount: 0, absorbedIds: [] };
 
   const blockIndex = new Map<string, number>();
   const working = doc.blocks.map((b, idx) => {
     blockIndex.set(b.id, idx);
     return b;
   });
+  const textOverrideAnchors = new Set(
+    (doc.overrides ?? []).filter((ov) => ov.text !== undefined).map((ov) => ov.anchor),
+  );
+  const isProtected = (b: PersistedBlock): boolean =>
+    b.origin === 'user-edit' ||
+    b.roleSource === 'user' ||
+    Boolean(b.anchor && textOverrideAnchors.has(b.anchor));
 
   const redirect = new Map<string, string>();
   const absorbed = new Set<string>();
@@ -878,7 +885,7 @@ export function applyAiMergeDecisions(
 
     const prevBlock = working[prevIdx];
     const nextBlock = working[nextIdx];
-    if (prevBlock.roleSource === 'user' || nextBlock.roleSource === 'user') continue;
+    if (isProtected(prevBlock) || isProtected(nextBlock)) continue;
 
     touched = true;
     const isConfidentMerge =
@@ -892,18 +899,20 @@ export function applyAiMergeDecisions(
         ...(mergedStyle ? { style: mergedStyle } : {}),
         mergeChecked: true,
       };
-      // rawText／sourceText：組成皆有才以相同 join 規則重建（glyph
-      // 可逆性與 F2 簡體原文不丟）；缺一則清除，避免半段原文誤對應
-      if (prevBlock.rawText !== undefined && nextBlock.rawText !== undefined) {
-        mergedBlock.rawText = joinCrossPageText(prevBlock.rawText, nextBlock.rawText);
+      // rawText／sourceText：任一組成具備即以相同 join 規則重建，避免單半有造字或單半繁簡同形時清空原文
+      if (prevBlock.rawText !== undefined || nextBlock.rawText !== undefined) {
+        mergedBlock.rawText = joinCrossPageText(
+          prevBlock.rawText ?? prevBlock.text,
+          nextBlock.rawText ?? nextBlock.text,
+        );
         if (mergedBlock.rawText === mergedBlock.text) delete mergedBlock.rawText;
       } else {
         delete mergedBlock.rawText;
       }
-      if (prevBlock.sourceText !== undefined && nextBlock.sourceText !== undefined) {
+      if (prevBlock.sourceText !== undefined || nextBlock.sourceText !== undefined) {
         mergedBlock.sourceText = joinCrossPageText(
-          prevBlock.sourceText,
-          nextBlock.sourceText,
+          prevBlock.sourceText ?? prevBlock.rawText ?? prevBlock.text,
+          nextBlock.sourceText ?? nextBlock.rawText ?? nextBlock.text,
         );
         if (mergedBlock.sourceText === mergedBlock.text) delete mergedBlock.sourceText;
       } else {
@@ -922,12 +931,13 @@ export function applyAiMergeDecisions(
     }
   }
 
-  if (!touched) return { doc, mergedCount: 0 };
+  if (!touched) return { doc, mergedCount: 0, absorbedIds: [] };
 
   const nextBlocks = working.filter((b) => !absorbed.has(b.id));
   return {
     doc: rebuildDocument(doc, nextBlocks, mixedLangMode, undefined, readingOptions),
     mergedCount,
+    absorbedIds: [...absorbed],
   };
 }
 
@@ -1086,9 +1096,11 @@ export function carryAiDecisionsExact(
       let joined = newBlocks[start].text;
       const seq = [start];
       for (let end = start + 1; end < newBlocks.length && seq.length < 16; end++) {
+        // 跳過頁間頁首／頁尾／頁碼 noise（與 selectCrossPageMergePairs 一致）
+        if (newBlocks[end].skipped && newBlocks[end].role === 'noise') continue;
         if (claimedNew.has(end)) break;
         // 組成序列頁碼須不遞減且相鄰（跨頁合併原判準）；無頁碼文件不做合併攜帶
-        const prevPage = newBlocks[end - 1].pageNumber;
+        const prevPage = newBlocks[seq[seq.length - 1]].pageNumber;
         const page = newBlocks[end].pageNumber;
         if (prevPage === undefined || page === undefined) break;
         if (page !== prevPage && page !== prevPage + 1) break;
@@ -1119,24 +1131,25 @@ export function carryAiDecisionsExact(
       ),
       ...(mergedStyle ? { style: mergedStyle } : {}),
     };
-    // rawText：組成皆有 rawText 才以相同 join 規則重建（glyph 可逆性不丟）
-    if (seq.every((i) => newBlocks[i].rawText !== undefined)) {
+    // rawText／sourceText：任一組成具備即以相同 join 規則重建（單半含造字／單半繁簡同形不遺失）
+    if (seq.some((i) => newBlocks[i].rawText !== undefined)) {
       merged.rawText = seq.reduce(
-        (acc, i, pos) =>
-          pos === 0 ? newBlocks[i].rawText! : joinCrossPageText(acc, newBlocks[i].rawText!),
+        (acc, i, pos) => {
+          const piece = newBlocks[i].rawText ?? newBlocks[i].text;
+          return pos === 0 ? piece : joinCrossPageText(acc, piece);
+        },
         '',
       );
       if (merged.rawText === merged.text) delete merged.rawText;
     } else {
       delete merged.rawText;
     }
-    // sourceText：F2 簡體原文同 rawText 規則重建（組成皆有才保留）
-    if (seq.every((i) => newBlocks[i].sourceText !== undefined)) {
+    if (seq.some((i) => newBlocks[i].sourceText !== undefined)) {
       merged.sourceText = seq.reduce(
-        (acc, i, pos) =>
-          pos === 0
-            ? newBlocks[i].sourceText!
-            : joinCrossPageText(acc, newBlocks[i].sourceText!),
+        (acc, i, pos) => {
+          const piece = newBlocks[i].sourceText ?? newBlocks[i].rawText ?? newBlocks[i].text;
+          return pos === 0 ? piece : joinCrossPageText(acc, piece);
+        },
         '',
       );
       if (merged.sourceText === merged.text) delete merged.sourceText;
@@ -1283,7 +1296,7 @@ export function restoreRuleRoles(
       delete nextBlock.level;
       delete nextBlock.levelSource;
     }
-    if (block.ruleRole !== 'numbered') {
+    if (block.ruleRole !== 'numbered' && block.ruleRole !== 'heading') {
       delete nextBlock.numbering;
     }
     if (nextFlags && nextFlags.length > 0) nextBlock.flags = nextFlags;

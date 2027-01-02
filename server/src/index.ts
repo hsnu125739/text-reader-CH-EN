@@ -75,6 +75,16 @@ const app = createApp({
     const records = await lookup(hostname, { all: true });
     return records.map((r) => r.address);
   },
+  getClientIp: (c) => {
+    if (process.env.TRUST_PROXY === 'true') {
+      return (
+        c.req.header('CF-Connecting-IP')?.trim() ||
+        c.req.header('X-Forwarded-For')?.split(',')[0]?.trim()
+      );
+    }
+    const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
+    return env?.incoming?.socket?.remoteAddress || 'local';
+  },
 });
 
 const port = Number(process.env.PORT || 8787);

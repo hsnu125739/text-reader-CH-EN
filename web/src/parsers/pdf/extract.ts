@@ -73,6 +73,7 @@ export async function extractPages(
     });
 
     const page = await pdfDoc.getPage(pageNum);
+    try {
     const viewport = page.getViewport({ scale: 1 });
     const textContent = await page.getTextContent();
     const styles = textContent.styles as Record<
@@ -183,6 +184,9 @@ export async function extractPages(
     const pageStruct = await extractPageStructHints(page, pageNum);
     if (pageStruct.length > 0) {
       structHints.push(...pageStruct);
+    }
+    } finally {
+      page.cleanup?.();
     }
   }
 

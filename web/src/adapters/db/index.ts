@@ -58,7 +58,7 @@ export {
   subscribeDocChanges,
   type DocChangeMessage,
 } from './broadcast';
-export { revOf } from './doc-merge';
+export { revOf, type AiWriteOp } from './doc-merge';
 export { deriveSummary, fillSettingsDefaults } from './schema';
 export { StorageError, classifyStorageError, type StorageErrorCode } from './errors';
 

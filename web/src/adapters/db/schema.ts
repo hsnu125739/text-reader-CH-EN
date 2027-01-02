@@ -69,18 +69,30 @@ export function deriveSummary(doc: FullDocument): DocumentSummary {
  */
 export function fillSettingsDefaults(saved?: Partial<UserSettings> | null): UserSettings {
   if (!saved) return { ...DEFAULT_SETTINGS, readingOptions: { ...DEFAULT_SETTINGS.readingOptions } };
+  const defaults = DEFAULT_SETTINGS as unknown as Record<string, unknown>;
   const filled: Record<string, unknown> = { ...DEFAULT_SETTINGS };
   for (const [key, value] of Object.entries(saved)) {
-    if (value !== undefined) filled[key] = value;
+    if (key === 'readingOptions' || value === undefined) continue;
+    if (!Object.prototype.hasOwnProperty.call(defaults, key)) continue;
+    const expectedType = typeof defaults[key];
+    if (typeof value !== expectedType) continue;
+    if (expectedType === 'number' && !Number.isFinite(value as number)) continue;
+    filled[key] = value;
   }
   const readingOptions: Record<string, boolean | string> = {
     ...DEFAULT_SETTINGS.readingOptions,
-    ...(saved.readingOptions ?? {}),
   };
+  if (isRecord(saved.readingOptions)) {
+    for (const [k, v] of Object.entries(saved.readingOptions)) {
+      if (typeof v === 'boolean' || typeof v === 'string') {
+        readingOptions[k] = v;
+      }
+    }
+  }
   // 舊欄位 skipBibleCitations=true 且新鍵缺省時補入（補缺省，非覆蓋已存值）
   if (
     saved.skipBibleCitations === true &&
-    saved.readingOptions?.['bible.skipCitations'] === undefined
+    readingOptions['bible.skipCitations'] === undefined
   ) {
     readingOptions['bible.skipCitations'] = true;
   }
@@ -233,7 +245,8 @@ export function validateGlyphMapEntry(value: unknown): GlyphMapEntry {
   }
   const confidence = value.confidence as number;
   if (confidence < 0 || confidence > 1) throw invalid('glyphMap', 'confidence');
-  if (!(value.fontName as string) || !(value.value as string).trim()) {
+  const trimmedVal = (value.value as string).trim();
+  if (!(value.fontName as string) || !trimmedVal || trimmedVal.length > 16) {
     throw invalid('glyphMap', 'fontName/value');
   }
   if (value.contested !== undefined) {
@@ -242,7 +255,9 @@ export function validateGlyphMapEntry(value: unknown): GlyphMapEntry {
       !isRecord(c) ||
       typeof c.value !== 'string' ||
       !c.value.trim() ||
+      c.value.trim().length > 16 ||
       typeof c.confidence !== 'number' ||
+      !Number.isFinite(c.confidence) ||
       c.confidence < 0 ||
       c.confidence > 1 ||
       (c.source !== 'user' && c.source !== 'vision' && c.source !== 'import') ||

@@ -110,6 +110,10 @@ export interface ClassificationService {
   decidePages(input: ClassifyPagesInput): Promise<PagesDecision>;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (err instanceof DOMException || err instanceof Error) && err.name === 'AbortError';
+}
+
 export function createClassificationService(): ClassificationService {
   const decideHead = (input: ClassifyHeadInput): ClassifyHeadDecision => {
     if (input.specifiedCategory) {
@@ -169,6 +173,7 @@ export function createClassificationService(): ClassificationService {
         const res = await input.classifyPages(input.pages);
         return { categories: res.categories, confidences: res.confidences, degradations: [] };
       } catch (err) {
+        if (isAbortError(err)) throw err;
         console.warn('逐頁分類失敗，改用整份文件分類規則：', err);
         return {
           categories: {},
@@ -242,6 +247,7 @@ export function createClassificationService(): ClassificationService {
           ],
         };
       } catch (err) {
+        if (isAbortError(err)) throw err;
         console.warn('文件分類失敗，降級為一般文章規則：', err);
         return {
           category: 'prose',

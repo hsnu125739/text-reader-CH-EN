@@ -66,7 +66,16 @@ export function SearchPanel({
         : `共 ${hitCount} 處${result.truncated ? '（已達上限）' : ''}`;
 
   return (
-    <section className="search-panel" aria-label="文件內搜尋">
+    <section
+      className="search-panel"
+      aria-label="文件內搜尋"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
       <div className="search-panel-bar">
         <input
           ref={inputRef}
@@ -81,9 +90,6 @@ export function SearchPanel({
               e.preventDefault();
               if (e.shiftKey) onPrevHit();
               else onNextHit();
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
-              onClose();
             }
           }}
         />

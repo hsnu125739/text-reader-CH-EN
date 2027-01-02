@@ -241,34 +241,31 @@ export function isSheetMusicMetaLine(text: string): boolean {
 
 /**
  * F1 歌譜第一層：記譜行密度偵測（2027-01-02 使用者同意範圍）。
- * 記譜字元集：小節線／延音線／附點／冒號／斜線與空白。
+ * 記譜字元集（不含空白，避免對齊空白撐高比例誤殺歌詞）：小節線／延音線／連字號／附點／冒號／斜線。
  */
 const NOTATION_CHARS = new Set([
-  '︱', '｜', '—', '–', '·', '．', ':', '：', '|', '/', '\\',
-  ' ', '\t', '　', ' ',
+  '︱', '｜', '—', '–', '-', '·', '．', ':', '：', '|', '/', '\\',
 ]);
 const HAN_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const HAN_PAIR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]{2,}/;
 
 /**
- * 單行是否為記譜行：記譜字元佔比 ≥60% 且無連續 2+ 漢字
- * （連續漢字視為歌詞，密度再高也不標記，避免誤殺歌詞行）。
+ * 單行是否為記譜行：非空白字元中記譜符佔比 ≥60%、至少 2 個記譜符且無連續 2+ 漢字
+ * （連續漢字視為歌詞，且排在 collapse-cjk-spaces 與 meta-role 之後，避免誤殺歌詞與中繼資訊）。
  */
 export function isNotationDensityLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return false;
   if (HAN_PAIR_RE.test(trimmed)) return false;
-  const chars = [...trimmed];
-  let notation = 0;
+  let nonSpace = 0;
   let notationNonSpace = 0;
-  for (const ch of chars) {
-    if (NOTATION_CHARS.has(ch)) {
-      notation++;
-      if (!/\s/.test(ch)) notationNonSpace++;
-    }
+  for (const ch of trimmed) {
+    if (/\s/.test(ch)) continue;
+    nonSpace++;
+    if (NOTATION_CHARS.has(ch)) notationNonSpace++;
   }
-  if (notationNonSpace === 0) return false;
-  return notation / chars.length >= 0.6;
+  if (nonSpace === 0 || notationNonSpace < 2) return false;
+  return notationNonSpace / nonSpace >= 0.6;
 }
 
 /**
@@ -331,18 +328,24 @@ const REDUPLICATED_WORDS: readonly string[] = [
   '雨雨', '雪雪', '霜霜', '露露', '冰冰', '火火', '光光', '影影',
   '音音', '心心', '眼眼', '耳耳', '手手', '腳腳', '臉臉', '髮髮',
   '掌掌', '指指', '拳拳', '膝膝',
+  // 詩歌／聖經／日常高頻疊字（已裁決 #4 補充）
+  '永永', '生生', '平平', '安安', '樂樂', '家家', '戶戶', '千千',
+  '萬萬', '一一', '陣陣', '綿綿', '漫漫', '閃閃', '微微', '啦啦',
 ];
 const REDUPLICATED_CHARS = new Set(REDUPLICATED_WORDS.map((w) => w[0]));
 
 /**
  * F1 歌譜第二層：重字摺疊。同漢字同行相鄰連續 ≥2 且不在疊字詞
- * 保護表內者摺疊為一字；保護表內詞彙原樣保留。跨行（換行）／
- * 跨句（標點）天然中斷連續段，不摺疊。
+ * 保護表內者摺疊為一字；保護表內字 2 連保留、≥3 連（逐音符重複）
+ * 摺疊至 2 字（已裁決 #4）。
  */
 export function collapseRepeatedCjkChars(text: string): string {
   return text.replace(
     /([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])\1+/g,
-    (run, ch: string) => (REDUPLICATED_CHARS.has(ch) ? run : ch)
+    (run, ch: string) => {
+      if (!REDUPLICATED_CHARS.has(ch)) return ch;
+      return run.length > 2 ? ch + ch : run;
+    }
   );
 }
 

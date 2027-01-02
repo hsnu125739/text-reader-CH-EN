@@ -155,14 +155,22 @@ export function useReaderSearch(deps: UseReaderSearchDeps): ReaderSearch {
     }
   }, [jumpNonce, deps.visibleStart, deps.visibleEnd, doc.blocks]);
 
-  // Ctrl/Cmd+F 開啟文件內搜尋（閱讀頁內取代瀏覽器尋找，命中可跳轉定位）
+  // Ctrl/Cmd+F 開啟文件內搜尋（排除開啟中的 modal dialog 與編輯中 textarea；重複按重新聚焦）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+        if (document.querySelector('[role="dialog"]')) return;
+        const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (activeTag === 'TEXTAREA') return;
         e.preventDefault();
         const d = depsRef.current;
         if (d.isScriptMode) d.exitScriptMode();
         setOpen(true);
+        const input = document.querySelector<HTMLInputElement>('.search-panel-input');
+        if (input) {
+          input.focus();
+          input.select();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);

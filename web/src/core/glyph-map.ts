@@ -124,7 +124,8 @@ export function makeGlyphMapEntry(
   input: MakeGlyphMapEntryInput,
 ): GlyphMapEntry | undefined {
   const fontName = normalizeGlyphFontName(input.fontName);
-  const codePoint = input.char.codePointAt(0);
+  const chars = [...input.char];
+  const codePoint = chars.length === 1 ? chars[0].codePointAt(0) : undefined;
   const value = input.value.trim();
   // 還原字長度有界（與匯入驗證一致，避免自家備份匯入時被拒）
   if (
@@ -170,22 +171,24 @@ export type GlyphMapUpsertOutcome =
   | 'conflict-kept'
   | 'contested';
 
+export type GlyphMapUpsertMode = 'interactive' | 'merge';
+
 /**
  * 同鍵 upsert 衝突裁決（純函數）：回傳應保留之紀錄與結果分類。
- * - 使用者確認（incoming user）永遠勝出並清除 contested（手動裁決）。
- * - 同值：較高優先序／信心者勝（證據升級）；既有 contested 保留
- *   （非 user 證據不解除衝突）。
- * - 異值且挑戰信心達自動門檻：標記 contested（既有值為主值、挑戰者
- *   記錄於 contested），停止自動套用待使用者確認；已 contested 時
- *   挑戰者以較強證據（優先序→信心）更新。
+ * - interactive（使用者當場手動確認）：incoming user 永遠勝出並清除 contested。
+ * - merge（備份匯入／舊鍵遷移）：異值 user vs user 不靜默覆蓋既有確認，
+ *   保留既有為主值並標記 contested；同值合併保留任一方的 contested。
+ * - 同值：較高優先序／信心者勝（證據升級）；既有或入站 contested 保留。
+ * - 異值且挑戰信心達自動門檻：標記 contested 停止自動套用待使用者確認。
  * - 異值弱證據（信心 <0.7）：不挑戰，保留既有（conflict-kept）。
  */
 export function resolveGlyphMapUpsert(
   existing: GlyphMapEntry | undefined,
   incoming: GlyphMapEntry,
+  mode: GlyphMapUpsertMode = 'interactive',
 ): { entry: GlyphMapEntry; outcome: GlyphMapUpsertOutcome } {
   if (!existing) return { entry: incoming, outcome: 'inserted' };
-  if (incoming.source === 'user') {
+  if (incoming.source === 'user' && mode === 'interactive') {
     const { contested: _cleared, ...rest } = incoming;
     return { entry: rest, outcome: 'replaced' };
   }
@@ -195,14 +198,27 @@ export function resolveGlyphMapUpsert(
   const incomingWins =
     priorityDiff > 0 || (priorityDiff === 0 && confidenceDiff > 0);
   if (existing.value === incoming.value) {
-    if (!incomingWins) return { entry: existing, outcome: 'kept' };
-    // 證據升級保留既有 contested（衝突未解，不因同值證據解除）
+    const mergedContested = existing.contested ?? incoming.contested;
+    if (!incomingWins) {
+      if (!existing.contested && mergedContested) {
+        return {
+          entry: { ...existing, contested: mergedContested },
+          outcome: 'replaced',
+        };
+      }
+      return { entry: existing, outcome: 'kept' };
+    }
     return {
-      entry: existing.contested
-        ? { ...incoming, contested: existing.contested }
+      entry: mergedContested
+        ? { ...incoming, contested: mergedContested }
         : incoming,
       outcome: 'replaced',
     };
+  }
+  // merge 模式中 incoming 為 user 但 existing 非 user：直接勝出（保留既有無衝突語意）
+  if (incoming.source === 'user' && existing.source !== 'user') {
+    const { contested: _cleared, ...rest } = incoming;
+    return { entry: rest, outcome: 'replaced' };
   }
   if (incoming.confidence < GLYPH_AUTO_APPLY_THRESHOLD) {
     return { entry: existing, outcome: 'conflict-kept' };
@@ -264,7 +280,11 @@ export function mergeGlyphMapEntries(
   for (const raw of entries) {
     const entry = canonicalizeGlyphMapEntry(raw);
     if (!entry) continue;
-    const { entry: merged } = resolveGlyphMapUpsert(byKey.get(entry.key), entry);
+    const { entry: merged } = resolveGlyphMapUpsert(
+      byKey.get(entry.key),
+      entry,
+      'merge',
+    );
     byKey.set(entry.key, merged);
   }
   return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));

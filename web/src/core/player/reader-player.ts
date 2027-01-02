@@ -123,6 +123,7 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
   private unlocking = false;
   private lastUnlockError: string | null = null;
   private generation = 0;
+  private playbackController: AbortController | null = null;
   private audioSource: SentenceAudioSource;
   private listeners = new Set<PlayerStateListener>();
   private sleepInterval: number | null = null;
@@ -243,9 +244,29 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
    * 中斷）保留使用者明示的預載批次；文件切換、朗讀設定／詞典
    * 失效時不保留並取消整批（呼叫端先 cancelPreload）。
    */
-  private abortAllInFlight(preservePreload = true): void {
+  private abortAllInFlight(preservePreload = true, keepCacheKey?: string): void {
+    this.playbackController?.abort();
+    this.playbackController = null;
     this.adapters.backgroundTasks?.cancel({ kind: 'speech-prefetch' });
-    this.audioSource.abortAll({ preservePreload });
+    this.audioSource.abortAll({ preservePreload, keepCacheKey });
+  }
+
+  /** 語音設定／詞典／當前朗讀窗失效：中止 loading 避免卡死並釋放過期暫停音訊 */
+  private invalidateCurrentSpeech(): void {
+    this.cancelPreload();
+    this.abortAllInFlight(false);
+    if (this.state.status.kind === 'loading') {
+      this.generation++;
+      this.unlocking = false;
+      this.audio.pause();
+      this.revokeBlobUrl();
+      this.audio.src = '';
+      this.patchState({ status: { kind: 'paused' } });
+      this.updateMediaSessionState('paused');
+    } else if (this.state.status.kind !== 'playing') {
+      this.revokeBlobUrl();
+      this.audio.src = '';
+    }
   }
 
   private cancelPreload(): void {
@@ -338,9 +359,19 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
 
   setDocument(doc: DocumentRecord | null): void {
     if (doc && this.doc && doc.id === this.doc.id) {
+      const samePageCategories = (
+        a?: Record<number, DocCategory>,
+        b?: Record<number, DocCategory>,
+      ): boolean => {
+        if (a === b) return true;
+        if (!a || !b) return false;
+        const ka = Object.keys(a);
+        if (ka.length !== Object.keys(b).length) return false;
+        return ka.every((k) => a[Number(k)] === b[Number(k)]);
+      };
       const categoryChanged =
         doc.category !== this.doc.category ||
-        Boolean(doc.pageCategories) !== Boolean(this.doc.pageCategories);
+        !samePageCategories(doc.pageCategories, this.doc.pageCategories);
       // C-170：重新分析／整理後定位窗朗讀內容改變時，中止進行中的預跑合成
       // （避免為已不存在的句子消耗 TTS 額度並寫入無用快取）；未改變者預跑與快取原樣保留。
       const windowChanged =
@@ -348,13 +379,7 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
         speechWindowIdentity(doc, this.state.currentIndex, this.settings.prefetchCount);
       this.doc = doc;
       if (categoryChanged || windowChanged) {
-        this.cancelPreload();
-        this.abortAllInFlight(false);
-        // 中止進行中的當前句合成時退回 paused，避免 status 卡在 loading
-        if (this.state.status.kind === 'loading') {
-          this.generation++;
-          this.patchState({ status: { kind: 'paused' } });
-        }
+        this.invalidateCurrentSpeech();
       }
       if (doc.sentences.length > 0) {
         // 非播放中且定位窗已變：依進度語意錨點重新定位（C-165），不沿用舊 index
@@ -399,8 +424,7 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
     this.settings = settings;
     this.audio.playbackRate = settings.playbackRate;
     if (speechOptionsChanged) {
-      this.cancelPreload();
-      this.abortAllInFlight(false);
+      this.invalidateCurrentSpeech();
     }
     if (this.state.playbackRate !== settings.playbackRate) {
       this.patchState({ playbackRate: settings.playbackRate });
@@ -409,8 +433,7 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
 
   updateLexicon(entries: readonly LexiconEntry[]): void {
     this.userLexicon = entries;
-    this.cancelPreload();
-    this.abortAllInFlight(false);
+    this.invalidateCurrentSpeech();
   }
 
   async playFrom(index: number): Promise<void> {
@@ -435,7 +458,9 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
     }
 
     const gen = ++this.generation;
-    this.abortAllInFlight();
+    this.playbackController?.abort();
+    const playbackController = new AbortController();
+    this.playbackController = playbackController;
     this.unlocking = false;
     this.audio.pause();
     this.revokeBlobUrl();
@@ -454,12 +479,16 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
     this.unlockAudio();
 
     try {
+      const keepKey = await this.audioSource.keyOf(prepared);
+      if (gen !== this.generation || !this.doc) return;
+      this.adapters.backgroundTasks?.cancel({ kind: 'speech-prefetch' });
+      this.audioSource.abortAll({ preservePreload: true, keepCacheKey: keepKey });
       const { blob } = await this.audioSource.fetch(
         this.doc,
         this.doc.sentences[clamped],
         prepared,
         this.settings.cacheLimitBytes,
-        { kind: 'playback' },
+        { kind: 'playback', signal: playbackController.signal },
       );
       if (gen !== this.generation) return;
 
@@ -637,7 +666,7 @@ export class ReaderPlayer implements PlayerFacade, PlayerPreloadPort {
   }
 
   private handleEnded = (): void => {
-    if (this.unlocking || !this.doc) return;
+    if (this.unlocking || !this.doc || this.state.status.kind !== 'playing') return;
     const nextIdx = this.state.currentIndex + 1;
     if (nextIdx >= this.doc.sentences.length) {
       this.patchState({ status: { kind: 'idle' } });

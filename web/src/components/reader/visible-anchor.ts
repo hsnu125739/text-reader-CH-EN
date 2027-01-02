@@ -66,8 +66,12 @@ export function useInitialReadableScroll(options: {
   readMode: boolean;
   blocks: readonly { id: string }[];
   isSkippedDisplay: (block: { id: string }) => boolean;
+  /** 播放器目前所屬文件 ID；未對齊 docId 時退回 docLastSentenceIndex 避免與 player.setDocument 時序打架 */
+  playerDocId?: string | null;
   currentIndex: number;
   currentBlockId: string | null;
+  fallbackLastIndex?: number;
+  fallbackBlockId?: string | null;
   blockRefs: ReadonlyMap<string, HTMLElement>;
   reviewBarHeight: number;
   expandWindowToBlock: (blockIndex: number) => void;
@@ -81,15 +85,29 @@ export function useInitialReadableScroll(options: {
   useLayoutEffect(() => {
     const opts = optionsRef.current;
     if (!opts.readMode || doneDocIdRef.current === opts.docId) return;
+    const playerSynced = opts.playerDocId === undefined || opts.playerDocId === opts.docId;
+    const effectiveIndex = playerSynced
+      ? opts.currentIndex
+      : (opts.fallbackLastIndex ?? opts.currentIndex);
+    const effectiveBlockId = playerSynced
+      ? opts.currentBlockId
+      : (opts.fallbackBlockId ?? opts.currentBlockId);
     const targetIdx =
-      opts.currentIndex > 0
-        ? opts.blocks.findIndex((b) => b.id === opts.currentBlockId)
+      effectiveIndex > 0
+        ? opts.blocks.findIndex((b) => b.id === effectiveBlockId)
         : firstReadableBlockIndex(opts.blocks, opts.isSkippedDisplay);
     doneDocIdRef.current = opts.docId;
-    if (targetIdx <= 0) return;
+    if (targetIdx <= 0) {
+      if (effectiveIndex === 0 && window.scrollY > 0) {
+        opts.programmaticScrollUntil.current = Date.now() + 900;
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+      return;
+    }
     const target = opts.blocks[targetIdx];
     const el = opts.blockRefs.get(target.id);
     if (!el) {
+      opts.skipAutoFollowOnceRef.current = true;
       opts.pendingScrollBlockRef.current = target.id;
       opts.expandWindowToBlock(targetIdx);
       return;

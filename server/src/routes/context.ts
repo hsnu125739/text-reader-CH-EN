@@ -24,6 +24,8 @@ export interface AppDeps {
   now?: () => Date;
   /** 測試注入用；未提供時用 app.ts 的 isolate 級共用 store（O1/D-16） */
   ttsIdempotencyStore?: TtsIdempotencyStore;
+  /** 來源 IP 擷取（本機 Node 讀 socket remoteAddress 防偽造標頭；Worker 預設讀 CF-Connecting-IP） */
+  getClientIp?: (c: { req: { header(name: string): string | undefined }; env?: unknown }) => string | undefined;
 }
 
 export interface RouteContext {
