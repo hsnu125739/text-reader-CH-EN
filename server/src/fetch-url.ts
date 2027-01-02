@@ -1,3 +1,4 @@
+import type { FetchUrlResponse } from '@reader/shared/contract';
 import { HttpError } from './errors.js';
 
 /**
@@ -10,12 +11,7 @@ import { HttpError } from './errors.js';
 
 export type HostResolver = (hostname: string) => Promise<string[]>;
 
-export interface FetchUrlResult {
-  finalUrl: string;
-  sourceFormat: 'gdoc' | 'url';
-  contentType: string;
-  html: string;
-}
+export type FetchUrlResult = FetchUrlResponse;
 
 export interface FetchUrlOptions {
   fetchFn?: typeof fetch;
@@ -217,13 +213,20 @@ export function normalizeTargetUrl(rawUrl: string): { url: URL; sourceFormat: 'g
   return { url: parsed, sourceFormat: 'url' };
 }
 
+function formatSizeLimit(maxBytes: number): string {
+  const mb = maxBytes / (1024 * 1024);
+  if (mb >= 1 && Number.isInteger(mb)) return `${mb} MB`;
+  return `${maxBytes} bytes`;
+}
+
 async function readBodyWithLimit(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const limitLabel = formatSizeLimit(maxBytes);
   const contentLengthHeader = res.headers.get('content-length');
   if (contentLengthHeader) {
     const declared = Number(contentLengthHeader);
     if (Number.isFinite(declared) && declared > maxBytes) {
       await res.body?.cancel();
-      throw new HttpError(400, 'URL_FETCH_FAILED', '網頁回應大小超過 5 MB 上限。');
+      throw new HttpError(400, 'URL_FETCH_FAILED', `網頁回應大小超過 ${limitLabel} 上限。`);
     }
   }
   if (!res.body) return new Uint8Array(0);
@@ -238,7 +241,7 @@ async function readBodyWithLimit(res: Response, maxBytes: number): Promise<Uint8
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
-        throw new HttpError(400, 'URL_FETCH_FAILED', '網頁回應大小超過 5 MB 上限。');
+        throw new HttpError(400, 'URL_FETCH_FAILED', `網頁回應大小超過 ${limitLabel} 上限。`);
       }
       chunks.push(value);
     }

@@ -150,6 +150,8 @@ export interface ReaderSessionIntents {
     target: SessionLocateTarget,
     options?: SessionLocateOptions,
   ) => Promise<SessionLocateResult | null>;
+  /** PUA 對話框縮圖載入原始檔（經 session 調度，避免 UI 直觸 IDB） */
+  loadSourceBuffer: (doc: DocumentRecord) => Promise<ArrayBuffer | null>;
   // 離線預載（F3）：估算（不耗額度）與批次預載，轉發播放器門面
   estimatePreload: PlayerPreloadPort['estimatePreload'];
   preload: PlayerPreloadPort['preload'];

@@ -22,6 +22,15 @@ export function isUpstreamTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
 }
 
+/**
+ * 上游錯誤消毒（S9）：細節只進 server log，對外只回通用訊息＋HTTP 狀態，
+ * 不洩漏 Gemini/GCP 回應片段。
+ */
+export function upstreamError(context: string, status: number, detail: string): HttpError {
+  console.error(`[upstream] ${context} HTTP ${status}: ${detail.slice(0, 500)}`);
+  return new HttpError(502, 'UPSTREAM_ERROR', `${context}失敗（HTTP ${status}），請稍後再試。`);
+}
+
 export function upstreamFetchError(context: string, err: unknown): HttpError {
   const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   if (isUpstreamTimeout(err)) {

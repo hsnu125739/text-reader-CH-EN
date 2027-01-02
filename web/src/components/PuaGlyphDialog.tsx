@@ -4,7 +4,6 @@ import {
   renderPuaGlyphThumbnails,
   type PuaGlyphInfo,
 } from '../core/pua';
-import { resolveSourceBuffer } from '../core/staged-loader';
 import { Dialog } from './Dialog';
 
 interface PuaGlyphDialogProps {
@@ -13,6 +12,7 @@ interface PuaGlyphDialogProps {
   glyphs: readonly PuaGlyphInfo[];
   /** F3 跨文件對映衝突候選字（char -> [既有值, 挑戰者]） */
   contestedCandidates?: Record<string, string[]>;
+  loadSourceBuffer: (doc: DocumentRecord) => Promise<ArrayBuffer | null>;
   onClose: () => void;
   onApply: (glyphMap: Record<string, string>) => void;
   onRequestReupload: () => void;
@@ -23,6 +23,7 @@ export function PuaGlyphDialog({
   doc,
   glyphs,
   contestedCandidates,
+  loadSourceBuffer,
   onClose,
   onApply,
   onRequestReupload,
@@ -72,7 +73,7 @@ export function PuaGlyphDialog({
 
     void (async () => {
       try {
-        const buffer = await resolveSourceBuffer(doc);
+        const buffer = await loadSourceBuffer(doc);
         if (cancelled) return;
         if (!buffer) {
           setThumbs(new Map());
@@ -91,7 +92,7 @@ export function PuaGlyphDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, doc, glyphs]);
+  }, [open, doc, glyphs, loadSourceBuffer]);
 
   const mappedCount = glyphs.filter((g) => Boolean(draft[g.char]?.trim())).length;
   const hasSavedMap = Boolean(doc.glyphMap && Object.keys(doc.glyphMap).length > 0);

@@ -131,6 +131,50 @@ export function parseQuotaLimitEnv(value: string | undefined, fallback: number, 
   return parsed;
 }
 
+export interface QuotaLimitEnv {
+  TTS_LIMIT_WAVENET?: string;
+  TTS_LIMIT_NEURAL2?: string;
+  TTS_LIMIT_CHIRP3_HD?: string;
+}
+
+export function parseQuotaLimitsFromEnv(env: QuotaLimitEnv): Record<VoiceTier, number> {
+  return {
+    wavenet: parseQuotaLimitEnv(env.TTS_LIMIT_WAVENET, TIER_HARD_LIMITS.wavenet, 'TTS_LIMIT_WAVENET'),
+    neural2: parseQuotaLimitEnv(env.TTS_LIMIT_NEURAL2, TIER_HARD_LIMITS.neural2, 'TTS_LIMIT_NEURAL2'),
+    chirp3_hd: parseQuotaLimitEnv(
+      env.TTS_LIMIT_CHIRP3_HD,
+      TIER_HARD_LIMITS.chirp3_hd,
+      'TTS_LIMIT_CHIRP3_HD'
+    ),
+  };
+}
+
+export function buildQuotaTiers(
+  usage: Partial<Record<VoiceTier, number>>,
+  limits: Record<VoiceTier, number>
+): QuotaStatus['tiers'] {
+  return {
+    wavenet: {
+      tier: 'wavenet',
+      usedChars: usage.wavenet ?? 0,
+      hardLimitChars: limits.wavenet,
+      freeTierChars: TIER_FREE_CHARS.wavenet,
+    },
+    neural2: {
+      tier: 'neural2',
+      usedChars: usage.neural2 ?? 0,
+      hardLimitChars: limits.neural2,
+      freeTierChars: TIER_FREE_CHARS.neural2,
+    },
+    chirp3_hd: {
+      tier: 'chirp3_hd',
+      usedChars: usage.chirp3_hd ?? 0,
+      hardLimitChars: limits.chirp3_hd,
+      freeTierChars: TIER_FREE_CHARS.chirp3_hd,
+    },
+  };
+}
+
 export function emptyQuotaData(): QuotaData {
   return { months: {}, aiDaily: {}, authFailures: {}, anomalies: [] };
 }
@@ -176,26 +220,7 @@ export class MemoryQuotaStore implements QuotaStore {
 
       return {
         monthKey,
-        tiers: {
-          wavenet: {
-            tier: 'wavenet',
-            usedChars: monthUsage.wavenet ?? 0,
-            hardLimitChars: this.limits.wavenet,
-            freeTierChars: TIER_FREE_CHARS.wavenet,
-          },
-          neural2: {
-            tier: 'neural2',
-            usedChars: monthUsage.neural2 ?? 0,
-            hardLimitChars: this.limits.neural2,
-            freeTierChars: TIER_FREE_CHARS.neural2,
-          },
-          chirp3_hd: {
-            tier: 'chirp3_hd',
-            usedChars: monthUsage.chirp3_hd ?? 0,
-            hardLimitChars: this.limits.chirp3_hd,
-            freeTierChars: TIER_FREE_CHARS.chirp3_hd,
-          },
-        },
+        tiers: buildQuotaTiers(monthUsage, this.limits),
         aiRequestsToday: this.data.aiDaily[dateKey] ?? 0,
         anomalies: this.data.anomalies.slice(-MAX_ANOMALIES_REPORTED),
       };

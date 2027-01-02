@@ -1,12 +1,13 @@
-import {
-  TIER_FREE_CHARS,
-  type QuotaAnomaly,
-  type QuotaStatus,
-  type VoiceTier,
+import type {
+  QuotaAnomaly,
+  QuotaStatus,
+  VoiceTier,
 } from '@reader/shared';
 import {
   AUTH_FAILURE_WINDOW_MS,
+  VOICE_TIERS,
   authThrottleState,
+  buildQuotaTiers,
   getBillingMonthKey,
   getTaipeiDateKey,
   resolveHardLimits,
@@ -51,8 +52,8 @@ export class D1QuotaStore implements QuotaStore {
 
     const usageMap: Partial<Record<VoiceTier, number>> = {};
     for (const row of quotaRows.results) {
-      if (row.tier === 'wavenet' || row.tier === 'neural2' || row.tier === 'chirp3_hd') {
-        usageMap[row.tier] = row.used_chars;
+      if ((VOICE_TIERS as readonly string[]).includes(row.tier)) {
+        usageMap[row.tier as VoiceTier] = row.used_chars;
       }
     }
 
@@ -63,26 +64,7 @@ export class D1QuotaStore implements QuotaStore {
 
     return {
       monthKey,
-      tiers: {
-        wavenet: {
-          tier: 'wavenet',
-          usedChars: usageMap.wavenet ?? 0,
-          hardLimitChars: this.limits.wavenet,
-          freeTierChars: TIER_FREE_CHARS.wavenet,
-        },
-        neural2: {
-          tier: 'neural2',
-          usedChars: usageMap.neural2 ?? 0,
-          hardLimitChars: this.limits.neural2,
-          freeTierChars: TIER_FREE_CHARS.neural2,
-        },
-        chirp3_hd: {
-          tier: 'chirp3_hd',
-          usedChars: usageMap.chirp3_hd ?? 0,
-          hardLimitChars: this.limits.chirp3_hd,
-          freeTierChars: TIER_FREE_CHARS.chirp3_hd,
-        },
-      },
+      tiers: buildQuotaTiers(usageMap, this.limits),
       aiRequestsToday: aiRow?.request_count ?? 0,
       anomalies: await this.recentAnomalies(),
     };

@@ -1207,6 +1207,16 @@ describe('Cloudflare Workers & D1QuotaStore', () => {
       };
       assert.equal(quotaJson.tiers.wavenet.usedChars, 10);
       assert.equal(quotaJson.tiers.wavenet.hardLimitChars, 10);
+
+      // Worker 缺 APP_PASSCODE 時回結構化 500 JSON＋X-Request-Id，不拋未攔截例外
+      const badRes = await worker.fetch(new Request('https://api.example/api/health'), {
+        DB: db,
+        ALLOWED_ORIGIN: 'https://example.github.io',
+      });
+      assert.equal(badRes.status, 500);
+      assert.ok(badRes.headers.get('X-Request-Id'));
+      const badJson = (await badRes.json()) as { error: { code: string } };
+      assert.equal(badJson.error.code, 'CONFIG_MISSING');
       assert.equal(quotaJson.aiRequestsToday, 2);
     } finally {
       close();

@@ -45,7 +45,11 @@ import {
   updateDocumentBlocks,
   updateDocumentReadingOptions,
 } from '../../core/rebuild';
-import { evictRawBuffer } from '../../core/staged-loader';
+import {
+  cacheRawBuffer,
+  evictRawBuffer,
+  getCachedRawBuffer,
+} from '../../core/staged-loader';
 import { invalidateTemplateOnUserOverride, matchTemplate } from '../../core/templates';
 import type { UserSettings } from '../../types/settings';
 import type { LexiconEntry } from '../../types/storage';
@@ -152,6 +156,7 @@ export class ReaderSessionController implements SessionLocatePort {
       confirmReviewBlock: (docId, block) => this.confirmReviewBlock(docId, block),
       blockEdit: (docId, op) => void this.handleBlockEdit(docId, op),
       applyGlyphMap: (glyphMap) => void this.handleApplyGlyphMap(glyphMap),
+      loadSourceBuffer: (doc) => this.loadSourceBuffer(doc),
       dismissPuaBanner: (key) => void this.handleDismissPuaBanner(key),
       changeCategory: (category) => void this.handleChangeCategory(category),
       changeReadingOption: (id, value) => {
@@ -295,6 +300,19 @@ export class ReaderSessionController implements SessionLocatePort {
   }
   private get lexicon() {
     return this.ports.stores?.lexicon ?? lexiconStore;
+  }
+
+  private async loadSourceBuffer(doc: DocumentRecord): Promise<ArrayBuffer | null> {
+    const cached = getCachedRawBuffer(doc.id);
+    if (cached) return cached;
+    const source = await this.sources.getByDocumentId(doc.id);
+    if (!source) return null;
+    const buf =
+      typeof source.data === 'string'
+        ? new TextEncoder().encode(source.data).buffer
+        : await source.data.arrayBuffer();
+    cacheRawBuffer(doc.id, buf);
+    return buf;
   }
 
   // ── commit 入口（S5 單一入口） ─────────────────────────────────

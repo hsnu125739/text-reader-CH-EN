@@ -7,7 +7,7 @@ import type {
   AiMergePairInput as ContractAiMergePairInput,
   AiOcrGlyphsRequest,
 } from '@reader/shared/contract';
-import { HttpError, upstreamFetchError } from './errors.js';
+import { HttpError, upstreamError, upstreamFetchError } from './errors.js';
 
 export type AiCleanBlockInput = ContractAiCleanBlockInput;
 
@@ -55,12 +55,6 @@ function toFiniteConfidence(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.min(1, Math.max(0, value))
     : 0;
-}
-
-/** 上游錯誤消毒（S9）：細節只進 server log，對外通用訊息 */
-function upstreamError(context: string, status: number, detail: string): HttpError {
-  console.error(`[upstream] ${context} HTTP ${status}: ${detail.slice(0, 500)}`);
-  return new HttpError(502, 'UPSTREAM_ERROR', `${context}失敗（HTTP ${status}），請稍後再試。`);
 }
 
 export function isValidDocCategory(value: unknown): value is DocCategory {

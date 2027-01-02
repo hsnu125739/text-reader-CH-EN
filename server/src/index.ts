@@ -2,12 +2,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { lookup } from 'node:dns/promises';
 import { resolve } from 'node:path';
 import { serve } from '@hono/node-server';
-import { TIER_HARD_LIMITS } from '@reader/shared';
 import { createApp } from './app.js';
 import { assertPasscode } from './auth.js';
 import { FileQuotaStore } from './file-quota-store.js';
 import { GcpTtsClient, parseServiceAccountKey } from './gcp-tts.js';
-import { parseQuotaLimitEnv } from './quota-store.js';
+import { parseQuotaLimitsFromEnv } from './quota-store.js';
 
 function loadEnvFile(filePath: string): void {
   if (!existsSync(filePath)) return;
@@ -49,15 +48,7 @@ const gcpKeyRaw =
 
 const quotaStore = new FileQuotaStore(
   resolve(process.cwd(), process.env.QUOTA_STORE_PATH?.trim() || './data/quota.json'),
-  {
-    wavenet: parseQuotaLimitEnv(process.env.TTS_LIMIT_WAVENET, TIER_HARD_LIMITS.wavenet, 'TTS_LIMIT_WAVENET'),
-    neural2: parseQuotaLimitEnv(process.env.TTS_LIMIT_NEURAL2, TIER_HARD_LIMITS.neural2, 'TTS_LIMIT_NEURAL2'),
-    chirp3_hd: parseQuotaLimitEnv(
-      process.env.TTS_LIMIT_CHIRP3_HD,
-      TIER_HARD_LIMITS.chirp3_hd,
-      'TTS_LIMIT_CHIRP3_HD'
-    ),
-  }
+  parseQuotaLimitsFromEnv(process.env)
 );
 
 const ttsClient = new GcpTtsClient(parseServiceAccountKey(gcpKeyRaw));

@@ -967,6 +967,7 @@ export function ReaderView(props: ReaderViewProps) {
         doc={doc}
         glyphs={puaGlyphs}
         contestedCandidates={session.ai.puaContested?.docId === doc.id ? session.ai.puaContested.candidates : undefined}
+        loadSourceBuffer={intents.loadSourceBuffer}
         onClose={() => setPuaOpen(false)}
         onApply={intents.applyGlyphMap}
         onRequestReupload={() => {

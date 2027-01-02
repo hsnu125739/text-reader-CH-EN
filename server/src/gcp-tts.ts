@@ -1,6 +1,10 @@
 import type { TtsLanguageCode, VoiceTier } from '@reader/shared';
-import { resolveVoiceTier } from '@reader/shared/contract';
-import { HttpError, upstreamFetchError } from './errors.js';
+import {
+  resolveVoiceTier,
+  type VoiceOption,
+  type VoicesResponse,
+} from '@reader/shared/contract';
+import { HttpError, upstreamError, upstreamFetchError } from './errors.js';
 
 export interface ServiceAccountKey {
   client_email: string;
@@ -8,17 +12,8 @@ export interface ServiceAccountKey {
   token_uri?: string;
 }
 
-export interface VoiceInfo {
-  name: string;
-  languageCode: TtsLanguageCode;
-  tier: VoiceTier;
-  ssmlGender: string;
-}
-
-export interface VoicesResponse {
-  voices: VoiceInfo[];
-  source: 'gcp' | 'fallback';
-}
+export type VoiceInfo = VoiceOption;
+export type { VoicesResponse };
 
 export interface TtsSynthesizeRequest {
   inputType: 'ssml' | 'text';
@@ -57,15 +52,6 @@ function extractGcpErrorMessage(detail: string): string {
     // 非 JSON 回應時直接回傳原始片段
   }
   return detail.trim().slice(0, 300);
-}
-
-/**
- * 上游錯誤消毒（S9）：細節只進 server log，對外只回通用訊息＋HTTP 狀態，
- * 不洩漏 Gemini/GCP 回應片段。
- */
-function upstreamError(context: string, status: number, detail: string): HttpError {
-  console.error(`[upstream] ${context} HTTP ${status}: ${detail.slice(0, 500)}`);
-  return new HttpError(502, 'UPSTREAM_ERROR', `${context}失敗（HTTP ${status}），請稍後再試。`);
 }
 
 function isSentenceTooLongError(status: number, message: string): boolean {

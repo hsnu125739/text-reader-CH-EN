@@ -48,7 +48,6 @@ export interface ReadingOptionContext {
 export interface ReadingOptionChoice {
   value: string;
   label: string;
-  appliesWhen?: (ctx: ReadingOptionContext) => boolean;
 }
 
 export type ReadingOptionId =
@@ -495,20 +494,7 @@ export function getApplicableReadingOptions(
       opt.appliesWhen({ category, features, roles })
     );
     if (!matchesOpt) continue;
-    if (!opt.choices) {
-      result.push(opt);
-      continue;
-    }
-    const filteredChoices = opt.choices.filter(
-      (choice) =>
-        !choice.appliesWhen ||
-        categories.some((category) => choice.appliesWhen!({ category, features, roles }))
-    );
-    result.push(
-      filteredChoices.length === opt.choices.length
-        ? opt
-        : { ...opt, choices: filteredChoices }
-    );
+    result.push(opt);
   }
   return result;
 }
