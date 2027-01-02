@@ -31,6 +31,8 @@ export interface RawBlock {
   order: number;
   text: string;
   rawText?: string;
+  /** F2 簡轉繁前的簡體原文（text 為繁體；見 shared TextBlock.sourceText） */
+  sourceText?: string;
   pageNumber?: number;
   subPage?: number;
 }

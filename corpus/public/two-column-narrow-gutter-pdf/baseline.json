@@ -1,0 +1,117 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "body": 5
+  },
+  "sentenceCount": 5,
+  "totalBillableChars": 370,
+  "sentenceHashes": [
+    "5987391ea1dcf31eac9793a95566d4d189efd400d85b00fb39ca427c18af2487",
+    "b30b7f74da5af459d58a94b46d2f4fb6f393fc6aaa79d08b5b241db6f247b6dc",
+    "182c3487599ce31293bc32167a28b0721c3c57fae8f4fefaaf946211d56f546e",
+    "dae9dee2da58a4c55c939767d6bc61db122db595ac3c39a33479e6c058755525",
+    "abdd6b733c4e8f977f7b224ee774f85822fc0a89933e2e104d1a557b41aa8b7e"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "c3a276307d985b0ae8b85d736a51d274b7d5f3148a27855899233a7fb38e3ed0",
+      "textPreview": "清晨的河面浮著薄霧，岸邊草葉沾滿露水，我沿著小路慢慢走，聽水鳥在蘆葦間輕聲鳴叫，橋影倒映在水裡隨…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "22f2a6cd8a19b5cce5514d5c5cda706622637607c7e052f50aab16b8f63e1579",
+      "textPreview": "賣早餐的阿姨擺好攤位，蒸籠冒著白煙，豆漿香氣飄過街角。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "edfb2394c7a027fb7984d4152e7fc0661f3b4e790d3af9869ae25f1ee0e9caca",
+      "textPreview": "她笑著問我要不要茶葉蛋。"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "47877a2ad382519aca25bdb04598b48185f8d661021e5a2f8921bbacbe7017b7",
+      "textPreview": "午後坐在窗邊讀書，陽光落在書頁上，讀到喜歡的段落，我停下來望著窗外的雲，生活留一點空白反而能看見…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "224811b9861187ac406dbb0fc041ef92c1cd995784c96ead3f4dad20d04f22fa",
+      "textPreview": "傍晚走到河邊，天空染成橘紅色我把散步寫進筆記，提醒自己慢慢走路，也慢慢看日子。"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "c3a276307d985b0ae8b85d736a51d274b7d5f3148a27855899233a7fb38e3ed0",
+      "textPreview": "清晨的河面浮著薄霧，岸邊草葉沾滿露水，我沿著小路慢慢走，聽水鳥在蘆葦間輕聲鳴叫，橋影倒映在水裡隨著微風輕輕晃動。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "22f2a6cd8a19b5cce5514d5c5cda706622637607c7e052f50aab16b8f63e1579",
+      "textPreview": "賣早餐的阿姨擺好攤位，蒸籠冒著白煙，豆漿香氣飄過街角。"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "edfb2394c7a027fb7984d4152e7fc0661f3b4e790d3af9869ae25f1ee0e9caca",
+      "textPreview": "她笑著問我要不要茶葉蛋。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "47877a2ad382519aca25bdb04598b48185f8d661021e5a2f8921bbacbe7017b7",
+      "textPreview": "午後坐在窗邊讀書，陽光落在書頁上，讀到喜歡的段落，我停下來望著窗外的雲，生活留一點空白反而能看見平常忽略的風景。"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "224811b9861187ac406dbb0fc041ef92c1cd995784c96ead3f4dad20d04f22fa",
+      "textPreview": "傍晚走到河邊，天空染成橘紅色我把散步寫進筆記，提醒自己慢慢走路，也慢慢看日子。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "5987391ea1dcf31eac9793a95566d4d189efd400d85b00fb39ca427c18af2487",
+      "chars": 92,
+      "preview": "<speak>清晨的河面浮著薄霧，岸邊草葉沾滿露水，我沿著小路慢慢走，聽水鳥在蘆葦間輕聲鳴叫，橋影倒映在水裡隨著微風輕輕晃動。<break time=\"320m…"
+    },
+    {
+      "hash": "b30b7f74da5af459d58a94b46d2f4fb6f393fc6aaa79d08b5b241db6f247b6dc",
+      "chars": 63,
+      "preview": "<speak>賣早餐的阿姨擺好攤位，蒸籠冒著白煙，豆漿香氣飄過街角。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "182c3487599ce31293bc32167a28b0721c3c57fae8f4fefaaf946211d56f546e",
+      "chars": 48,
+      "preview": "<speak>她笑著問我要不要茶葉蛋。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "dae9dee2da58a4c55c939767d6bc61db122db595ac3c39a33479e6c058755525",
+      "chars": 92,
+      "preview": "<speak>午後坐在窗邊讀書，陽光落在書頁上，讀到喜歡的段落，我停下來望著窗外的雲，生活留一點空白反而能看見平常忽略的風景。<break time=\"320m…"
+    },
+    {
+      "hash": "abdd6b733c4e8f977f7b224ee774f85822fc0a89933e2e104d1a557b41aa8b7e",
+      "chars": 75,
+      "preview": "<speak>傍晚走到河邊，天空染成橘紅色我把散步寫進筆記，提醒自己慢慢走路，也慢慢看日子。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

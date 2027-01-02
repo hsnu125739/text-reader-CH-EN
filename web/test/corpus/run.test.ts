@@ -89,6 +89,14 @@ function ensureGeneratedSources(): void {
     'epub-prose/source.epub',
     'prose-pdf/source.pdf',
     'vertical-pdf/source.pdf',
+    // 雙欄 A+B+D 合成案例（2027-01-02，幾何同 web/test/pdf-two-column.test.ts）
+    'two-column-narrow-gutter-pdf/source.pdf',
+    'two-column-partial-table-pdf/source.pdf',
+    'two-column-sidebar-pdf/source.pdf',
+    'toc-leader-guard-pdf/source.pdf',
+    'slides-two-column-pdf/source.pdf',
+    'bible-outline-number-guard-pdf/source.pdf',
+    'bible-verse-label-column-pdf/source.pdf',
   ];
   if (needed.every((rel) => existsSync(path.join(CORPUS_ROOT, 'public', rel)))) return;
   execFileSync(process.execPath, [path.join(CORPUS_ROOT, 'tools/generate-synthetic-cases.mjs')], {

@@ -3,7 +3,7 @@
   "blockCount": 6,
   "roleCounts": {
     "body": 3,
-    "numbered": 2,
+    "heading": 2,
     "quote": 1
   },
   "sentenceCount": 9,
@@ -21,7 +21,7 @@
   ],
   "blocks": [
     {
-      "role": "numbered",
+      "role": "heading",
       "level": 1,
       "skipped": false,
       "page": 1,
@@ -43,7 +43,7 @@
       "textPreview": "這是他守塔的第三十年。每一盞燈、每一道階梯，他都熟悉得像自己的掌紋。"
     },
     {
-      "role": "numbered",
+      "role": "heading",
       "level": 1,
       "skipped": false,
       "page": 2,
@@ -68,7 +68,7 @@
   "sentences": [
     {
       "block": 0,
-      "role": "numbered",
+      "role": "heading",
       "level": 1,
       "lang": "zh",
       "textHash": "4507deab9ab5f990cacf3722fd021b0fff65a6c77a801d939842a2fd1592d3db",
@@ -104,7 +104,7 @@
     },
     {
       "block": 3,
-      "role": "numbered",
+      "role": "heading",
       "level": 1,
       "lang": "zh",
       "textHash": "12e830e2f89f1ee54f648b68b90cc3f78f9faa951d50da8443ba849b290d831d",

@@ -1,0 +1,305 @@
+{
+  "version": 2,
+  "blockCount": 4,
+  "roleCounts": {
+    "body": 4
+  },
+  "sentenceCount": 20,
+  "totalBillableChars": 1180,
+  "sentenceHashes": [
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "dd2827de572ddc2495777191207959204d721ede2f333104acc0382af273b4cf",
+    "cb6df18543be7cc2ac14f9cd104cd9f1f1df7d208abb447e1481a802533de888",
+    "6548889aab9b7691d1bbbce77fc7d5f8af2db2ba1f8472371b1565f2d7fd6eed",
+    "0301872f947a0b14aa3ad030869167a60555e2b53a596119084b1a612d4cbc9b",
+    "dbbd28eda2f55a099f57daad34754b537d02825c3457cf22db67fa06ea5f92f4",
+    "eb0bff59eeb0b16a3acf1ebeee1dca9f84a156313c5b027c2ff725ad502c40f4",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+    "dd2827de572ddc2495777191207959204d721ede2f333104acc0382af273b4cf"
+  ],
+  "blocks": [
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "70d8219450f4ee8aa5b4f08a8fa9960fbf367660e4e85c346455a09c7da91a46",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。河邊的步道在清晨十分安靜，散步…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "b144882265398e3cf7b8fbed9a23522cd5c6b17866590614ce33d226bf074124",
+      "textPreview": "左欄表格第一項說明內容在此左欄表格第二項說明繼續延伸左欄表格第三項說明保持完整左欄表格第四項說明…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "65194f37f06e1b57dfa11ef300b2579c4a8c207bb697c533f5795f4d982a51a0",
+      "textPreview": "右欄表格第一項說明內容在此右欄表格第二項說明繼續延伸右欄表格第三項說明保持完整右欄表格第四項說明…"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "137f5dddc7fee16682113ffade3e748a463eb7694829f86727f6dceb6c736ab4",
+      "textPreview": "結尾段落河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。河邊的步道在清晨十分安…"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 0,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "827103925fa8df80cd45456c930c2d1733095b3d807fea1be85e61b2e2754e73",
+      "textPreview": "左欄表格第一項說明內容在此左欄表格第二項說明繼續延伸左欄表格第三項說明保持完整左欄表格第四項說明逐漸收尾左欄表格第五項說明告一段…"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "ff46202143777630ae8cb7be7a01a00d7ca8b0343f924073443f9e1c9e1db603",
+      "textPreview": "左欄表格第六項說明重新開始左欄表格第七項說明內容充實左欄表格第八項說明接近尾聲左欄表格第九項說明最後補充左欄表格第十項說明全部結…"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "3460896899afb0bb5b68338d7aca7831d62d27e3c985690c38d5e1e6ac0cb4a8",
+      "textPreview": "右欄表格第一項說明內容在此右欄表格第二項說明繼續延伸右欄表格第三項說明保持完整右欄表格第四項說明逐漸收尾右欄表格第五項說明告一段…"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "413d7ac63f129aedf25693e74863baded1865f4b8cc30644183af61f4fe89736",
+      "textPreview": "右欄表格第六項說明重新開始右欄表格第七項說明內容充實右欄表格第八項說明接近尾聲右欄表格第九項說明最後補充右欄表格第十項說明全部結…"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6536c0a7ff64d90f74203ef3475a3d39dcf138faa6927113140ed7dff8487352",
+      "textPreview": "結尾段落河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6e2031fa9d79aa8d3909b984ff1186582e0bf1b56eeeed6ccb27f460cbc19df8",
+      "textPreview": "河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "dd2827de572ddc2495777191207959204d721ede2f333104acc0382af273b4cf",
+      "chars": 69,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。<break time=\"320ms\"/></speak>"
+    },
+    {
+      "hash": "cb6df18543be7cc2ac14f9cd104cd9f1f1df7d208abb447e1481a802533de888",
+      "chars": 81,
+      "preview": "<speak>左欄表格第一項說明內容在此左欄表格第二項說明繼續延伸左欄表格第三項說明保持完整左欄表格第四項說明逐漸收尾左欄表格第五項說明告一段落。</speak…"
+    },
+    {
+      "hash": "6548889aab9b7691d1bbbce77fc7d5f8af2db2ba1f8472371b1565f2d7fd6eed",
+      "chars": 102,
+      "preview": "<speak>左欄表格第六項說明重新開始左欄表格第七項說明內容充實左欄表格第八項說明接近尾聲左欄表格第九項說明最後補充左欄表格第十項說明全部結束。<break …"
+    },
+    {
+      "hash": "0301872f947a0b14aa3ad030869167a60555e2b53a596119084b1a612d4cbc9b",
+      "chars": 81,
+      "preview": "<speak>右欄表格第一項說明內容在此右欄表格第二項說明繼續延伸右欄表格第三項說明保持完整右欄表格第四項說明逐漸收尾右欄表格第五項說明告一段落。</speak…"
+    },
+    {
+      "hash": "dbbd28eda2f55a099f57daad34754b537d02825c3457cf22db67fa06ea5f92f4",
+      "chars": 102,
+      "preview": "<speak>右欄表格第六項說明重新開始右欄表格第七項說明內容充實右欄表格第八項說明接近尾聲右欄表格第九項說明最後補充右欄表格第十項說明全部結束。<break …"
+    },
+    {
+      "hash": "eb0bff59eeb0b16a3acf1ebeee1dca9f84a156313c5b027c2ff725ad502c40f4",
+      "chars": 52,
+      "preview": "<speak>結尾段落河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "7b2e4f4fbed273ad78f6c9552d38b117a074f3cb4661069975215bd12a180b97",
+      "chars": 48,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。</speak>"
+    },
+    {
+      "hash": "dd2827de572ddc2495777191207959204d721ede2f333104acc0382af273b4cf",
+      "chars": 69,
+      "preview": "<speak>河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。<break time=\"320ms\"/></speak>"
+    }
+  ]
+}

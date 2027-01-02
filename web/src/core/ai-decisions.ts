@@ -892,6 +892,23 @@ export function applyAiMergeDecisions(
         ...(mergedStyle ? { style: mergedStyle } : {}),
         mergeChecked: true,
       };
+      // rawText／sourceText：組成皆有才以相同 join 規則重建（glyph
+      // 可逆性與 F2 簡體原文不丟）；缺一則清除，避免半段原文誤對應
+      if (prevBlock.rawText !== undefined && nextBlock.rawText !== undefined) {
+        mergedBlock.rawText = joinCrossPageText(prevBlock.rawText, nextBlock.rawText);
+        if (mergedBlock.rawText === mergedBlock.text) delete mergedBlock.rawText;
+      } else {
+        delete mergedBlock.rawText;
+      }
+      if (prevBlock.sourceText !== undefined && nextBlock.sourceText !== undefined) {
+        mergedBlock.sourceText = joinCrossPageText(
+          prevBlock.sourceText,
+          nextBlock.sourceText,
+        );
+        if (mergedBlock.sourceText === mergedBlock.text) delete mergedBlock.sourceText;
+      } else {
+        delete mergedBlock.sourceText;
+      }
       // 跨角色合併保留前塊角色，但清掉 aiChecked 讓 AI 以合併後全文重判角色
       if (roleDiffers) {
         delete mergedBlock.aiChecked;
@@ -1112,6 +1129,19 @@ export function carryAiDecisionsExact(
       if (merged.rawText === merged.text) delete merged.rawText;
     } else {
       delete merged.rawText;
+    }
+    // sourceText：F2 簡體原文同 rawText 規則重建（組成皆有才保留）
+    if (seq.every((i) => newBlocks[i].sourceText !== undefined)) {
+      merged.sourceText = seq.reduce(
+        (acc, i, pos) =>
+          pos === 0
+            ? newBlocks[i].sourceText!
+            : joinCrossPageText(acc, newBlocks[i].sourceText!),
+        '',
+      );
+      if (merged.sourceText === merged.text) delete merged.sourceText;
+    } else {
+      delete merged.sourceText;
     }
     applyCarriedAiDecision(merged, old, true);
     result[seq[0]] = merged;

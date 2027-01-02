@@ -25,6 +25,7 @@ import { LOW_CONFIDENCE_THRESHOLD } from '../../core/confidence';
 import type { Degradation } from '../../domain/types';
 import { loadPdfjs } from '../../core/pdfjs-loader';
 import { getPdfLayoutPolicy } from './layout-policy';
+import { convertBlocksIfSimplified } from '../../core/script-convert';
 import { structureBlocks, type WebParseResult } from '../../core/structure/hierarchy';
 import { stripFileExtension } from '../txt';
 import type { PageLine } from './types';
@@ -108,6 +109,8 @@ export interface PdfParseOptions {
   layoutDirection?: 'horizontal' | 'vertical';
   /** 前段已確立的文件級樣式接續狀態（供分段續載固定既有層級） */
   priorStyleState?: DocStyleState;
+  /** F2 簡轉繁強制轉換（分段續載沿用首段簡體判定，不逐段重判） */
+  forceSimplifiedConversion?: boolean;
   /**
    * 測試專用中間層 observer（階段 0 T3）：於 assembleBlocks 前以 PageLine
    * 摘要複本呼叫一次。生產路徑不得傳入；未傳入時行為與既往完全相同。
@@ -160,11 +163,12 @@ export async function parsePdfFile(
     const isRanged = Boolean(options?.pageRange);
     const rangeStart = isRanged ? Math.max(1, options!.pageRange!.start) : 1;
     const rangeEnd = isRanged ? Math.min(numPages, options!.pageRange!.end) : numPages;
-    const { pages, structHints, largeImagePageSet, scannedPageCount } = await extractPages(
-      pdfDoc,
-      { start: rangeStart, end: rangeEnd },
-      { ops: pdfjs.OPS, isRanged, onProgress }
-    );
+    const { pages, structHints, largeImagePageSet, scannedPageCount, puaFonts } =
+      await extractPages(
+        pdfDoc,
+        { start: rangeStart, end: rangeEnd },
+        { ops: pdfjs.OPS, isRanged, onProgress }
+      );
 
     const nonEmptyPages = pages.filter((p) => p.items.length > 0);
     const skippedImagePages = pages.filter((p) => p.items.length === 0).map((p) => p.pageNumber);
@@ -458,8 +462,34 @@ export async function parsePdfFile(
       dominantCategory,
       pageCategories
     );
+    // F2 書名候選：首頁最大字體行（封面／目錄頁書名）。量測 155 頁簡體書：
+    // metadata 無書名、首頁書名行 20pt（正文 14pt）被目錄區段標 toc 跳過，
+    // 舊邏輯退而取第一章名當書名。候選僅於 metadata 缺書名時優先於
+    // 第一標題；字級須明顯大於正文且非目錄標題／頁碼／導覽行。
+    const firstPageTitleCandidate = (() => {
+      let best: { text: string; fontSize: number } | undefined;
+      for (const line of normalizedLines) {
+        if (line.pageNumber !== rangeStart || line.isNoise) continue;
+        const text = line.text.trim();
+        if (text.length < 2 || text.length > 60) continue;
+        if (line.fontSize < bodySize * 1.25) continue;
+        if (/^(?:目\s*[錄录]|table\s+of\s+contents|contents)$/i.test(text)) continue;
+        if (!/[\u3400-\u9FFF\uF900-\uFAFFA-Za-z]/.test(text)) continue;
+        if (!best || line.fontSize > best.fontSize) {
+          best = { text, fontSize: line.fontSize };
+        }
+      }
+      return best?.text;
+    })();
+    // F2 簡轉繁：區塊組裝＋結構提示套用後、Clean／Structure 角色判定前
+    // 轉換（提示以簡體原文比對先行套用；角色規則見繁體關鍵詞）。
+    // 原文保留於區塊 sourceText；字典懶載入、失敗降級保留簡體。
+    const conversion = await convertBlocksIfSimplified(hintedBlocks, {
+      force: options?.forceSimplifiedConversion,
+    });
+    degradations.push(...conversion.degradations);
     const { blocks, alignedHints } = structureBlocks(
-      hintedBlocks,
+      conversion.blocks,
       hintedBlocks.map((b) => hintsById.get(b.id)),
       dominantCategory,
       pageCategories,
@@ -472,12 +502,21 @@ export async function parsePdfFile(
     const firstHeading =
       firstH1 ??
       blocks.find((b) => !b.skipped && (b.role === 'heading' || b.role === 'numbered'));
-    const title =
+    const rawTitle =
       dominantCategory === 'slides'
         ? firstHeading?.text.slice(0, 60) || metaTitle || stripFileExtension(fileName)
         : dominantCategory === 'bible_outline' && firstHeading && !CJK_CHAR_RE.test(metaTitle)
           ? firstHeading?.text.slice(0, 60)
-          : metaTitle || firstHeading?.text.slice(0, 60) || stripFileExtension(fileName);
+          : metaTitle ||
+            firstPageTitleCandidate?.slice(0, 60) ||
+            firstHeading?.text.slice(0, 60) ||
+            stripFileExtension(fileName);
+    // F2：簡體文件書名同批轉繁體（metadata／首頁書名行／檔名皆然；
+    // 第一標題已為繁體，s2tw 對繁體近冪等，重轉無害）
+    const title =
+      conversion.converted && conversion.convertText
+        ? conversion.convertText(rawTitle)
+        : rawTitle;
 
     return {
       title,
@@ -494,6 +533,8 @@ export async function parsePdfFile(
       fingerprintSignature,
       ...(templateId ? { templateId } : {}),
       ...(degradations.length > 0 ? { degradations } : {}),
+      ...(conversion.converted ? { convertedFromSimplified: true } : {}),
+      ...(Object.keys(puaFonts).length > 0 ? { puaFonts } : {}),
       blocks,
       layoutHints: alignedHints,
     };

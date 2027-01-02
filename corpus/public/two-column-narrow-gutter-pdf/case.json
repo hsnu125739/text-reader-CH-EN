@@ -1,0 +1,16 @@
+{
+  "id": "two-column-narrow-gutter-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "spoken": [
+      "清晨的河面浮著薄霧，岸邊草葉沾滿露水",
+      "午後坐在窗邊讀書，陽光落在書頁上"
+    ],
+    "mustNotSpeak": [
+      "沾午後",
+      "水上，讀到"
+    ]
+  }
+}

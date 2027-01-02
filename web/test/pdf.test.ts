@@ -611,7 +611,8 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
 
     const p3Active = doc.blocks.filter((b) => b.pageNumber === 3 && !b.skipped);
     expect(p3Active.some((b) => b.text.includes('第一章') && (b.role === 'heading' || b.role === 'numbered'))).toBe(true);
-    expect(p3Active.some((b) => b.text.includes('强调生命与一'))).toBe(true);
+    // F2：簡體文件轉繁呈現（原文保留於 sourceText）
+    expect(p3Active.some((b) => b.text.includes('強調生命與一'))).toBe(true);
     expect(p3Active.some((b) => b.text.includes('回目錄'))).toBe(false);
     expect(doc.blocks.some((b) => b.pageNumber === 3 && b.role === 'noise' && b.skipped && b.text.includes('回目錄'))).toBe(true);
   });
@@ -654,19 +655,20 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
 
     const p1 = doc.blocks.filter((b) => b.pageNumber === 1);
     expect(p1.map((b) => ({ role: b.role, skipped: b.skipped, text: b.text.slice(0, 6) }))).toEqual([
-      { role: 'numbered', skipped: false, text: '第一章 留在' },
+      // F2：章名升 heading、簡體正文轉繁呈現
+      { role: 'heading', skipped: false, text: '第一章 留在' },
       { role: 'noise', skipped: true, text: '回目錄 下一' },
-      { role: 'body', skipped: false, text: '强调生命与一' },
-      { role: 'body', skipped: false, text: '最近几个月，' },
-      { role: 'body', skipped: false, text: '相反的，我们' },
+      { role: 'body', skipped: false, text: '強調生命與一' },
+      { role: 'body', skipped: false, text: '最近幾個月，' },
+      { role: 'body', skipped: false, text: '相反的，我們' },
     ]);
 
     const p23Active = doc.blocks.filter((b) => (b.pageNumber === 2 || b.pageNumber === 3) && !b.skipped);
     expect(p23Active.map((b) => b.text)).toEqual([
-      '第二章 活力排的实行与相调',
-      '最近几个月，我在我的职事里有一个大的转弯，就是强调生命与一。圣经启示一位神、一位基督、一个成为肉体，以及一个基督的身体和神的召会。',
-      '神在生命里的救恩',
-      '新约圣经启示，神的救恩有两方面：救赎和在生命里的救恩。',
+      '第二章 活力排的實行與相調',
+      '最近幾個月，我在我的職事裡有一個大的轉彎，就是強調生命與一。聖經啟示一位神、一位基督、一個成為肉體，以及一個基督的身體和神的召會。',
+      '神在生命裡的救恩',
+      '新約聖經啟示，神的救恩有兩方面：救贖和在生命裡的救恩。',
     ]);
     expect(['heading', 'numbered']).toContain(p23Active[0].role);
   });
@@ -1175,7 +1177,7 @@ describe('PDF 智慧解析與中文直／橫排還原（真實 PDF 二進位測�
     );
     const active = doc.blocks.filter((b) => !b.skipped);
     expect(active.map((b) => [b.role, b.text.slice(0, 10)])).toEqual([
-      ['numbered', '第一篇 關於在神命定'],
+      ['heading', '第一篇 關於在神命定'], // F2 篇章編號升 heading
       ['numbered', '壹 成為有活力：'],
       ['numbered', '一 不斷與主交通。'],
       ['numbered', '二 徹底承認罪過犯失'],

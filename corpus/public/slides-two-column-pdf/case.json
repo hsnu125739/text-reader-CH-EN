@@ -1,0 +1,20 @@
+{
+  "id": "slides-two-column-pdf",
+  "license": "synthetic",
+  "category": "slides",
+  "expect": {
+    "category": "slides",
+    "roles": [
+      {
+        "startsWith": "雙欄投影片標題",
+        "role": "heading"
+      }
+    ],
+    "spoken": [
+      "左側第一條重點說明內容",
+      "左側第二條重點說明內容",
+      "右側第一條重點說明內容",
+      "右側第二條重點說明內容"
+    ]
+  }
+}

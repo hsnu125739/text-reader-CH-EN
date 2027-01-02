@@ -50,7 +50,7 @@ import { ReviewBar, type ReviewTab } from './reader/ReviewBar';
 import { ScriptView, type ScriptEditSelection, type ScriptFixDraft } from './reader/ScriptView';
 import { SegmentLoaderFooter } from './reader/SegmentLoaderFooter';
 import { ReaderPanels } from './reader/ReaderPanels';
-import { findVisibleAnchorBlock } from './reader/visible-anchor';
+import { findVisibleAnchorBlock, useInitialReadableScroll } from './reader/visible-anchor';
 import { useReaderSearch } from '../hooks/useReaderSearch';
 import { useReaderBookmarks } from '../hooks/useReaderBookmarks';
 import { useReaderPreload } from '../hooks/useReaderPreload';
@@ -202,6 +202,9 @@ export function ReaderView(props: ReaderViewProps) {
     [applicableOptions],
   );
   const rolePolicy = useMemo(() => resolveRolePolicy(settings), [settings]);
+  const isSkippedDisplay = (block: PersistedBlock): boolean =>
+    block.role === 'noise' || !isBlockIncludedByPolicy(block, rolePolicy) ||
+    rolePolicy[block.role] === 'skip';
   const isSkimMode = getReadingOption(settings, 'reading.preset') === 'skim';
 
   const reviewQueues = useMemo(() => deriveReviewQueues(doc.blocks), [doc.blocks]);
@@ -410,9 +413,7 @@ export function ReaderView(props: ReaderViewProps) {
   };
   const search = useReaderSearch({
     ...panelDeps,
-    isSkippedBlock: (block) =>
-      block.role === 'noise' || !isBlockIncludedByPolicy(block, rolePolicy) ||
-      rolePolicy[block.role] === 'skip',
+    isSkippedBlock: isSkippedDisplay,
     expandSkippedBlock: (blockId) =>
       setExpandedSkipped((prev) => (prev.has(blockId) ? prev : new Set(prev).add(blockId))),
   });
@@ -569,6 +570,17 @@ export function ReaderView(props: ReaderViewProps) {
     const el = sentenceRefs.current.get(playerState.currentIndex);
     if (el) scrollToElement(el);
   }, [playerState.currentIndex, autoFollow, mode.kind, visibleStart, visibleEnd, scrollToElement]);
+
+  // F2 首屏：開啟捲到第一個未跳過區塊（hook 內每文件一次）
+  useInitialReadableScroll({
+    docId: doc.id, readMode: mode.kind === 'read', blocks: doc.blocks,
+    isSkippedDisplay: (b) => isSkippedDisplay(b as PersistedBlock),
+    currentIndex: playerState.currentIndex,
+    currentBlockId: currentSentence?.blockId ?? null,
+    blockRefs: blockRefs.current, reviewBarHeight: reviewBarHeightRef.current,
+    expandWindowToBlock: panelDeps.expandWindowToBlock,
+    pendingScrollBlockRef, skipAutoFollowOnceRef, programmaticScrollUntil,
+  });
 
   function handleToggleEditMode() {
     if (!scriptMode) {
@@ -879,11 +891,7 @@ export function ReaderView(props: ReaderViewProps) {
                     activeSentencePos={
                       block.id === currentSentence?.blockId ? playerState.currentIndex : -1
                     }
-                    skipped={
-                      block.role === 'noise' ||
-                      !isBlockIncludedByPolicy(block, rolePolicy) ||
-                      rolePolicy[block.role] === 'skip'
-                    }
+                    skipped={isSkippedDisplay(block)}
                     expanded={expandedSkipped.has(block.id)}
                     onToggleSkipped={toggleSkippedPeek}
                     onPlaySentence={handlePlaySentence}

@@ -139,6 +139,8 @@ async function extractPdf(
   const classifyPages = params?.classifyPages ?? input.classifyPages;
   const layoutDirection = params?.layoutDirection ?? input.layoutDirection;
   const priorStyleState = params?.priorStyleState ?? input.priorStyleState;
+  const forceSimplifiedConversion =
+    params?.forceSimplifiedConversion ?? input.forceSimplifiedConversion;
   if (buffer.byteLength === 0) {
     throw new PipelineError('EMPTY_CONTENT', 'extract', 'PDF 檔案內容為空，未建立文件。');
   }
@@ -205,6 +207,7 @@ async function extractPdf(
       pageRange: range,
       layoutDirection,
       priorStyleState,
+      forceSimplifiedConversion,
     });
 
     // 依發生序：本層事實（範本比對／純文字分類）先於 pdf/ 分類失敗事實

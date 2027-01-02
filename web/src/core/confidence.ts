@@ -96,7 +96,12 @@ export function detectBlockQualityFlags<T extends StructuredBlock & { flags?: Bl
       nextFlags.push('heading_too_long');
     }
 
-    if (block.role === 'numbered' && block.numbering && !block.numbering.isBullet) {
+    // F2：章節標題升 heading 後保留 numbering，序列檢查同樣適用
+    if (
+      (block.role === 'numbered' || block.role === 'heading') &&
+      block.numbering &&
+      !block.numbering.isBullet
+    ) {
       const { sig, value, interval } = block.numbering;
       const prev = lastBySig.get(sig);
       if (prev && prev.interval === interval && value !== prev.value + 1) {

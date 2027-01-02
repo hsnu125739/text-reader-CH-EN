@@ -170,6 +170,13 @@ export interface TextBlock {
   text: string;
   /** 套用造字對映（glyphMap）前的原始文字，供修改或還原原文 */
   rawText?: string;
+  /**
+   * F2 簡轉繁前的簡體原文（僅簡體文件轉換後有值且與 text 不同時存在）：
+   * text 為繁體呈現／朗讀／搜尋文字，本欄保留簡體原文不遺失。
+   * 與 rawText 分工：rawText 屬造字對映可逆性，本欄屬文字系統轉換；
+   * 使用者編輯／拆分區塊文字後清除（不再對應），AI 合併時同 join 規則重建。
+   */
+  sourceText?: string;
   /** 來源頁碼（PDF / EPUB 有值） */
   pageNumber?: number;
   /** 虛擬切頁子頁序號（僅於同實體頁切出多個子頁時設置，供跨子頁 AI 合併判斷） */
@@ -352,6 +359,13 @@ export interface DocumentRecord {
   glyphMap?: Record<string, string>;
   /** AI 背景辨識的 PUA 造字預填建議（key: 單一 PUA 字元，未經確認不直接覆寫原文） */
   glyphSuggestions?: Record<string, PuaGlyphSuggestion>;
+  /**
+   * F3：PUA 字元在本文件出現過的字體清單（key: 單一 PUA 字元，value: 正規化
+   * 字體名清單，''=曾以缺失／通用字族出現）。抽取層逐字記錄（PDF），清單恰
+   * 一個真實字體時才可用於跨文件對映表查表／寫表；多字體歧義或舊文件無此
+   * 欄位時降級不猜（per-document glyphMap／Vision 行為不變）。
+   */
+  puaFonts?: Record<string, string[]>;
   /** 使用者按「忽略」時的未對映 PUA 碼位簽章；出現新造字時自動重新提示 */
   puaBannerDismissedKey?: string;
   /** 使用者手動「還原原文」後設為 true，避免重開文章又自動套回 AI 造字 */
@@ -381,6 +395,8 @@ export interface DocumentRecord {
     blocks: TextBlock[];
     /** S8：快照當下的區塊編輯次數，還原快照時一併還原（二次確認計數不遺失） */
     userBlockEditCount?: number;
+    /** F2：快照當下的簡轉繁狀態，還原快照時一併還原（區塊文字系統一致） */
+    convertedFromSimplified?: boolean;
     category?: DocCategory;
     /** S6：還原時類別來源一併還原（user/specified 不被還原動作洗掉） */
     categorySource?: CategorySource;
@@ -389,6 +405,12 @@ export interface DocumentRecord {
     pageCategoryConfidences?: Record<number, number>;
     savedAt: string;
   };
+  /**
+   * F2：本文件偵測為簡體並已以 OpenCC s2twp 本機查表轉為繁體呈現
+   * （區塊簡體原文保留於 TextBlock.sourceText）。分段續載據此強制
+   * 後續分段同樣轉換，不逐段重判；舊文件／繁體文件缺省。
+   */
+  convertedFromSimplified?: boolean;
   primaryLang: SentenceLang;
   blocks: TextBlock[];
   sentences: SentenceItem[];
@@ -493,6 +515,10 @@ export interface ParseResult {
   largeImagePages?: number[];
   fingerprintSignature?: FingerprintSignature;
   templateId?: string;
+  /** F2：解析產出已簡轉繁（區塊 sourceText 保留簡體原文） */
+  convertedFromSimplified?: boolean;
+  /** F3：抽取層逐字記錄之 PUA 字體清單（語意同 DocumentRecord.puaFonts） */
+  puaFonts?: Record<string, string[]>;
   blocks: TextBlock[];
 }
 

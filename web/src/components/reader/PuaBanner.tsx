@@ -98,7 +98,7 @@ export function PuaBanner({
         <div className="alert alert-warn pua-banner" role="status">
           <span>
             偵測到 {summary.unmapped} 種造字未對映（
-            {aiError ? 'AI 背景辨識暫時失敗' : '畫面保留原字，朗讀時會改以停頓帶過'}
+            {aiError ?? '畫面保留原字，朗讀時會改以停頓帶過'}
             ）
           </span>
           <div className="pua-banner-actions">

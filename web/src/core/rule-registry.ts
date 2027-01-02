@@ -17,11 +17,15 @@ import {
 import {
   CHAPTER_HEADING_RE,
   collapseCjkSpaces,
+  collapseRepeatedCjkChars,
+  collapseRepeatedPunctuation,
   isAcademicMetadataNoise,
   isCaptionLine,
   isDecorativeSeparator,
+  isEmptyHeadingText,
   isMusicalNotationNoise,
   isNavLinkLine,
+  isNotationDensityBlock,
   isSheetMusicMetaLine,
   isTocHeadingLine,
   isTocLeaderLine,
@@ -424,10 +428,43 @@ export const BLOCK_RULES: readonly BlockRule[] = [
       }),
   },
   {
+    id: 'common.empty-heading',
+    description: 'F4：移除無字母／數字／PUA 內容的空標題區塊（僅標點／符號／零寬佔位字元），不朗讀不顯示',
+    appliesTo: 'common',
+    apply: (blocks) =>
+      blocks.filter(
+        (block) =>
+          !(
+            (block.role === 'heading' || block.role === 'numbered') &&
+            isEmptyHeadingText(block.text)
+          )
+      ),
+  },
+  {
+    id: 'common.collapse-repeated-punctuation',
+    description: 'F1 第三層（全類別）：連續同標點摺疊為一字並統一全半形（,,→，、??→？；純英文摺疊為半形，省略號特例保留）',
+    appliesTo: 'common',
+    apply: (blocks) =>
+      blocks.map((block) => {
+        if (block.role === 'noise' || block.role === 'toc' || block.role === 'code') {
+          return block;
+        }
+        if (block.text.includes('://')) return block;
+        const text = collapseRepeatedPunctuation(block.text);
+        return text === block.text ? block : { ...block, text };
+      }),
+  },
+  {
     id: 'sheet_music.notation-noise',
     description: '濾除純和弦行、調號／拍號行與簡譜記號行',
     appliesTo: ['sheet_music'],
     apply: (blocks) => markNoiseWhere(blocks, isMusicalNotationNoise),
+  },
+  {
+    id: 'sheet_music.notation-density-noise',
+    description: 'F1 第一層：記譜行密度偵測（記譜字元佔比≥60% 且無連續2+漢字）標記略過，保留區塊不刪除',
+    appliesTo: ['sheet_music'],
+    apply: (blocks) => markNoiseWhere(blocks, isNotationDensityBlock),
   },
   {
     id: 'sheet_music.collapse-cjk-spaces',
@@ -456,6 +493,25 @@ export const BLOCK_RULES: readonly BlockRule[] = [
           ruleRole: 'meta' as BlockRole,
           skipped: true,
         };
+      }),
+  },
+  {
+    id: 'sheet_music.collapse-repeated-cjk',
+    description: 'F1 第二層：逐音符重字摺疊（同漢字相鄰連續≥2 且不在疊字詞保護表內者摺疊為一字；標題／meta 不動）',
+    appliesTo: ['sheet_music'],
+    apply: (blocks) =>
+      blocks.map((block) => {
+        if (
+          block.role === 'noise' ||
+          block.role === 'toc' ||
+          block.role === 'meta' ||
+          block.role === 'heading' ||
+          block.role === 'numbered'
+        ) {
+          return block;
+        }
+        const text = collapseRepeatedCjkChars(block.text);
+        return text === block.text ? block : { ...block, text };
       }),
   },
   {

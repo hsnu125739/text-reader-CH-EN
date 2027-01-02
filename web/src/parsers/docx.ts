@@ -7,11 +7,17 @@ import { stripFileExtension } from './txt';
 import { PipelineError } from '../domain/errors';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-const QUOTE_STYLE_NAME_RE = /^(?:經文|引文|強調引文|Quote|Intense Quote)$/i;
-const HEADING_STYLE_NAME_RE = /^(?:heading\s*([1-6])|標題\s*([1-6]))$/i;
-const CAPTION_STYLE_NAME_RE = /^(?:caption|圖表標題|題註)$/i;
-const TOC_STYLE_NAME_RE = /^(?:toc\s*(?:[1-9]|heading)|目錄)$/i;
-const GENERIC_CREATOR_RE = /^(?:microsoft(?:\s+office|\s+word)?|office|user|admin|administrator|author|unknown|anonymous)$/i;
+const QUOTE_STYLE_NAME_RE = /^(?:經文|经文|引文|強調引文|强调引文|Quote|Intense Quote)$/i;
+const HEADING_STYLE_NAME_RE = /^(?:heading\s*([1-6])|標題\s*([1-6])|标题\s*([1-6]))$/i;
+const CAPTION_STYLE_NAME_RE = /^(?:caption|圖表標題|图表标题|題註|题注)$/i;
+const TOC_STYLE_NAME_RE = /^(?:toc\s*(?:[1-9]|heading)|目錄|目录)$/i;
+/**
+ * F4：core.xml creator 若為產生工具／通用佔位名（python-docx 等程式庫
+ * 預設值）而非真實作者，不產生 meta 區塊，避免「已跳過：作者
+ * python-docx」之類無意義提示；真實作者名仍保留 meta 區塊（預設略過）。
+ */
+const GENERIC_CREATOR_RE =
+  /^(?:microsoft(?:\s+office|\s+word)?|office|word|user|admin|administrator|author|unknown|anonymous|python-docx|python|docx|pandoc|mammoth|libreoffice|openoffice(?:\.org)?|wps(?:\s+office)?|google(?:\s+docs)?|pages|keynote)$/i;
 const SKIP_XML_ELEMENTS = new Set(['del', 'instrText', 'fldChar', 'pPr', 'rPr']);
 const CHINESE_LEGAL_DIGITS = ['零', '壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖'];
 const CHINESE_SIMPLE_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
@@ -516,7 +522,7 @@ async function enrichBlocksFromDocxXml(
     const trimmedStyle = m.styleName?.trim() ?? '';
     const headingStyleMatch = trimmedStyle ? trimmedStyle.match(HEADING_STYLE_NAME_RE) : null;
     const headingStyleLvl = headingStyleMatch
-      ? Number.parseInt(headingStyleMatch[1] || headingStyleMatch[2], 10)
+      ? Number.parseInt(headingStyleMatch[1] || headingStyleMatch[2] || headingStyleMatch[3], 10)
       : undefined;
 
     let inferredRole: BlockRole | null = null;

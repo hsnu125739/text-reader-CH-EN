@@ -1,0 +1,16 @@
+{
+  "id": "two-column-sidebar-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "spoken": [
+      "河邊的步道在清晨十分安靜",
+      "側欄提示第一項內容",
+      "側欄提示第六項內容"
+    ],
+    "mustNotSpeak": [
+      "安靜，側欄提示第一項"
+    ]
+  }
+}

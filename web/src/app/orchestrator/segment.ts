@@ -5,6 +5,7 @@ import type {
 } from '@reader/shared';
 import { assignBlockAnchors } from '../../core/anchors';
 import { detectBlockQualityFlags } from '../../core/confidence';
+import { mergePuaFonts } from '../../core/glyph-map';
 import { applyGlyphMapToBlocks } from '../../core/pua';
 import { mergeSegmentIntoDocument } from '../../core/rebuild';
 import { buildSentencesFromBlocks } from '../../core/sentences';
@@ -61,6 +62,8 @@ export async function loadPendingSegment(
         ? { layoutDirection: doc.detectedLayout }
         : {}),
       ...(doc.styleState ? { priorStyleState: doc.styleState } : {}),
+      // F2：首段已判定簡體並轉換，續載段強制同轉（不逐段重判比例）
+      ...(doc.convertedFromSimplified ? { forceSimplifiedConversion: true } : {}),
     }
   );
   // 非 structured 格式續載走 Clean→Structure 階段子集（沿用既定
@@ -114,12 +117,17 @@ export async function loadPendingSegment(
     ),
     sentences: rawSentences,
   };
-  const { doc: nextDoc, mergedSegment, updatedMeta } = mergeSegmentIntoDocument(
+  const { doc: mergedDoc, mergedSegment, updatedMeta } = mergeSegmentIntoDocument(
     doc,
     rawSegment,
     target,
     chunkSkippedImagePages,
     chunkLargeImagePages
   );
+  // F3：續載段 PUA 字體紀錄聯集（同字元跨段多字體→歧義降級，不猜）
+  const puaFonts = mergePuaFonts(doc.puaFonts, parsed.puaFonts);
+  const nextDoc: DocumentRecord = puaFonts
+    ? { ...mergedDoc, puaFonts }
+    : mergedDoc;
   return { doc: nextDoc, segmentPayload: mergedSegment, meta: updatedMeta };
 }

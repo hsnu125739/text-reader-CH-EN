@@ -1,0 +1,94 @@
+%PDF-1.4
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [ 10 0 R ] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 560 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<21> <FE>
+endcodespacerange
+20 beginbfchar
+<21> <96D9>
+<22> <6B04>
+<23> <6295>
+<24> <5F71>
+<25> <7247>
+<26> <6A19>
+<27> <984C>
+<28> <5DE6>
+<29> <5074>
+<2A> <7B2C>
+<2B> <4E00>
+<2C> <689D>
+<2D> <91CD>
+<2E> <9EDE>
+<2F> <8AAA>
+<30> <660E>
+<31> <5167>
+<32> <5BB9>
+<33> <4E8C>
+<34> <53F3>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 33 /LastChar 52 /Widths [ 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 ] /ToUnicode 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding /FirstChar 33 /LastChar 52 /Widths [ 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 ] /ToUnicode 5 0 R >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding /FirstChar 33 /LastChar 52 /Widths [ 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 ] /ToUnicode 5 0 R >>
+endobj
+9 0 obj
+<< /Length 328 >>
+stream
+BT 0 Tr /F4 32 Tf 1 0 0 1 80 470 Tm <21222324252627> Tj ET
+BT 0 Tr /F3 20 Tf 1 0 0 1 80 360 Tm <28292A2B2C2D2E2F303132> Tj ET
+BT 0 Tr /F3 20 Tf 1 0 0 1 80 300 Tm <28292A332C2D2E2F303132> Tj ET
+BT 0 Tr /F3 20 Tf 1 0 0 1 560 360 Tm <34292A2B2C2D2E2F303132> Tj ET
+BT 0 Tr /F3 20 Tf 1 0 0 1 560 300 Tm <34292A332C2D2E2F303132> Tj ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 960 540 ] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 6 0 R /F4 7 0 R /F5 8 0 R >> >> /Contents 9 0 R >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000019 00000 n 
+0000000068 00000 n 
+0000000128 00000 n 
+0000000225 00000 n 
+0000000327 00000 n 
+0000000938 00000 n 
+0000001191 00000 n 
+0000001449 00000 n 
+0000001704 00000 n 
+0000002083 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+2252
+%%EOF

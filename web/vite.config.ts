@@ -52,7 +52,8 @@ export default defineConfig({
       },
       workbox: {
         // Precache 僅限 app shell（index.html、主 JS/CSS、圖示、manifest）：
-        // pdf.js（含 worker）、mammoth、jszip、Readability 與各格式 parser
+        // pdf.js（含 worker）、mammoth、jszip、Readability、opencc-js
+        // （F2 簡轉繁字典，僅簡體文件載入）與各格式 parser
         // 皆為匯入時才需要的 lazy chunk，排除於 precache 以縮小首次安裝體積。
         // 離線匯入取捨：這些 chunk 首次需連網載入；載入後由下方 runtime
         // CacheFirst 快取，之後離線匯入同格式才可用。若從未連網載入過，
@@ -92,6 +93,7 @@ export default defineConfig({
           if (id.includes('node_modules/mammoth/')) return 'vendor-mammoth';
           if (id.includes('node_modules/jszip/')) return 'vendor-jszip';
           if (id.includes('node_modules/@mozilla/readability/')) return 'vendor-readability';
+          if (id.includes('node_modules/opencc-js/')) return 'vendor-opencc';
           return undefined;
         },
       },

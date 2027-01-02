@@ -10,6 +10,7 @@ import {
   CURRENT_SCHEMA_VERSION,
   type AudioCacheEntry,
   type BookmarkRecord,
+  type GlyphMapEntry,
   type LexiconEntry,
   type SourceBlobRecord,
   type TombstoneRecord,
@@ -34,6 +35,7 @@ export function deriveSummary(doc: FullDocument): DocumentSummary {
     unmatchedOverrides: _unmatched,
     glyphMap: _glyphMap,
     glyphSuggestions: _glyphSuggestions,
+    puaFonts: _puaFonts,
     aiPreviewCache: _aiPreviewCache,
     styleState: _styleState,
     fingerprintSignature: _fingerprint,
@@ -208,4 +210,46 @@ export function validateBookmark(value: unknown): BookmarkRecord {
     throw invalid('bookmarks', 'anchor.sentenceHash');
   }
   return value as unknown as BookmarkRecord;
+}
+
+export function validateGlyphMapEntry(value: unknown): GlyphMapEntry {
+  if (!isRecord(value)) throw invalid('glyphMap', '(record)');
+  requireString(value, 'glyphMap', 'key');
+  requireString(value, 'glyphMap', 'fontName');
+  requireNumber(value, 'glyphMap', 'codePoint');
+  requireString(value, 'glyphMap', 'value');
+  requireNumber(value, 'glyphMap', 'confidence');
+  requireString(value, 'glyphMap', 'updatedAt');
+  if (
+    value.source !== 'user' &&
+    value.source !== 'vision' &&
+    value.source !== 'import'
+  ) {
+    throw invalid('glyphMap', 'source');
+  }
+  const codePoint = value.codePoint as number;
+  if (!Number.isInteger(codePoint) || codePoint < 0xe000 || codePoint > 0xf8ff) {
+    throw invalid('glyphMap', 'codePoint');
+  }
+  const confidence = value.confidence as number;
+  if (confidence < 0 || confidence > 1) throw invalid('glyphMap', 'confidence');
+  if (!(value.fontName as string) || !(value.value as string).trim()) {
+    throw invalid('glyphMap', 'fontName/value');
+  }
+  if (value.contested !== undefined) {
+    const c = value.contested;
+    if (
+      !isRecord(c) ||
+      typeof c.value !== 'string' ||
+      !c.value.trim() ||
+      typeof c.confidence !== 'number' ||
+      c.confidence < 0 ||
+      c.confidence > 1 ||
+      (c.source !== 'user' && c.source !== 'vision' && c.source !== 'import') ||
+      typeof c.updatedAt !== 'string'
+    ) {
+      throw invalid('glyphMap', 'contested');
+    }
+  }
+  return value as unknown as GlyphMapEntry;
 }

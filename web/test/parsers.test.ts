@@ -152,7 +152,8 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
 
     const utf8Doc = await parseLocalFile(makeFile(utf8Text, 'notes.txt', 'text/plain'));
     expect(utf8Doc.sourceFormat).toBe('txt');
-    expect(utf8Doc.blocks.map((b) => b.role)).toEqual(['numbered', 'body', 'noise', 'numbered', 'body']);
+    // F2：章節編號升 heading（第一章／第二章），其餘角色不變
+    expect(utf8Doc.blocks.map((b) => b.role)).toEqual(['heading', 'body', 'noise', 'numbered', 'body']);
     expect(utf8Doc.blocks[2].skipped).toBe(true);
 
     // Big5 編碼位元組：「中文測試」= A4 A4 A4 E5 B4 FA B8 D5
@@ -270,9 +271,9 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     const doc = await parseLocalFile(makeFile(epubBuf, 'book.epub'));
     expect(doc.title).toBe('測試電子書');
     expect(doc.blocks.map((b) => [b.pageNumber, b.role, b.text])).toEqual([
-      [1, 'numbered', '第一章 啟程'],
+      [1, 'heading', '第一章 啟程'], // F2 章節編號升 heading
       [1, 'body', '這是第一章的內容。'],
-      [2, 'numbered', '第二章 探索'],
+      [2, 'heading', '第二章 探索'], // F2 章節編號升 heading
       [2, 'quote', '名言佳句在此。'],
       [2, 'body', '這是第二章的正文。'],
     ]);
@@ -365,7 +366,7 @@ describe('多格式本機與網頁解析器（AC-04 / AC-06）', () => {
     const epubBuf = await zip.generateAsync({ type: 'arraybuffer' });
     const epubDoc = await parseLocalFile(makeFile(epubBuf, 'xyj.epub'));
     expect(epubDoc.blocks.map((b) => [b.role, b.text])).toEqual([
-      ['numbered', '第一回 靈根育孕源流出'],
+      ['heading', '第一回 靈根育孕源流出'], // F2 章回編號升 heading
       ['body', '將一元分為十二會，乃子、丑、寅、卯、辰、巳、午、未、申、酉、戌、亥。'],
     ]);
 

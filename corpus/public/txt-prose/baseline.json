@@ -3,8 +3,8 @@
   "blockCount": 5,
   "roleCounts": {
     "body": 3,
-    "noise": 1,
-    "numbered": 1
+    "heading": 1,
+    "noise": 1
   },
   "sentenceCount": 8,
   "totalBillableChars": 427,
@@ -20,7 +20,7 @@
   ],
   "blocks": [
     {
-      "role": "numbered",
+      "role": "heading",
       "level": 1,
       "skipped": false,
       "textHash": "17c10d199da91c5622ec33ee1a0c0e949053173f182b969da91c048528419f49",
@@ -54,7 +54,7 @@
   "sentences": [
     {
       "block": 0,
-      "role": "numbered",
+      "role": "heading",
       "level": 1,
       "lang": "zh",
       "textHash": "17c10d199da91c5622ec33ee1a0c0e949053173f182b969da91c048528419f49",

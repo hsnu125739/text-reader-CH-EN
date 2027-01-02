@@ -7,9 +7,16 @@ import type { DocumentSummary, FullDocument } from '../../domain/types';
 import { resolveProgressAnchor } from '../../domain/progress-anchor';
 import type { UserSettings } from '../../types/settings';
 import {
+  canonicalizeGlyphMapEntry,
+  mergeGlyphMapEntries,
+  resolveGlyphMapUpsert,
+  type GlyphMapUpsertOutcome,
+} from '../../core/glyph-map';
+import {
   CURRENT_SCHEMA_VERSION,
   type AudioCacheEntry,
   type BookmarkRecord,
+  type GlyphMapEntry,
   type LexiconEntry,
   type SourceBlobRecord,
   type TombstoneRecord,
@@ -30,6 +37,7 @@ import {
   validateAudioEntry,
   validateBookmark,
   validateFullDocument,
+  validateGlyphMapEntry,
   validateLexiconEntry,
   validateSettings,
   validateSource,
@@ -40,10 +48,12 @@ import {
 
 /**
  * adapters/db repository（S2 新儲存層，架構書 v2 §9）：
- * 九 store 兩層模型——summaries（書架只讀）＋documents（開書載入）同交易寫入，
- * sources／audioCache／settings／templates／lexicon／tombstones／bookmarks（F2）。
+ * 十 store 兩層模型——summaries（書架只讀）＋documents（開書載入）同交易寫入，
+ * sources／audioCache／settings／templates／lexicon／tombstones／bookmarks（F2）／
+ * glyphMap（F3 PUA 對映）。
  * 乾淨重設（Q-14/D-06）：新 DB 名稱＋schemaVersion 1 起，舊 reader-db 不遷移、不雙讀雙寫；
- * F2 升版 2 只增 bookmarks store，既有書架資料原地保留。
+ * F2 升版 2 只增 bookmarks store、F3 升版 3 只增 glyphMap store，
+ * 既有書架資料原地保留。
  * 刪除寫 tombstone 長期保留（C-166/D-07）；背景寫入查 tombstone，命中丟棄不復活。
  * audioCache LRU 以複合索引 key cursor 只讀 metadata（lastAccessedAt+byteLength），
  * 不全表載入 Blob（P24）。所有錯誤經 classifyStorageError 分類。
@@ -75,6 +85,7 @@ interface ReaderDB extends DBSchema {
     value: BookmarkRecord;
     indexes: { 'by-documentId': string };
   };
+  glyphMap: { key: string; value: GlyphMapEntry };
 }
 
 export const DB_NAME = 'text-reader-db';
@@ -102,6 +113,10 @@ function getDb(): Promise<IDBPDatabase<ReaderDB>> {
           // F2 書籤：只增 store，既有書架資料原地保留（能力 superset）
           const bookmarks = db.createObjectStore('bookmarks', { keyPath: 'id' });
           bookmarks.createIndex('by-documentId', 'documentId');
+        }
+        if (oldVersion < 3) {
+          // F3 PUA 對映表：只增 store（鍵=字體名+碼點），既有書架原地保留
+          db.createObjectStore('glyphMap', { keyPath: 'key' });
         }
       },
     }).catch((err: unknown) => {
@@ -633,6 +648,94 @@ export async function deleteBookmark(id: string): Promise<void> {
   });
 }
 
+// ── PUA 對映 glyphMap（F3）─────────────────────────────────────────────────
+
+interface GlyphMapStoreLike {
+  getAll: () => Promise<unknown[]>;
+  delete: (key: string) => Promise<void>;
+  put: (entry: GlyphMapEntry) => Promise<unknown>;
+}
+
+/**
+ * 舊鍵遷移（EUDC 家族合併）：store 內 tte 生成名鍵 canonical 化為 eudc、
+ * 同碼點多鍵經衝突裁決合一、降級清單條目移除；有變更才落盤重寫。
+ * 回傳遷移後全部條目。呼叫端須在 readwrite 交易內。
+ */
+async function migrateGlyphMapStore(
+  store: GlyphMapStoreLike,
+): Promise<GlyphMapEntry[]> {
+  const raw = (await store.getAll()).map((item) => validateGlyphMapEntry(item));
+  const merged = mergeGlyphMapEntries(raw);
+  const sortByKey = (list: GlyphMapEntry[]) =>
+    [...list].sort((a, b) => a.key.localeCompare(b.key));
+  if (JSON.stringify(sortByKey(raw)) !== JSON.stringify(merged)) {
+    for (const entry of raw) await store.delete(entry.key);
+    for (const entry of merged) await store.put(entry);
+  }
+  return merged;
+}
+
+/** 全部對映紀錄（表通常小；查表規劃在 core/glyph-map 純函數）。讀取時順帶舊鍵遷移落盤。 */
+export async function listGlyphMapEntries(): Promise<GlyphMapEntry[]> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction('glyphMap', 'readwrite');
+    return withTx(tx, () => migrateGlyphMapStore(tx.store));
+  });
+}
+
+export interface GlyphMapUpsertResult {
+  key: string;
+  outcome: GlyphMapUpsertOutcome;
+  entry: GlyphMapEntry;
+}
+
+/**
+ * 批次 upsert（單交易）：先舊鍵遷移，incoming canonical 化（降級清單
+ * 不寫表），同鍵衝突依 core/glyph-map 裁決（異值達門檻標記 contested
+ * 停止自動套用、使用者確認清除），回傳逐筆結果供呼叫端統計／提示。
+ * 刪除文件不刪對映（知識資產）。
+ */
+export async function upsertGlyphMapEntries(
+  entries: readonly GlyphMapEntry[],
+): Promise<GlyphMapUpsertResult[]> {
+  return guard(async () => {
+    const db = await getDb();
+    const tx = db.transaction('glyphMap', 'readwrite');
+    return withTx(tx, async () => {
+      const current = new Map(
+        (await migrateGlyphMapStore(tx.store)).map((e) => [e.key, e]),
+      );
+      const results: GlyphMapUpsertResult[] = [];
+      for (const rawIncoming of entries) {
+        const incoming = canonicalizeGlyphMapEntry(rawIncoming);
+        if (!incoming) {
+          results.push({
+            key: rawIncoming.key,
+            outcome: 'kept',
+            entry: rawIncoming,
+          });
+          continue;
+        }
+        const { entry, outcome } = resolveGlyphMapUpsert(
+          current.get(incoming.key),
+          incoming,
+        );
+        if (
+          outcome === 'inserted' ||
+          outcome === 'replaced' ||
+          outcome === 'contested'
+        ) {
+          await tx.store.put(entry);
+          current.set(entry.key, entry);
+        }
+        results.push({ key: incoming.key, outcome, entry });
+      }
+      return results;
+    });
+  });
+}
+
 // ── 設定 settings（只補缺省，Q-19） ─────────────────────────────────────────
 
 export async function getSettings(): Promise<UserSettings> {
@@ -664,6 +767,8 @@ export interface LibrarySnapshot {
   templates: TemplateFingerprintRecord[];
   /** F2：全部書籤（已刪除文件的書籤不匯出） */
   bookmarks: BookmarkRecord[];
+  /** F3：全部 PUA 對映紀錄（跨文件知識資產，隨書架匯出可選攜帶） */
+  glyphMapEntries: GlyphMapEntry[];
 }
 
 /**
@@ -675,10 +780,10 @@ export async function readLibraryForExport(): Promise<LibrarySnapshot> {
   return guard(async () => {
     const db = await getDb();
     const tx = db.transaction(
-      ['summaries', 'documents', 'settings', 'templates', 'lexicon', 'tombstones', 'bookmarks'],
+      ['summaries', 'documents', 'settings', 'templates', 'lexicon', 'tombstones', 'bookmarks', 'glyphMap'],
       'readonly',
     );
-    const [rawDocs, rawSummaries, rawSettings, rawTemplates, rawLexicon, tombstones, rawBookmarks] =
+    const [rawDocs, rawSummaries, rawSettings, rawTemplates, rawLexicon, tombstones, rawBookmarks, rawGlyphMap] =
       await Promise.all([
         tx.objectStore('documents').getAll(),
         tx.objectStore('summaries').getAll(),
@@ -687,6 +792,7 @@ export async function readLibraryForExport(): Promise<LibrarySnapshot> {
         tx.objectStore('lexicon').getAll(),
         tx.objectStore('tombstones').getAllKeys(),
         tx.objectStore('bookmarks').getAll(),
+        tx.objectStore('glyphMap').getAll(),
       ]);
     await tx.done;
     const tombstoned = new Set(tombstones);
@@ -723,6 +829,10 @@ export async function readLibraryForExport(): Promise<LibrarySnapshot> {
         .map((item) => validateBookmark(item))
         .filter((bookmark) => !tombstoned.has(bookmark.documentId))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+      // 匯出 canonical 化（tte→eudc 合併、降級條目不帶出；唯讀交易不落盤遷移）
+      glyphMapEntries: mergeGlyphMapEntries(
+        rawGlyphMap.map((item) => validateGlyphMapEntry(item)),
+      ),
     };
   });
 }
@@ -742,6 +852,11 @@ export interface LibraryImportInput {
    * 既有書籤（與「備份明示零書籤」區分，能力 superset）。
    */
   bookmarks: BookmarkRecord[] | null;
+  /**
+   * F3 PUA 對映紀錄（勾選匯入時傳入；未勾選或舊備份無欄位傳空陣列，
+   * 不動既有對映）。合併走衝突裁決（不整表覆蓋、不刪既有）。
+   */
+  glyphMapEntries?: GlyphMapEntry[];
 }
 
 export interface LibraryImportResult {
@@ -757,6 +872,12 @@ export interface LibraryImportResult {
   overwrittenTemplateCount: number;
   /** 實際寫入的書籤數（舊備份 null 時為 0，既有書籤未動） */
   bookmarkCount: number;
+  /** F3 實際寫入（新增或勝出覆寫）的對映數 */
+  glyphMapWrittenCount: number;
+  /** F3 同鍵異值弱證據、保留既有（未被備份覆寫）的對映數 */
+  glyphMapConflictKeptCount: number;
+  /** 同鍵異值達門檻、標記 contested 待使用者確認的對映數 */
+  glyphMapContestedCount: number;
 }
 
 /** 匯入預覽用：現有書架 id 與 tombstone id（標示覆蓋/復活） */
@@ -791,7 +912,7 @@ export async function importLibraryData(
   const result = await guard(async () => {
     const db = await getDb();
     const tx = db.transaction(
-      ['summaries', 'documents', 'sources', 'settings', 'templates', 'lexicon', 'tombstones', 'bookmarks'],
+      ['summaries', 'documents', 'sources', 'settings', 'templates', 'lexicon', 'tombstones', 'bookmarks', 'glyphMap'],
       'readwrite',
     );
     return withTx(tx, async () => {
@@ -862,6 +983,34 @@ export async function importLibraryData(
         if (existingTemplates.has(template.id)) overwrittenTemplateCount += 1;
         await tx.objectStore('templates').put(template);
       }
+      // F3 對映合併：先舊鍵遷移，衝突裁決（異值達門檻 contested），
+      // 不整表覆蓋、不刪既有
+      let glyphMapWrittenCount = 0;
+      let glyphMapConflictKeptCount = 0;
+      let glyphMapContestedCount = 0;
+      const glyphStore = tx.objectStore('glyphMap');
+      const currentGlyphs = new Map(
+        (await migrateGlyphMapStore(glyphStore)).map((e) => [e.key, e]),
+      );
+      for (const rawIncoming of input.glyphMapEntries ?? []) {
+        const incoming = canonicalizeGlyphMapEntry(rawIncoming);
+        if (!incoming) continue;
+        const { entry, outcome } = resolveGlyphMapUpsert(
+          currentGlyphs.get(incoming.key),
+          incoming,
+        );
+        if (outcome === 'inserted' || outcome === 'replaced') {
+          await glyphStore.put(entry);
+          currentGlyphs.set(entry.key, entry);
+          glyphMapWrittenCount += 1;
+        } else if (outcome === 'contested') {
+          await glyphStore.put(entry);
+          currentGlyphs.set(entry.key, entry);
+          glyphMapContestedCount += 1;
+        } else if (outcome === 'conflict-kept') {
+          glyphMapConflictKeptCount += 1;
+        }
+      }
       let settings: UserSettings;
       if (input.settings) {
         settings = fillSettingsDefaults(validateSettings(input.settings));
@@ -881,6 +1030,9 @@ export async function importLibraryData(
         overwrittenLexiconCount,
         overwrittenTemplateCount,
         bookmarkCount: writtenBookmarkCount,
+        glyphMapWrittenCount,
+        glyphMapConflictKeptCount,
+        glyphMapContestedCount,
       };
     });
   });

@@ -245,7 +245,8 @@ export function deleteBlock(
  * （merge 未保留接縫資訊，見檔頭）；offset 為 currentText 內位置
  * （含尚未 debounce commit 的草稿文字）。兩半皆標記 origin:'user-edit'、
  * roleSource:'user'，清除 rawText（與拆分後文字不再對應，防 glyph
- * 重套還原）與第二半的 numbering/aiChecked/mergeChecked。
+ * 重套還原）與 sourceText（F2 簡體原文同理）與第二半的
+ * numbering/aiChecked/mergeChecked。
  * 拆分點落在頭尾或任一半空白回傳 null。
  */
 export function splitBlock(
@@ -274,6 +275,7 @@ export function splitBlock(
     ...(original.level !== undefined ? { levelSource: 'user' as const } : {}),
   };
   delete first.rawText;
+  delete first.sourceText;
   const second: PersistedBlock = {
     ...original,
     id: newId(),
@@ -284,6 +286,7 @@ export function splitBlock(
     ...(original.level !== undefined ? { levelSource: 'user' as const } : {}),
   };
   delete second.rawText;
+  delete second.sourceText;
   delete second.numbering;
   delete second.aiChecked;
   delete second.mergeChecked;

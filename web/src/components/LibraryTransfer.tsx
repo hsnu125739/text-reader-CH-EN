@@ -21,6 +21,10 @@ export interface LibraryImportReport {
   templateCount: number;
   /** F2 隨勾選書寫入的書籤數 */
   bookmarkCount: number;
+  /** F3 寫入（新增或勝出）的 PUA 對映數 */
+  glyphMapCount: number;
+  /** 同鍵異值標記 contested、待手動確認的 PUA 對映數 */
+  glyphMapContestedCount: number;
   settingsApplied: boolean;
 }
 
@@ -43,6 +47,7 @@ interface PendingImport {
   includeSettings: boolean;
   includeLexicon: boolean;
   includeTemplates: boolean;
+  includeGlyphMap: boolean;
 }
 
 function formatUpdatedAt(iso: string): string {
@@ -102,6 +107,7 @@ export function LibraryTransferDialog({
         includeSettings: true,
         includeLexicon: true,
         includeTemplates: true,
+        includeGlyphMap: true,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : '匯入失敗，未匯入任何資料。');
@@ -120,6 +126,7 @@ export function LibraryTransferDialog({
         includeSettings: pending.includeSettings,
         includeLexicon: pending.includeLexicon,
         includeTemplates: pending.includeTemplates,
+        includeGlyphMap: pending.includeGlyphMap,
       });
       const notes: string[] = [];
       if (result.overwrittenDocumentCount > 0) {
@@ -128,9 +135,14 @@ export function LibraryTransferDialog({
       if (result.revivedDocumentCount > 0) {
         notes.push(`復活已刪除 ${result.revivedDocumentCount} 本`);
       }
+      if (result.glyphMapContestedCount > 0) {
+        notes.push(
+          `${result.glyphMapContestedCount} 筆造字對映衝突、已停止自動套用待手動確認`,
+        );
+      }
       if (result.settingsApplied) notes.push('設定已套用備份檔設定');
       setReport(
-        `已匯入 ${result.documentCount} 本文件、${result.bookmarkCount} 個書籤、${result.lexiconCount} 筆詞典、${result.templateCount} 筆範本。${notes.join('；')}`,
+        `已匯入 ${result.documentCount} 本文件、${result.bookmarkCount} 個書籤、${result.lexiconCount} 筆詞典、${result.templateCount} 筆範本、${result.glyphMapCount} 筆造字對映。${notes.join('；')}`,
       );
       setPending(null);
     } catch (err) {
@@ -161,7 +173,7 @@ export function LibraryTransferDialog({
     >
       <div style={{ lineHeight: 1.7 }}>
         <p style={{ marginTop: 0 }}>
-          匯出檔包含全部文件的內容與結構、朗讀進度、書籤、設定、詞典與範本，可用於備份或換裝置還原書架。
+          匯出檔包含全部文件的內容與結構、朗讀進度、書籤、設定、詞典、範本與造字對映表，可用於備份或換裝置還原書架。
         </p>
         <div className="alert alert-warn" role="note">
           匯出<strong>不含原始檔</strong>（PDF/EPUB 等原檔）與<strong>音訊快取</strong>：
@@ -242,6 +254,19 @@ export function LibraryTransferDialog({
               />{' '}
               範本（{pending.preview.templateCount} 筆，同 id 覆蓋）
             </label>
+            {pending.preview.glyphMapCount !== null && (
+              <label style={{ display: 'block' }}>
+                <input
+                  type="checkbox"
+                  checked={pending.includeGlyphMap}
+                  disabled={busy !== null}
+                  onChange={(e) =>
+                    setPending({ ...pending, includeGlyphMap: e.target.checked })
+                  }
+                />{' '}
+                造字對映表（{pending.preview.glyphMapCount} 筆，合併不覆蓋既有確認）
+              </label>
+            )}
             {(overwriteCount > 0 || reviveCount > 0) && (
               <div className="alert alert-warn" role="note">
                 {overwriteCount > 0 &&

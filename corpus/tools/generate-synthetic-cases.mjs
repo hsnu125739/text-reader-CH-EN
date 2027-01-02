@@ -6,6 +6,13 @@
  *   重跑位元組一致。真實 prose／直排檔為已知缺口，待使用者提供後替換本合成案例
  *   （屆時依 Q-18 人審 baseline 差異）。匯入 .ts 需 Node >= 22.18（type stripping）；
  *   source.pdf 已提交 git，CI 不需重跑本工具。
+ * - 雙欄 A+B+D 案例（2027-01-02）：two-column-narrow-gutter-pdf（欄溝 1.15×字級）、
+ *   two-column-partial-table-pdf（跨度約 38% 頁高）、two-column-sidebar-pdf
+ *   （75/25 側欄）、toc-leader-guard-pdf（點線目錄誤切護欄）、
+ *   slides-two-column-pdf（每側 2 列）、bible-outline-number-guard-pdf
+ *   （綱目編號欄誤切護欄）、bible-verse-label-column-pdf（節號窄欄歸位）。
+ *   幾何與 web/test/pdf-two-column.test.ts 對應單元測試一致（CJK 單字寬 = 字級，
+ *   欄溝／跨度可精確控制；單檔 distinct 字元 < 222）。
  *
  * 用法（repo 根目錄）：node corpus/tools/generate-synthetic-cases.mjs
  * 之後若內容有變，需依 Q-18 流程更新 baseline（見 corpus/README.md）。
@@ -228,7 +235,170 @@ function writePdf(pages, relativePath) {
   console.log(`wrote ${target} (${buffer.length} bytes)`);
 }
 
+// ---- 雙欄 A+B+D 合成案例（幾何同 web/test/pdf-two-column.test.ts）----
+const cjkOp = (text, x, y, fontSize = 12) => ({ text, x, y, fontSize, font: 'cjk' });
+
+function generateTwoColumnNarrowGutterPdf() {
+  // 字級 12，左欄 x72 寬 15 字（至 252），欄溝 13.8pt = 1.15×字級（舊門檻 1.3× 漏切）
+  const left = [
+    '清晨的河面浮著薄霧，岸邊草葉沾',
+    '滿露水，我沿著小路慢慢走，聽水',
+    '鳥在蘆葦間輕聲鳴叫，橋影倒映在',
+    '水裡隨著微風輕輕晃動。',
+    '賣早餐的阿姨擺好攤位，蒸籠冒著',
+    '白煙，豆漿香氣飄過街角。',
+    '她笑著問我要不要茶葉蛋。',
+  ];
+  const right = [
+    '午後坐在窗邊讀書，陽光落在書頁',
+    '上，讀到喜歡的段落，我停下來望',
+    '著窗外的雲，生活留一點空白反',
+    '而能看見平常忽略的風景。',
+    '傍晚走到河邊，天空染成橘紅色',
+    '我把散步寫進筆記，提醒自己慢',
+    '慢走路，也慢慢看日子。',
+  ];
+  const ops = [
+    ...left.map((t, i) => cjkOp(t, 72, 680 - i * 22)),
+    ...right.map((t, i) => cjkOp(t, 265.8, 680 - i * 22)),
+  ];
+  writePdf([{ ops }], 'two-column-narrow-gutter-pdf/source.pdf');
+}
+
+function generateTwoColumnPartialTablePdf() {
+  // 內容滿版（y720→92），雙欄表 y608→392，無阻擋跨度約 298pt = 37.6% 頁高
+  const proseLine = '河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦叢。';
+  const ops = [];
+  for (let i = 0; i < 5; i++) ops.push(cjkOp(proseLine, 72, 720 - i * 18));
+  const tableLeft = [
+    '左欄表格第一項說明內容在此',
+    '左欄表格第二項說明繼續延伸',
+    '左欄表格第三項說明保持完整',
+    '左欄表格第四項說明逐漸收尾',
+    '左欄表格第五項說明告一段落。',
+    '左欄表格第六項說明重新開始',
+    '左欄表格第七項說明內容充實',
+    '左欄表格第八項說明接近尾聲',
+    '左欄表格第九項說明最後補充',
+    '左欄表格第十項說明全部結束。',
+  ];
+  const tableRight = tableLeft.map((t) => t.replaceAll('左欄', '右欄'));
+  tableLeft.forEach((t, i) => ops.push(cjkOp(t, 72, 608 - i * 24)));
+  tableRight.forEach((t, i) => ops.push(cjkOp(t, 276, 608 - i * 24)));
+  for (let i = 0; i < 11; i++) {
+    ops.push(cjkOp(i === 0 ? `結尾段落${proseLine}` : proseLine, 72, 332 - i * 24));
+  }
+  writePdf([{ ops }], 'two-column-partial-table-pdf/source.pdf');
+}
+
+function generateTwoColumnSidebarPdf() {
+  // 字級 11，主欄 x54 寬 32 字（至 406），欄溝 15pt，側欄 x421 寬 9 字（75/25）
+  const mainParagraph =
+    '河邊的步道在清晨十分安靜，散步的人慢慢走過石橋，看水鳥飛過蘆葦。' +
+    '賣早餐的阿姨擺好攤位，蒸籠冒著白煙，豆漿的香氣飄過街角。' +
+    '午後坐在窗邊讀書，陽光落在書頁上，生活留一點空白反而能看見風景。' +
+    '傍晚走到河邊，天空染成橘紅色，我把散步寫進筆記，提醒自己慢慢走。' +
+    '清晨的河面浮著薄霧，岸邊的草葉沾滿露水，心也會慢慢安靜下來。';
+  const mainLines = mainParagraph.match(/.{1,32}/g) ?? [];
+  const sidebar = [
+    '側欄提示第一項內容',
+    '側欄提示第二項內容',
+    '側欄提示第三項內容',
+    '側欄提示第四項內容',
+    '側欄提示第五項內容',
+    '側欄提示第六項內容',
+  ];
+  const ops = [
+    ...mainLines.map((t, i) => cjkOp(t, 54, 680 - i * 22, 11)),
+    ...sidebar.map((t, i) => cjkOp(t, 421, 680 - i * 22, 11)),
+  ];
+  writePdf([{ ops }], 'two-column-sidebar-pdf/source.pdf');
+}
+
+function generateTocLeaderGuardPdf() {
+  // 點線目錄：標題／點線／頁碼同列，欄內字距與頁碼閘門應擋下誤切
+  const titles = [
+    '第一章 緒論與研究背景說明',
+    '第二章 文獻回顧與理論基礎',
+    '第三章 研究方法與資料來源',
+    '第四章 結果分析與討論內容',
+    '第五章 結論與未來研究建議',
+    '第六章 附錄與參考文獻列表',
+    '第七章 索引與名詞對照說明',
+    '第八章 後記與致謝名單整理',
+  ];
+  const pageNums = ['3', '15', '27', '41', '58', '72', '85', '99'];
+  const ops = [cjkOp('目錄', 280, 730, 18)];
+  titles.forEach((t, i) => {
+    const y = 680 - i * 28;
+    ops.push(cjkOp(t, 72, y));
+    ops.push({ text: '. . . . . . . .', x: 300, y, fontSize: 12 });
+    ops.push({ text: pageNums[i], x: 505, y, fontSize: 12 });
+  });
+  writePdf([{ ops }], 'toc-leader-guard-pdf/source.pdf');
+}
+
+function generateSlidesTwoColumnPdf() {
+  // 雙欄投影片每側 2 列（A 排除法啟用 slides＋列數放寬為 2）
+  const ops = [
+    { text: '雙欄投影片標題', x: 80, y: 470, fontSize: 32, font: 'cjk-bold' },
+    cjkOp('左側第一條重點說明內容', 80, 360, 20),
+    cjkOp('左側第二條重點說明內容', 80, 300, 20),
+    cjkOp('右側第一條重點說明內容', 560, 360, 20),
+    cjkOp('右側第二條重點說明內容', 560, 300, 20),
+  ];
+  writePdf([{ ops, width: 960, height: 540 }], 'slides-two-column-pdf/source.pdf');
+}
+
+function generateBibleOutlineNumberGuardPdf() {
+  // 綱目編號窄欄（x65）＋經文欄（x95）：不得把編號欄誤切成左欄
+  const rows = [
+    ['壹', '信徒的生活與事奉原則說明'],
+    ['一', '耶和華是我的牧者我必不缺'],
+    ['二', '祂使我的靈魂甦醒引導我走'],
+    ['1', '為自己的名引導我走義路徑'],
+    ['2', '行過死蔭的幽谷也不怕遭害'],
+    ['三', '祂的杖和祂的竿都安慰著我'],
+    ['四', '在我敵人面前為我擺設筵席'],
+    ['貳', '教會的建造與配搭原則說明'],
+  ];
+  const ops = [];
+  rows.forEach(([num, text], i) => {
+    const y = 680 - i * 30;
+    ops.push(cjkOp(num, 65, y));
+    ops.push(cjkOp(text, 95, y));
+  });
+  writePdf([{ ops }], 'bible-outline-number-guard-pdf/source.pdf');
+}
+
+function generateBibleVerseLabelColumnPdf() {
+  // 節號窄欄（x60）垂直置中、經文欄 x110：D 歸位至本節行首
+  const ops = [
+    cjkOp('讀經：帖前二章', 60, 690, 14),
+    { text: '2:7', x: 60, y: 629, fontSize: 12 },
+    cjkOp('我們在你們中間存心溫柔，如同母親', 110, 640),
+    cjkOp('乳養自己的孩子一樣照顧你們。', 110, 618),
+    { text: '2:8', x: 60, y: 564, fontSize: 12 },
+    cjkOp('我們既這樣愛你們，不但願意將福音', 110, 586),
+    cjkOp('傳給你們，連自己的性命也願意給，', 110, 564),
+    cjkOp('因為你們是我們所疼愛的弟兄。', 110, 542),
+    { text: '2:9', x: 60, y: 499, fontSize: 12 },
+    cjkOp('弟兄們，你們記念我們的辛苦勞碌，', 110, 510),
+    cjkOp('晝夜做工傳道給你們眾人聽。', 110, 488),
+    { text: '2:10', x: 60, y: 456, fontSize: 12 },
+    cjkOp('我們向你們是何等聖潔公義無可指摘。', 110, 456),
+  ];
+  writePdf([{ ops }], 'bible-verse-label-column-pdf/source.pdf');
+}
+
 await generateDocxProse();
 await generateEpubProse();
 generateProsePdf();
 generateVerticalPdf();
+generateTwoColumnNarrowGutterPdf();
+generateTwoColumnPartialTablePdf();
+generateTwoColumnSidebarPdf();
+generateTocLeaderGuardPdf();
+generateSlidesTwoColumnPdf();
+generateBibleOutlineNumberGuardPdf();
+generateBibleVerseLabelColumnPdf();

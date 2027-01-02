@@ -26,6 +26,7 @@ import {
   type CategoryDecision,
   type StructuredBlock,
 } from '../../domain/types';
+import { convertBlocksIfSimplifiedSync } from '../../core/script-convert';
 import { parsePlainText } from '../../parsers/txt';
 import { DEFAULT_SETTINGS, type MixedLangMode } from '../../types/settings';
 import { specifiedOrDefaultDecision } from '../classification';
@@ -306,10 +307,26 @@ export function parsePastedText(
 ): DocumentRecord {
   // 同步入口套用與 pasteAdapter 相同的輸入邊界（C-171：空內容報錯、50 萬字硬上限）
   assertNonEmptyText(text, '貼上文字');
-  const parsed = parsePlainText(text, title, 'paste');
-  if (!parsed.blocks.some((b) => !b.skipped && b.text.trim().length > 0)) {
+  const rawParsed = parsePlainText(text, title, 'paste');
+  if (!rawParsed.blocks.some((b) => !b.skipped && b.text.trim().length > 0)) {
     throw new PipelineError('EMPTY_CONTENT', 'extract', '貼上文字未包含可讀取的文字內容，未建立文件。');
   }
+  // F2 簡轉繁（同步入口）：字典已載入才轉換，未載入降級保留簡體＋
+  // notice；生產貼上走 parsePastedTextAsync 正常懶載入轉換。
+  const conversion = convertBlocksIfSimplifiedSync(rawParsed.blocks);
+  if (conversion.degradations.length > 0) {
+    emitDegradationNotices(conversion.degradations, options?.onNotice);
+  }
+  const parsed = conversion.converted
+    ? {
+        ...rawParsed,
+        title: conversion.convertText
+          ? conversion.convertText(rawParsed.title)
+          : rawParsed.title,
+        blocks: conversion.blocks,
+        convertedFromSimplified: true,
+      }
+    : rawParsed;
   // M2：同步入口同走階段本體（Clean→Structure→Finalize），decision 為
   // 指定／預設（無 AI 分類），與舊路徑產出逐字一致
   return completeStageChainSync(toExtractedDoc(parsed), specifiedOrDefaultDecision(options?.category), {

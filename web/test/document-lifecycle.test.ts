@@ -170,7 +170,7 @@ describe('文件生命週期（reanalyze / staged-loader / pua / 兩層模型）
     const summary = deriveSummary(base);
     expect(summary).not.toHaveProperty('blocks');
     expect(summary).not.toHaveProperty('sentences');
-    expect(summary.schemaVersion).toBe(2);
+    expect(summary.schemaVersion).toBe(3);
     expect(summary.totalSentencesCount).toBe(base.sentences.length);
     expect(summary.sentenceEstimatedSeconds).toEqual(
       base.sentences.map((sent) => sent.estimatedSeconds),

@@ -1,0 +1,16 @@
+{
+  "id": "two-column-partial-table-pdf",
+  "license": "synthetic",
+  "category": "prose",
+  "expect": {
+    "category": "prose",
+    "spoken": [
+      "左欄表格第一項說明內容在此",
+      "右欄表格第一項說明內容在此",
+      "結尾段落河邊的步道"
+    ],
+    "mustNotSpeak": [
+      "在此右欄表格第一項"
+    ]
+  }
+}

@@ -386,7 +386,7 @@ const FULL_BOOK_NAME_PATTERN = Object.keys(BIBLE_FULL_NAME_TO_ABBR)
 
 /** 縮排附經文或讀經行開頭 */
 export const BIBLE_VERSE_LINE_RE = new RegExp(
-  `^(?:讀經\\s*[:：]|(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*\\d+:\\d+(?:\\s*[上下中])?)`
+  `^(?:(?:讀經|读经)\\s*[:：]|(?:${BIBLE_BOOK_ABBR_PATTERN})\\s*\\d+:\\d+(?:\\s*[上下中])?)`
 );
 
 /** 判斷單段是否為純聖經引用出處片段（如「參約七 17～18」「四 34」「12」「18～20」「3～6 節」） */

@@ -1,0 +1,120 @@
+{
+  "version": 2,
+  "blockCount": 5,
+  "roleCounts": {
+    "body": 4,
+    "heading": 1
+  },
+  "sentenceCount": 5,
+  "totalBillableChars": 295,
+  "sentenceHashes": [
+    "30474991fc8f5341e336ccd6afc1596efa6dd0a20dae865968f9e3f70c322aec",
+    "d8ec004bfee4e32a260ab0f5bd649de599e2f7604b77bbc0deb3e7c49579e167",
+    "d80ec7ed8b6bdd3ff9d20220715184dcc6cfd9c932011a216af32b826433c4e0",
+    "ec8a7a685d8b993df8bf9de1455ea12725c776249c111d64d4c3cc40fa7dab05",
+    "90e6e8f5936d6e0ff696e93e2679e345614dbcb76a7d8d59e983b41661b5288b"
+  ],
+  "blocks": [
+    {
+      "role": "heading",
+      "level": 1,
+      "skipped": false,
+      "page": 1,
+      "textHash": "e57d26713f43740ed0feb8fcef682bf5fe5ec0a37e8db202b66ae070c1767565",
+      "textPreview": "雙欄投影片標題"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "6724a7a35f98523255795aad0c4998a59d2b135d6319f1aab89fecd395b0728f",
+      "textPreview": "左側第一條重點說明內容"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "455be106938125bec59279808a28f5d64d5c179bb115ea225e938264fb14e121",
+      "textPreview": "左側第二條重點說明內容"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "f5ac021bd68a58726e5876b9407b6d0424f45925f521804d1d3f074ac206afa9",
+      "textPreview": "右側第一條重點說明內容"
+    },
+    {
+      "role": "body",
+      "skipped": false,
+      "page": 1,
+      "textHash": "2e1fa4a0e2c178fcfcea0a9e2a55ef969d9c993fc8a11e07db02ee08bec907ef",
+      "textPreview": "右側第二條重點說明內容"
+    }
+  ],
+  "sentences": [
+    {
+      "block": 0,
+      "role": "heading",
+      "level": 1,
+      "lang": "zh",
+      "textHash": "e57d26713f43740ed0feb8fcef682bf5fe5ec0a37e8db202b66ae070c1767565",
+      "textPreview": "雙欄投影片標題"
+    },
+    {
+      "block": 1,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "6724a7a35f98523255795aad0c4998a59d2b135d6319f1aab89fecd395b0728f",
+      "textPreview": "左側第一條重點說明內容"
+    },
+    {
+      "block": 2,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "455be106938125bec59279808a28f5d64d5c179bb115ea225e938264fb14e121",
+      "textPreview": "左側第二條重點說明內容"
+    },
+    {
+      "block": 3,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "f5ac021bd68a58726e5876b9407b6d0424f45925f521804d1d3f074ac206afa9",
+      "textPreview": "右側第一條重點說明內容"
+    },
+    {
+      "block": 4,
+      "role": "body",
+      "lang": "zh",
+      "textHash": "2e1fa4a0e2c178fcfcea0a9e2a55ef969d9c993fc8a11e07db02ee08bec907ef",
+      "textPreview": "右側第二條重點說明內容"
+    }
+  ],
+  "spoken": [
+    {
+      "hash": "30474991fc8f5341e336ccd6afc1596efa6dd0a20dae865968f9e3f70c322aec",
+      "chars": 107,
+      "preview": "<speak><break time=\"400ms\"/><prosody rate=\"92%\" pitch=\"-1st\">雙欄投影片標題</prosody><b…"
+    },
+    {
+      "hash": "d8ec004bfee4e32a260ab0f5bd649de599e2f7604b77bbc0deb3e7c49579e167",
+      "chars": 47,
+      "preview": "<speak>左側第一條重點說明內容<break time=\"280ms\"/></speak>"
+    },
+    {
+      "hash": "d80ec7ed8b6bdd3ff9d20220715184dcc6cfd9c932011a216af32b826433c4e0",
+      "chars": 47,
+      "preview": "<speak>左側第二條重點說明內容<break time=\"280ms\"/></speak>"
+    },
+    {
+      "hash": "ec8a7a685d8b993df8bf9de1455ea12725c776249c111d64d4c3cc40fa7dab05",
+      "chars": 47,
+      "preview": "<speak>右側第一條重點說明內容<break time=\"280ms\"/></speak>"
+    },
+    {
+      "hash": "90e6e8f5936d6e0ff696e93e2679e345614dbcb76a7d8d59e983b41661b5288b",
+      "chars": 47,
+      "preview": "<speak>右側第二條重點說明內容<break time=\"280ms\"/></speak>"
+    }
+  ]
+}

@@ -21,6 +21,10 @@ export function degradationToNotice(d: Degradation): PipelineNotice | null {
   if (d.stage === 'probe' && d.code === 'SOFT_SIZE_WARNING') {
     return { kind: 'input', code: d.code, message: d.message };
   }
+  // F2：簡轉繁字典載入失敗保留簡體原文，使用者須知悉（非阻斷）
+  if (d.code === 'S2T_CONVERSION_FAILED' || d.code === 'S2T_CONVERSION_UNAVAILABLE') {
+    return { kind: 'input', code: d.code, message: d.message };
+  }
   if (!VISIBLE_STAGES.has(d.stage)) return null;
   return { kind: d.stage as PipelineNotice['kind'], code: d.code, message: d.message };
 }

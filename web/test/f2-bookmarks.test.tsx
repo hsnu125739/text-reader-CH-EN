@@ -109,14 +109,14 @@ describe('F2 IDB schema v1→v2 增量 upgrade', () => {
     await legacy.put('documents', doc);
     legacy.close();
 
-    // repository 以 v2 開啟：upgrade 補 bookmarks，舊資料可讀
+    // repository 以現行版開啟：upgrade 補 bookmarks（及後續 store），舊資料可讀
     const summaries = await documentStore.listSummaries();
     expect(summaries.some((s) => s.id === doc.id)).toBe(true);
     expect((await documentStore.get(doc.id))?.title).toBe(doc.title);
     const record = bookmarkAt(doc, 1, 'bm-legacy');
     expect(await bookmarkStore.save(record)).toBe(true);
     expect(await bookmarkStore.list(doc.id)).toEqual([record]);
-    const db = await openDB(DB_NAME, 2);
+    const db = await openDB(DB_NAME, 3);
     expect(Array.from(db.objectStoreNames)).toContain('bookmarks');
     db.close();
     await documentStore.delete(doc.id);

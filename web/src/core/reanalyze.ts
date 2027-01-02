@@ -17,7 +17,6 @@ import {
   parseFetchedHtml,
   parseFetchedHtmlAsync,
   parseLocalFile,
-  parsePastedText,
   parsePastedTextAsync,
   type DocumentClassifier,
   type DocumentPagesClassifier,
@@ -233,6 +232,8 @@ export function applyOverridesToBlocks(
     applyOverrideToBlock(block, ov);
     if (ov.text !== undefined) {
       block.text = ov.text;
+      // F2：使用者文字覆寫後簡體原文不再對應，清除 sourceText
+      delete block.sourceText;
     }
     if (levelDropped(ov, block)) pushUnmatched(ov, { level: ov.level });
   });
@@ -328,12 +329,12 @@ async function reparseFromSource(
       typeof source.data === 'string'
         ? source.data
         : new TextDecoder().decode(await blobToUint8Array(source.data));
-    if (!category && classify) {
-      return parsePastedTextAsync(rawText, doc.title, { mixedLangMode, classify, onNotice });
-    }
-    return parsePastedText(rawText, doc.title, {
-      category: category ?? doc.category ?? 'prose',
+    // F2：貼上重解析一律走 async 入口，簡體原文可懶載入字典轉繁
+    // （同步入口字典未載入時只能降級保留簡體）
+    return parsePastedTextAsync(rawText, doc.title, {
+      category: category ?? (classify ? undefined : (doc.category ?? 'prose')),
       mixedLangMode,
+      classify: category ? undefined : classify,
       onNotice,
     });
   }
@@ -418,6 +419,8 @@ export async function reanalyzeDocument(
     ...(doc.userBlockEditCount !== undefined
       ? { userBlockEditCount: doc.userBlockEditCount }
       : {}),
+    // F2：簡轉繁狀態隨快照保留，還原時區塊文字系統一致
+    ...(doc.convertedFromSimplified ? { convertedFromSimplified: true } : {}),
     category: doc.category,
     ...(doc.categorySource ? { categorySource: doc.categorySource } : {}),
     ...(doc.categoryConfidence !== undefined
@@ -490,7 +493,13 @@ export async function reanalyzeDocument(
       mergedBlocks,
       options.mixedLangMode,
       {
-        title: doc.title || reparsed.title,
+        // F2：舊簡體文件首次重解析轉繁時採用新書名（首頁最大字體行／
+        // 繁體標題），修正舊版以章名代替書名；其餘保留原書名資產
+        title:
+          reparsed.convertedFromSimplified && !doc.convertedFromSimplified && reparsed.title
+            ? reparsed.title
+            : doc.title || reparsed.title,
+        convertedFromSimplified: reparsed.convertedFromSimplified,
         createdAt: doc.createdAt,
         sourceId: doc.sourceId ?? source.id,
         primaryLang: detectPrimaryLang(mergedBlocks),
@@ -664,6 +673,8 @@ export function restorePreviousSnapshot(
       unmatchedOverrides: undefined,
       // S8：區塊編輯計數隨快照還原（快照無計數＝當時無編輯，清除現值）
       userBlockEditCount: snap.userBlockEditCount,
+      // F2：簡轉繁狀態隨快照還原（快照無旗標＝當時未轉換，清除現值）
+      convertedFromSimplified: snap.convertedFromSimplified,
     },
     readingOptions
   );
