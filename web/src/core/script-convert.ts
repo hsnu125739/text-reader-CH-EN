@@ -9,9 +9,11 @@
  * 切換。搜尋繁簡雙關鍵詞由 expandSearchQueryVariants 產生繁／簡
  * 兩形式一起搜（document-search variants）。
  *
- * 字典懶載入：opencc-js（MIT AND Apache-2.0，字典資料源自 OpenCC，
- * Apache-2.0）cn2t 入口為獨立 lazy chunk（vite manualChunks
- * vendor-opencc、workbox 排除 precache、runtime CacheFirst），
+ * 字典懶載入：瘦身版自建字典（script-dict.ts＋script-dict-data.ts，
+ * 資料源自 OpenCC 字典經 opencc-js 抽取，產生器
+ * scripts/generate-script-dict.mjs；gzip 約 86kB，原 vendor-opencc
+ * 全字典約 465kB）為獨立 lazy chunk（vite manualChunks
+ * vendor-script-dict、workbox 排除 precache、runtime CacheFirst），
  * 僅偵測到簡體文件（或分段續載強制）時才動態載入；繁體文件零成本。
  * 載入失敗（首次離線匯入簡體檔等）降級保留簡體原文並回報
  * degradation，不阻斷匯入（能力 superset）。
@@ -96,79 +98,20 @@ export interface ScriptConverters {
   t2s: S2tConvertFn;
 }
 
-type DictEntry = readonly [string, string];
-
-/** OpenCC 字典字串（`src dst|src dst|…`）→ 條目清單 */
-function parseDict(dict: string): DictEntry[] {
-  return dict.split('|').map((entry) => {
-    const [src, dst] = entry.split(' ');
-    return [src, dst] as const;
-  });
-}
-
-/**
- * 逐字原則的詞表過濾：只保留「逐字轉換結果異於詞條結果」的消歧
- * 條目（一對多字靠詞彙上下文選字，如 头发→頭髮、干杯→乾杯）；
- * 其餘詞條逐字轉換已等價，丟棄以免逐詞改用詞。2027-01-02 量測：
- * STPhrases 49238 條中保留 9788 條（243 個一對多字）、
- * TSPhrases 477 條中保留 410 條。
- */
-export function filterDisambiguationPhrases(
-  phrases: readonly DictEntry[],
-  charMap: ReadonlyMap<string, string>,
-): DictEntry[] {
-  const charConvert = (text: string): string =>
-    [...text].map((ch) => charMap.get(ch) ?? ch).join('');
-  return phrases.filter(([src, dst]) => charConvert(src) !== dst);
-}
-
 let loadedConverter: S2tConvertFn | null = null;
 let loadedConverters: ScriptConverters | null = null;
 
 /**
- * 懶載入逐字轉換器（簡→繁＋繁→簡雙向，字典同屬 vendor-opencc
- * lazy chunk）。簡→繁鏈：[消歧詞表, STCharacters] → [TWVariantsPhrases
- * （專名異體字保護，identity）, TWVariants（異體字正規化）]；
- * 繁→簡鏈：[消歧詞表, TSCharacters]。成功結果快取共用；失敗清
+ * 懶載入逐字轉換器（簡→繁＋繁→簡雙向，字典同屬 vendor-script-dict
+ * lazy chunk，建構細節見 script-dict.ts）。成功結果快取共用；失敗清
  * 快取可重試（createCachedLoader 語意，與 pdfjs 載入一致）。
  * 僅簡體文件／搜尋路徑呼叫，繁體文件不觸發下載。
  */
 export const loadScriptConverters: () => Promise<ScriptConverters> =
   createCachedLoader(async () => {
-    const [core, stCharacters, stPhrases, twVariantsPhrases, twVariants, tsCharacters, tsPhrases] =
-      await Promise.all([
-        import('opencc-js/core'),
-        import('opencc-js/dict/STCharacters'),
-        import('opencc-js/dict/STPhrases'),
-        import('opencc-js/dict/TWVariantsPhrases'),
-        import('opencc-js/dict/TWVariants'),
-        import('opencc-js/dict/TSCharacters'),
-        import('opencc-js/dict/TSPhrases'),
-      ]);
-    const build = (
-      characters: string,
-      phrases: string,
-      variantChain?: string[],
-    ): S2tConvertFn => {
-      const charEntries = parseDict(characters);
-      const charMap = new Map(charEntries);
-      const disambiguation = filterDisambiguationPhrases(parseDict(phrases), charMap);
-      const groups: Array<readonly (string | readonly DictEntry[])[]> = [
-        [disambiguation, characters],
-      ];
-      if (variantChain) groups.push(variantChain);
-      const convert = core.ConverterFactory(
-        ...(groups as Parameters<typeof core.ConverterFactory>),
-      );
-      return (text: string) => convert(text);
-    };
-    const s2t = build(stCharacters.default, stPhrases.default, [
-      twVariantsPhrases.default,
-      twVariants.default,
-    ]);
-    const t2s = build(tsCharacters.default, tsPhrases.default);
-    loadedConverter = s2t;
-    loadedConverters = { s2t, t2s };
+    const { buildScriptConverters } = await import('./script-dict');
+    loadedConverters = buildScriptConverters();
+    loadedConverter = loadedConverters.s2t;
     return loadedConverters;
   });
 

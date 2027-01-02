@@ -3,7 +3,7 @@
  * - 只逐字轉字形、不逐詞翻譯：詞表只保留一對多消歧條目
  * - 一對多靠詞彙上下文選字（发／干／后／里／钟／面）
  * - 搜尋無論搜簡體或繁體，繁／簡兩形式一起搜、去重、標示命中形式
- * 字典為本機 opencc-js 查表，不真打 AI/TTS、不碰 IDB。
+ * 字典為本機瘦身字典查表，不真打 AI/TTS、不碰 IDB。
  */
 import { describe, expect, it } from 'vitest';
 import type { DocumentRecord, TextBlock } from '@reader/shared';
@@ -11,9 +11,9 @@ import { searchDocument } from '../src/app/document-search';
 import {
   convertBlocksIfSimplified,
   expandSearchQueryVariants,
-  filterDisambiguationPhrases,
   loadScriptConverters,
 } from '../src/core/script-convert';
+import { filterDisambiguationPhrases } from '../src/core/script-dict';
 
 function block(partial: Partial<TextBlock> & Pick<TextBlock, 'id' | 'text'>): TextBlock {
   return { order: 0, role: 'body', ruleRole: 'body', skipped: false, ...partial };
